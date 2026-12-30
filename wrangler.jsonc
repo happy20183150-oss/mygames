@@ -1,0 +1,9 @@
+{
+  // Cloudflare Workers Static Assets configuration
+  // Cloudflare側で既に作ったアプリに紐づける場合は、"name" をそのアプリ名に合わせてください
+  "name": "jsdfojhas",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}

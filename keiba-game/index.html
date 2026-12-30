@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b2a1a">
+  <meta name="description" content="G1を戦い抜く競馬ゲーム。馬券で読み切るか、自ら手綱を取るか。">
+  <title>G1 ドリームダービー</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b2a1a'/%3E%3Ctext x='16' y='22' font-size='15' font-weight='900' text-anchor='middle' fill='%23e7c75a' font-family='sans-serif'%3EG1%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="logo"><span class="logo-g1">G1</span><span class="logo-text">ドリームダービー</span></h1>
+    <ol class="season" id="season" aria-label="シーズン日程"></ol>
+    <div class="purse" aria-live="polite"><span class="purse-label">所持金</span><strong id="bankroll">¥10,000</strong></div>
+    <nav class="tools">
+      <button type="button" class="tool" id="btn-stats">成績</button>
+      <button type="button" class="tool" id="btn-help">遊び方</button>
+      <button type="button" class="tool" id="btn-mute" aria-pressed="false">音 ON</button>
+    </nav>
+  </header>
+
+  <div class="banner" id="banner" role="status" hidden><span id="banner-text"></span><button type="button" id="banner-close" aria-label="お知らせを閉じる">×</button></div>
+
+  <main>
+    <!-- 出馬表・馬券 -->
+    <section id="view-card" class="view-card">
+      <div class="race-head" id="race-head"></div>
+      <div class="card-grid">
+        <div class="paper">
+          <div class="paper-top">
+            <span class="paper-title">ドリーム競馬新聞</span>
+            <span class="paper-pace" id="paper-pace"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="entries">
+              <thead>
+                <tr><th scope="col">馬番</th><th scope="col">印</th><th scope="col">馬名・騎手・短評</th><th scope="col">脚質</th><th scope="col">能力</th><th scope="col">適性</th><th scope="col">調子</th><th scope="col">近3走</th><th scope="col">単勝</th></tr>
+              </thead>
+              <tbody id="entries"></tbody>
+            </table>
+          </div>
+          <p class="paper-note">行を選ぶと、その馬が馬券の買い目に入ります。能力はS〜D、適性は左から「芝・ダート・距離・道悪」。スキルの<b>自動</b>は条件を満たすと発動、<b>勝負</b>は観戦では自動、騎乗では残り600mからの最初のムチで発動します（自動発動は不発の日もあります）。</p>
+        </div>
+
+        <aside class="slip" id="slip" aria-label="馬券と騎乗の設定">
+          <div class="seg mode" role="group" aria-label="プレイモード">
+            <button type="button" data-mode="watch">馬券観戦</button>
+            <button type="button" data-mode="ride">ジョッキー騎乗</button>
+          </div>
+          <div class="ride-setup" id="ride-setup" hidden></div>
+
+          <h2 class="slip-title">勝馬投票券<span class="badge" id="ride-badge" hidden>騎乗補正反映</span></h2>
+          <div class="bet-tabs" id="bet-tabs" role="group" aria-label="券種"></div>
+          <p class="bet-desc" id="bet-desc"></p>
+          <div id="bet-picks"></div>
+          <div class="stake">
+            <label for="stake">金額</label>
+            <div class="stake-field"><span>¥</span><input id="stake" type="number" inputmode="numeric" min="100" step="100" value="500"></div>
+          </div>
+          <div class="quick" id="quick" role="group" aria-label="金額をすばやく設定"></div>
+          <div class="preview" id="preview" aria-live="polite"></div>
+          <button type="button" class="btn btn-add" id="btn-add">買い目に追加</button>
+          <p class="slip-error" id="slip-error" role="alert"></p>
+
+          <ul class="tickets" id="tickets"></ul>
+          <div class="totals" id="totals"></div>
+          <button type="button" class="btn btn-go" id="btn-go">発走する</button>
+        </aside>
+      </div>
+      <div class="dock" id="dock">
+        <div id="dock-info"></div>
+        <button type="button" class="btn btn-sub" id="dock-slip">馬券へ</button>
+        <button type="button" class="btn btn-go" id="dock-go">発走</button>
+      </div>
+    </section>
+
+    <!-- レース -->
+    <section id="view-race" class="view-race" hidden>
+      <div class="stage" id="stage">
+        <canvas id="canvas" role="img" aria-label="レース映像"></canvas>
+        <div class="intro" id="intro" hidden></div>
+        <div class="cue" id="cue" aria-hidden="true"></div>
+      </div>
+      <div class="ticker"><span class="ticker-tag">実況</span><p id="ticker" aria-live="polite"></p></div>
+
+      <div class="ride-panel" id="ride-panel" hidden>
+        <div class="gauges">
+          <div class="gauge"><span>スタミナ</span><div class="bar"><i id="g-stamina"></i></div></div>
+          <div class="gauge"><span>ムチ熱</span><div class="bar heat"><i id="g-heat"></i></div></div>
+          <div class="ride-info"><span id="ride-rank"></span><span id="ride-skill"></span></div>
+          <p class="ride-msg" id="ride-msg" aria-live="polite"></p>
+        </div>
+        <div class="pad">
+          <div class="pad-pace">
+            <button type="button" data-cmd="paceUp"><kbd>↑</kbd>仕掛ける</button>
+            <div class="pace-now" id="pace-now">キープ</div>
+            <button type="button" data-cmd="paceDown"><kbd>↓</kbd>抑える</button>
+          </div>
+          <div class="pad-lane">
+            <button type="button" data-cmd="in"><kbd>←</kbd>内を突く</button>
+            <button type="button" data-cmd="out"><kbd>→</kbd>外へ出す</button>
+          </div>
+          <button type="button" class="pad-whip" data-cmd="whip"><strong>ムチ</strong><kbd>Space</kbd><small id="whip-note">残り600mから</small></button>
+        </div>
+      </div>
+
+      <div class="controls" id="controls">
+        <div class="ctl"><span>カメラ</span><div class="seg" id="cams" role="group" aria-label="カメラ">
+          <button type="button" data-cam="lead">先頭</button><button type="button" data-cam="watch">注目馬</button><button type="button" data-cam="ride">騎乗馬</button></div></div>
+        <div class="ctl ctl-watch"><span>注目馬</span><div class="watch-nums" id="watch-nums" role="group" aria-label="注目馬を選ぶ"></div></div>
+        <div class="ctl" id="ctl-speed"><span>速度</span><div class="seg" id="speeds" role="group" aria-label="再生速度">
+          <button type="button" data-speed="1">1x</button><button type="button" data-speed="2">2x</button><button type="button" data-speed="3">3x</button></div></div>
+        <button type="button" class="btn btn-sub" id="btn-skip">結果まで飛ばす</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dlg-result" class="dlg dlg-result" aria-labelledby="result-title"></dialog>
+  <dialog id="dlg-info" class="dlg" aria-labelledby="info-title"></dialog>
+  <noscript>このゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
+
+  <script src="js/data.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

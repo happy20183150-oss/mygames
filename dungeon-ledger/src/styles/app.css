@@ -1,0 +1,1905 @@
+:root {
+  color-scheme: dark;
+  --bg: #09090e;
+  --paper: #161622;
+  --raised: #252638;
+  --line: #3c3f56;
+  --edge: #686c87;
+  --text: #f2ebd9;
+  --sub: #d3d5e0;
+  --muted: #a7abc2;
+  --gold: #ecc04b;
+  --brass: #b5752e;
+  --sky: #7ee8ff;
+  --mint: #82d46e;
+  --red: #ff9275;
+  --mono: 'SFMono-Regular', Consolas, monospace;
+  --frame: 0 0 0 2px #09090e, 3px 3px 0 #040407;
+  font:
+    14px/1.55 'Hiragino Sans',
+    'Yu Gothic UI',
+    Meiryo,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-smooth: none;
+  color: var(--text);
+  background: var(--paper);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-radius: 0;
+  scrollbar-color: var(--edge) var(--bg);
+  scrollbar-width: thin;
+}
+body,
+h1,
+h2,
+h3,
+p,
+ul {
+  margin: 0;
+}
+body:has(.game),
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+canvas {
+  display: block;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  touch-action: manipulation;
+}
+svg {
+  shape-rendering: crispEdges;
+}
+.pixel-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.crest {
+  width: 32px;
+  height: 32px;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.4;
+  font-weight: 750;
+}
+h1 {
+  font-size: 20px;
+  letter-spacing: 0.08em;
+}
+h2,
+h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+}
+h3 {
+  font-size: 14px;
+}
+p,
+ul {
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--sub);
+  margin: 8px 0;
+}
+ul {
+  padding-left: 1.3em;
+}
+small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+b,
+.gold-text {
+  color: var(--gold);
+}
+.positive,
+.loot {
+  color: var(--mint) !important;
+}
+.negative,
+.warning {
+  color: var(--red) !important;
+}
+.sky {
+  color: var(--sky);
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  box-shadow: none;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 2px solid var(--edge);
+  background: var(--paper);
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 650;
+  cursor: pointer;
+  position: relative;
+  background: var(--raised);
+}
+button:disabled {
+  cursor: default;
+  color: var(--muted);
+  border-color: var(--line);
+  background: var(--paper);
+}
+button.flat {
+  border-color: transparent;
+  background: none;
+  color: var(--sub);
+  padding: 4px 7px;
+}
+button.accent,
+button[aria-pressed='true'],
+button[aria-current] {
+  color: var(--gold);
+  border-color: var(--gold);
+  background: #472814;
+}
+button.primary {
+  color: var(--bg);
+  background: var(--gold);
+  border-color: #fff3a8;
+  font-size: 14px;
+  padding-inline: 16px;
+  min-height: 38px;
+}
+button:not(:disabled, .stage-hotspot):is(:hover, :focus-visible) {
+  color: #fff3a8;
+  border-color: #fff3a8;
+  background: #472814;
+}
+button:not(:disabled, .stage-hotspot, .close, .slot, .pull-tab):is(:hover, :focus-visible)::before {
+  content: '▶';
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  translate: 0 -50%;
+  font: 11px/1 var(--mono);
+  color: #fff3a8;
+  text-shadow:
+    1px 1px #09090e,
+    -1px -1px #09090e;
+}
+button:active:not(:disabled, .stage-hotspot) {
+  translate: 0 2px;
+}
+:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 1px;
+}
+input,
+select {
+  flex: 1;
+  min-height: 36px;
+}
+input[type='range'] {
+  padding: 0;
+  accent-color: var(--gold);
+}
+textarea {
+  display: block;
+  margin: 14px 0;
+  width: 100%;
+  resize: vertical;
+  font: 12px/1.6 var(--mono);
+}
+label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 9px 0;
+  color: var(--sub);
+  font-size: 13px;
+}
+summary {
+  cursor: pointer;
+  color: var(--gold);
+}
+.panel,
+.front-frame,
+dialog,
+.chamber,
+.map-column,
+.tutorial,
+.toast {
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border: 2px solid #efe7d2;
+  box-shadow: var(--frame);
+}
+.pad {
+  padding: 16px;
+}
+.heading,
+.line,
+.row,
+.map-head,
+.map-key,
+.map-key span,
+.card-title,
+.repair-row,
+.dialog-actions,
+.cashflow,
+.clock,
+.watch,
+.commands,
+.core-status,
+.dispatch,
+.tutorial-head,
+.lesson-count,
+.story-bar,
+.story-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.line,
+.heading,
+.cashflow,
+.story-bar {
+  justify-content: space-between;
+}
+.heading,
+.line,
+.row,
+.repair-row,
+.cashflow,
+.story-actions,
+.dialog-actions {
+  flex-wrap: wrap;
+}
+.heading {
+  margin-bottom: 10px;
+}
+.line,
+.row {
+  font-size: 13px;
+  color: var(--sub);
+}
+.spacer {
+  flex: 1;
+}
+.stack,
+.columns,
+.trap-grid,
+.balance,
+.stats,
+.tools,
+.guide-menu,
+.title-actions,
+.save-pair,
+.research-strip {
+  display: grid;
+  gap: var(--gap, 10px);
+  min-width: 0;
+}
+.stack,
+.guide-menu,
+.title-actions {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.columns,
+.trap-grid,
+.stats,
+.balance,
+.save-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.entry,
+.actions {
+  margin-top: 9px;
+}
+.entry {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.meter {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 8px;
+  margin: 7px 0;
+}
+.meter i {
+  flex: 1;
+  background: var(--line);
+}
+/* Fixed playfield. Only the commands and records scroll. */
+.game {
+  --watch: 56px;
+  --dock: 36px;
+  --rooms-height: 66px;
+  --handle-space: 44px;
+  --gutter: 12px;
+  --gap: 12px;
+  display: grid;
+  height: 100dvh;
+  overflow: clip;
+  grid-template-rows: var(--watch) minmax(0, 1fr) calc(var(--dock) + env(safe-area-inset-bottom));
+  grid-template-columns: minmax(0, 1fr);
+}
+.game:has(.dock [aria-expanded='true']) {
+  --dock: calc(36px + var(--rooms-height));
+}
+.mast,
+.fortress-dock:not([hidden]) {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg);
+  padding-inline: var(--gutter);
+}
+.mast {
+  grid-template-columns: 1fr auto 1fr;
+  border-bottom: 2px solid var(--edge);
+}
+.clock {
+  white-space: nowrap;
+  gap: 11px;
+}
+.clock b {
+  font-size: 16px;
+  color: var(--text);
+}
+.clock em {
+  font: 700 22px var(--mono);
+  color: var(--gold);
+}
+.era,
+.phase,
+.floor {
+  font-size: 12px;
+}
+.era {
+  color: var(--muted);
+}
+.phase,
+.floor {
+  padding: 2px 6px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+  color: var(--gold);
+}
+.phase.planning {
+  color: var(--mint);
+}
+.phase.battle {
+  color: var(--red);
+}
+.watch {
+  gap: 22px;
+}
+.watch h1 {
+  color: var(--gold);
+  white-space: nowrap;
+}
+.core-status .meter {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  margin: 0;
+}
+.core-status {
+  position: relative;
+  padding-bottom: 4px;
+  white-space: nowrap;
+  color: var(--sky);
+  gap: 5px;
+  font-size: 13px;
+}
+.core-status b {
+  color: var(--sky);
+  font: 700 15px var(--mono);
+}
+.commands {
+  justify-self: end;
+  gap: 5px;
+  white-space: nowrap;
+}
+.commands button {
+  padding: 5px 8px;
+}
+.commands .primary {
+  padding-inline: 14px;
+}
+.dock {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pull-tab {
+  height: 36px;
+  padding: 4px 14px;
+  white-space: nowrap;
+  box-shadow: var(--frame);
+}
+.pull-tab:not(:disabled) {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+.dock .pull-tab {
+  min-width: 148px;
+}
+.pull-tab .seal {
+  position: static;
+}
+.dock:has([aria-expanded='true']) {
+  animation: raise-dock 160ms steps(4);
+}
+@keyframes raise-dock {
+  from {
+    transform: translateY(var(--rooms-height));
+  }
+}
+.fortress-dock {
+  width: 100%;
+  height: var(--rooms-height);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 2px solid var(--edge);
+}
+.fortress-dock button {
+  height: calc(var(--rooms-height) - 16px);
+  font-size: clamp(13px, 1.05vw, 16px);
+  letter-spacing: 0.04em;
+  gap: 9px;
+  padding: 2px;
+  background: var(--paper);
+  border-color: var(--line);
+}
+.fortress-dock button[aria-current] {
+  border-color: var(--gold);
+  background: #472814;
+}
+.fortress-dock button[aria-current]::after {
+  content: '';
+  position: absolute;
+  bottom: -7px;
+  background: var(--gold);
+  height: 3px;
+  left: 20%;
+  right: 20%;
+}
+.fortress-dock .pixel-icon {
+  width: 28px;
+  height: 28px;
+}
+.seal {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  background: #b83227;
+}
+.seal.green {
+  background: var(--mint);
+}
+.seal.amber {
+  background: var(--gold);
+}
+.game main {
+  min-height: 0;
+  padding: var(--gutter);
+  overflow: hidden;
+}
+.room-stage,
+.layout {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.room-stage:not(.dungeon),
+.layout {
+  display: grid;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--gap);
+}
+.room-stage:not(.dungeon):has(.side-drawer.open),
+.layout:has(.side-drawer.open) {
+  grid-template-columns: minmax(0, 1.6fr) minmax(390px, 1fr);
+}
+.room-stage {
+  --slide: 7%;
+  animation: camera 200ms steps(5);
+}
+.room-stage.west {
+  --slide: -7%;
+}
+@keyframes camera {
+  from {
+    transform: translateX(var(--slide));
+  }
+}
+@keyframes pop {
+  from {
+    transform: translateY(12px);
+  }
+}
+.chamber {
+  display: grid;
+  place-items: center;
+  container-type: size;
+  overflow: hidden;
+}
+.illustration-frame {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  width: min(100cqw, calc(100cqh * 4 / 3));
+  max-width: 100%;
+  max-height: 100%;
+}
+.illustration-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+button.stage-hotspot {
+  position: absolute;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  min-height: 0;
+  touch-action: manipulation;
+}
+.stage-hotspot:focus-visible {
+  outline: 2px dashed var(--sky);
+  outline-offset: -2px;
+}
+.prompt,
+.nameplate,
+.shutter {
+  position: absolute;
+  pointer-events: none;
+  white-space: nowrap;
+  translate: -50% 0;
+  background: var(--bg);
+  text-align: center;
+  font-weight: 600;
+}
+.prompt {
+  left: 50%;
+  bottom: 1.1%;
+  color: var(--muted);
+  font-size: clamp(11px, 1.8cqw, 15px);
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+}
+.nameplate,
+.shutter {
+  font-size: clamp(11px, 2cqw, 17px);
+  color: var(--text);
+  line-height: 1.25;
+  border: 2px solid currentColor;
+  box-shadow: var(--frame);
+  padding: 3px 8px;
+}
+.nameplate {
+  z-index: 1;
+  padding: 2px 6px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+}
+.shutter {
+  color: var(--gold);
+  top: 21%;
+  left: 58.4%;
+}
+.drawer,
+.palette,
+.battle-data,
+.inspector {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* Outside the drawing area, even when a placement tool has a long name. */
+.side-drawer:not(.open) {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  translate: 0 -50%;
+}
+.side-drawer:not(.open) .pull-tab {
+  writing-mode: vertical-rl;
+  width: 38px;
+  height: auto;
+  padding: 12px 2px;
+  letter-spacing: 0.08em;
+}
+.pull-tab .sprite {
+  width: 24px;
+  height: 24px;
+}
+.room-stage:has(.side-drawer:not(.open)) :is(.chamber, .map:not(.enlarged)) {
+  padding-inline: var(--handle-space);
+}
+.side-drawer.open {
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 8px;
+  animation: slide-drawer 160ms steps(4);
+}
+@keyframes slide-drawer {
+  from {
+    transform: translateX(100%);
+  }
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.plaque {
+  padding-left: 4px;
+  color: var(--gold);
+  letter-spacing: 0.06em;
+  font-size: 18px;
+}
+#drawer-content:not([hidden]) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.section-body {
+  padding: 16px;
+}
+.drawer .panel {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.drawer .columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+.drawer .stack > section + section,
+.drawer .columns > section + section {
+  padding-top: 12px;
+  border-top: 2px solid var(--edge);
+}
+.drawer .heading {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.drawer .heading h2 {
+  flex-wrap: wrap;
+}
+.drawer select {
+  width: 100%;
+}
+.drawer .reserves {
+  border: 2px solid var(--brass);
+  padding: 14px;
+  background: var(--paper);
+}
+.reserves > b {
+  font: 700 clamp(26px, 2.65vw, 44px) var(--mono);
+}
+.treasury .line {
+  margin-top: 8px;
+}
+.treasury .repair-estimate {
+  border-color: var(--brass);
+}
+/* Map and construction */
+.map-column {
+  display: flex;
+  flex-direction: column;
+}
+.dispatch {
+  background: var(--paper);
+  padding: 7px 12px;
+  gap: 10px;
+  color: var(--sub);
+  font-size: 13px;
+  min-height: 39px;
+  border-bottom: 1px solid var(--line);
+}
+.dispatch small {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+.dispatch b,
+.dispatch span {
+  flex: none;
+}
+.dispatch button {
+  min-height: 24px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.map:not(.enlarged) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border: none;
+  box-shadow: none;
+  container-type: size;
+}
+.map-frame {
+  position: relative;
+  isolation: isolate;
+  outline: 2px solid var(--edge);
+  margin: 0 12px;
+}
+.map-frame canvas {
+  width: 100%;
+  height: auto;
+}
+.map:not(.enlarged) .map-frame {
+  width: min(calc(100% - 28px), calc((100cqh - 92px) * 1.6));
+  margin: 0;
+  flex: none;
+}
+.map:not(.enlarged) :is(.map-head, .map-key) {
+  width: min(100%, calc((100cqh - 92px) * 1.6 + 28px));
+  flex: none;
+}
+.map-head {
+  height: 48px;
+  padding: 0 14px;
+}
+.map-head h2 {
+  white-space: nowrap;
+}
+.map-head .flat {
+  flex: none;
+}
+.floor {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sub);
+}
+.map-key {
+  gap: 16px;
+  padding: 5px 14px;
+  height: 40px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.map-key i {
+  width: 8px;
+  height: 8px;
+  background: var(--mint);
+}
+.map-key .blue {
+  background: var(--sky);
+}
+.map-key .red {
+  background: #b83227;
+}
+.map-key .gold {
+  background: none;
+  border-top: 3px dashed var(--gold);
+  height: 0;
+  width: 15px;
+}
+.ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  background: var(--bg);
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 2px solid currentColor;
+  text-align: center;
+  max-width: 48%;
+  color: var(--gold);
+}
+.ghost.invalid {
+  color: var(--red);
+}
+.enlarged {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  align-content: center;
+  grid-template-columns: min(100%, calc((100dvh - 105px) * 1.6));
+  justify-content: center;
+}
+.game:has(.enlarged) .room-stage {
+  animation: none;
+}
+.build-panel {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) minmax(0, auto);
+  gap: var(--gap);
+}
+.palette {
+  padding: 11px;
+}
+.inspector {
+  padding: 10px 12px;
+  max-height: 22dvh;
+  border-color: var(--gold);
+}
+.inspector .heading {
+  margin-bottom: 4px;
+}
+.inspector h2 {
+  font-size: 15px;
+}
+.inspector p {
+  margin: 4px 0;
+}
+.inspector button {
+  min-height: 26px;
+  font-size: 12px;
+  padding: 3px 6px;
+}
+.tools {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.tools button {
+  padding: 5px 2px;
+}
+.tool-help {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 6px 0;
+}
+.palette h3 {
+  color: var(--gold);
+  padding: 7px 0;
+}
+.trap-grid {
+  gap: 6px;
+}
+.trap-grid button {
+  text-align: left;
+  padding: 5px 7px;
+  background: var(--paper);
+  border-color: var(--line);
+}
+.trap-grid button[aria-pressed='true'] {
+  border-color: var(--gold);
+  background: #472814;
+}
+.trap-grid button:disabled {
+  background: var(--bg);
+}
+.trap-card {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.card-title {
+  justify-content: start;
+  gap: 8px;
+}
+.card-title small,
+.card-title strong {
+  display: block;
+}
+.card-title strong {
+  font-size: 14px;
+}
+.sprite {
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.prices,
+.specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.prices b {
+  margin-left: 3px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.prices span:first-child b {
+  color: var(--gold);
+}
+.specs span {
+  white-space: nowrap;
+}
+.lock {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--gold);
+}
+.lock svg {
+  width: 12px;
+  height: 12px;
+}
+.repair-row {
+  margin-top: 7px;
+  gap: 6px;
+}
+.repair-row button {
+  flex: auto;
+  font-size: 12px;
+  padding: 4px;
+  min-height: 28px;
+}
+.facility-choice small {
+  font-size: 11px;
+}
+.battle-data .heading:not(:first-child) {
+  margin-top: 16px;
+  border-top: 1px solid var(--edge);
+  padding-top: 10px;
+}
+/* Inventory, trade and records */
+.slots,
+.roster,
+.stats,
+.balance {
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.slots,
+.roster {
+  gap: 5px;
+  padding: 6px;
+  min-width: 0;
+  overflow: auto;
+}
+.slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  max-height: 158px;
+}
+.slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  position: relative;
+  aspect-ratio: 1;
+  min-height: 0;
+  padding: 2px;
+  border: 2px solid var(--line);
+}
+.slot.uncommon {
+  border-color: var(--mint);
+}
+.slot.rare {
+  border-color: var(--sky);
+}
+.slot.masterwork {
+  border-color: var(--gold);
+}
+.slot[aria-pressed='true'] {
+  outline: 2px solid var(--gold);
+  background: #472814;
+}
+.slot .item-icon {
+  width: 80%;
+  height: auto;
+}
+.slot .pixel-icon:not(.item-icon) {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+}
+.slot .meter {
+  position: absolute;
+  bottom: 2px;
+  height: 3px;
+  width: 80%;
+  margin: 0;
+  gap: 0;
+}
+.roster {
+  display: flex;
+  max-height: 125px;
+}
+.roster button {
+  flex: 0 0 auto;
+  min-width: 88px;
+  max-width: 132px;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.roster canvas {
+  width: 32px;
+  height: 32px;
+}
+.research-strip {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 5px;
+}
+.research-strip button {
+  justify-content: space-between;
+  font-size: 12px;
+  padding: 5px;
+}
+.research-strip small {
+  white-space: nowrap;
+  font: 11px var(--mono);
+}
+.search {
+  position: relative;
+  min-width: 136px;
+  flex: 2;
+  margin: 0;
+}
+.search input {
+  padding-left: 32px;
+}
+.search svg {
+  position: absolute;
+  left: 9px;
+}
+.trade {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.trade strong {
+  grid-column: 1/-1;
+  font-size: 13px;
+}
+.trade .row {
+  gap: 4px;
+  font-size: 12px;
+  flex-wrap: nowrap;
+}
+.trade button {
+  padding: 4px 7px;
+  min-height: 30px;
+  font: 600 12px var(--mono);
+}
+.trade span {
+  margin-right: auto;
+}
+.lot p {
+  font-size: 12px;
+}
+.lot,
+.job-cost {
+  gap: 5px;
+}
+.lot .row {
+  margin-left: auto;
+  gap: 12px;
+}
+.lot button {
+  min-height: 30px;
+}
+.stats,
+.balance {
+  padding: 10px;
+  gap: 5px 15px;
+  font-size: 12px;
+  color: var(--sub);
+  margin: 10px 0;
+}
+.stats > div,
+.balance > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px;
+}
+.stats .meter {
+  flex: 1;
+  height: 5px;
+  gap: 1px;
+}
+.stats b {
+  text-align: right;
+  width: 2em;
+}
+.balance > div {
+  flex-wrap: wrap;
+}
+.balance b {
+  font-size: 14px;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+th,
+td {
+  padding: 7px 5px;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+th {
+  color: var(--sub);
+  font-size: 12px;
+  background: var(--paper);
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+.table-scroll {
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.spark {
+  display: block;
+  margin-left: auto;
+  width: clamp(75px, 10vw, 128px);
+}
+.ledger-chart {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+}
+.ledger-chart text {
+  font: 14px var(--mono);
+  fill: var(--sub);
+}
+.legend {
+  gap: 14px;
+}
+/* Menus and day end */
+dialog {
+  width: min(680px, calc(100% - 24px));
+  padding: 24px;
+  max-height: 92dvh;
+  overflow: auto;
+  color: var(--text);
+  overscroll-behavior: contain;
+  text-align: left;
+}
+dialog[open],
+.toast,
+.scene {
+  animation: pop 200ms steps(5);
+}
+dialog::backdrop {
+  background: #09090ecc;
+}
+dialog .close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 4px 7px;
+}
+dialog:has(.guide-menu) {
+  width: min(430px, calc(100% - 24px));
+  border-color: var(--gold);
+}
+.guide-menu {
+  gap: 10px;
+}
+.guide-menu h2 {
+  margin-bottom: 10px;
+  color: var(--gold);
+}
+.guide-menu button {
+  min-height: 40px;
+}
+.guide-menu details {
+  font-size: 12px;
+  border-color: var(--edge);
+  padding: 10px;
+}
+.cashflow,
+.note {
+  padding: 10px 14px;
+  border: 1px solid var(--brass);
+  background: #472814;
+  color: var(--text);
+  margin: 12px 0;
+}
+.cashflow b {
+  font-size: 18px;
+  margin-left: 7px;
+}
+.settlement .line {
+  margin-top: 4px;
+}
+.settlement .heading {
+  margin-bottom: 10px;
+}
+.settlement h3 {
+  margin-bottom: 6px;
+}
+.dialog-actions {
+  position: sticky;
+  bottom: -24px;
+  padding: 12px 0 20px;
+  background: var(--bg);
+  margin: 12px 0 -19px;
+  border-top: 1px solid var(--line);
+  justify-content: end;
+}
+.wax {
+  padding: 6px 12px;
+  border: 2px solid currentColor;
+  background: var(--paper);
+}
+.toast {
+  position: fixed;
+  bottom: calc(var(--dock, 0px) + var(--toast-offset, 14px) + env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50% 0;
+  z-index: 8;
+  max-width: min(560px, 95vw);
+  width: max-content;
+  gap: 20px;
+  pointer-events: none;
+  padding: 10px 14px;
+  border-color: var(--mint);
+  background: #163d28;
+}
+.toast svg {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.toast.error {
+  background: #5e1722;
+  border-color: var(--red);
+}
+dialog .toast {
+  position: static;
+  translate: none;
+  margin-top: 14px;
+  max-width: 100%;
+}
+.game:has(.tutorial) {
+  grid-template-rows: var(--watch) auto minmax(0, 1fr) calc(
+      var(--dock) + env(safe-area-inset-bottom)
+    );
+}
+.tutorial {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 5px 9px;
+  margin: var(--gutter) var(--gutter) 0;
+  border-color: var(--gold);
+}
+.tutorial:has([aria-expanded='false']) {
+  width: auto;
+}
+.tutorial button {
+  pointer-events: auto;
+  padding: 4px 6px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.tutorial-head button:last-child,
+.tutorial-body .row {
+  margin-left: auto;
+}
+.tutorial-head h2 {
+  font-size: 14px;
+}
+.lesson-count,
+.settlement-tip {
+  color: var(--gold);
+}
+.tutorial-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+}
+.tutorial-body p {
+  margin: 0;
+}
+.tutorial-body .row {
+  flex: none;
+}
+.tutorial-body .row {
+  justify-content: end;
+}
+/* Title and prologue */
+.front {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  position: relative;
+  background: var(--bg);
+  padding: 16px;
+}
+.title-screen {
+  align-content: end;
+  padding-bottom: clamp(16px, 4dvh, 44px);
+}
+.cavern {
+  position: absolute;
+  height: 100%;
+  width: 100%;
+  inset: 0;
+  object-fit: contain;
+  object-position: top center;
+  z-index: -1;
+}
+.front-frame {
+  width: min(100%, 800px);
+  padding: 20px;
+}
+.title-card {
+  position: relative;
+  text-align: center;
+  width: min(430px, 100%);
+  padding: 22px 28px 10px;
+  border-color: var(--gold);
+}
+.title-crest {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  top: -24px;
+  color: var(--gold);
+  padding: 0 10px;
+  background: var(--bg);
+}
+.title-crest .crest {
+  width: 44px;
+  height: 44px;
+}
+.title-card > h1 {
+  font-size: clamp(28px, 4.6dvh, 44px);
+  letter-spacing: 0.12em;
+  color: var(--text);
+  text-shadow: 3px 3px #7a461e;
+}
+.title-roman {
+  font: 700 13px/1.6 var(--mono);
+  letter-spacing: 0.35em;
+  color: var(--gold);
+}
+.tagline {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  margin: 10px 0 15px;
+}
+.title-actions {
+  gap: 8px;
+}
+.title-actions button {
+  min-height: 42px;
+}
+
+.primary .pixel-icon rect[fill='#f2ebd9'] {
+  fill: var(--bg);
+}
+.primary:hover .pixel-icon rect[fill='#f2ebd9'] {
+  fill: var(--text);
+}
+.import-link {
+  margin-top: 5px;
+}
+.session-note {
+  display: block;
+}
+.story-card {
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.story-bar {
+  margin-bottom: 14px;
+}
+.story-art {
+  width: 100%;
+  height: auto;
+  max-height: 38dvh;
+  object-fit: contain;
+}
+.story-progress {
+  font: 700 14px var(--mono);
+}
+.story-copy {
+  padding: 14px 5% 8px;
+}
+.act {
+  color: var(--gold);
+  font-size: 13px;
+  letter-spacing: 0.2em;
+}
+.story-copy h1 {
+  font-size: 24px;
+  margin: 5px 0 12px;
+}
+.story-copy p {
+  font-size: 15px;
+  line-height: 1.9;
+  color: var(--text);
+}
+.story-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.story-actions button:first-child {
+  margin-right: auto;
+}
+@media (max-aspect-ratio: 1/1) {
+  .title-screen {
+    align-content: center;
+    padding-top: min(54vw, 37dvh);
+  }
+  .cavern {
+    object-fit: cover;
+    height: min(92vw, 66dvh);
+  }
+}
+@media (min-width: 960px) and (max-width: 1180px) {
+  .mast {
+    grid-template-columns: auto 1fr auto;
+    gap: 5px;
+  }
+  .watch,
+  .clock {
+    gap: 7px;
+  }
+  .clock .crest {
+    display: none;
+  }
+  .commands button,
+  .commands .primary {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+  .fortress-dock button {
+    font-size: 13px;
+    letter-spacing: 0;
+    gap: 5px;
+  }
+  .fortress-dock .pixel-icon {
+    width: 22px;
+    height: 22px;
+  }
+}
+@media (max-width: 959px) {
+  .game {
+    --watch: 82px;
+    --rooms-height: 58px;
+    --gutter: 7px;
+    --gap: 8px;
+  }
+  .mast {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: repeat(2, 1fr);
+    gap: 0 4px;
+  }
+  .clock {
+    grid-area: 1/1;
+    gap: 5px;
+  }
+  .clock .crest {
+    width: 22px;
+    height: 22px;
+  }
+  .clock button {
+    min-height: 30px;
+    padding: 3px 5px;
+    font-size: 12px;
+  }
+  .clock b {
+    font-size: 14px;
+  }
+  .clock em {
+    font-size: 18px;
+  }
+  .watch {
+    display: contents;
+  }
+  .watch h1 {
+    grid-area: 2/1;
+    padding-left: 5px;
+    font-size: 15px;
+  }
+  .core-status {
+    grid-area: 1/2;
+    justify-self: end;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .core-status b {
+    font-size: 12px;
+  }
+  .commands {
+    grid-area: 2/2;
+    gap: 3px;
+  }
+  .mast:has(.phase.battle) .commands {
+    grid-area: 2/1/3/3;
+    width: 100%;
+  }
+  .mast:has(.phase.battle) h1 {
+    display: none;
+  }
+  .commands button,
+  .commands .primary {
+    flex: auto;
+    min-height: 32px;
+    font-size: 12px;
+    padding: 4px 5px;
+  }
+  .fortress-dock:not([hidden]) {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .fortress-dock button {
+    height: 46px;
+    gap: 3px;
+    flex-direction: column;
+    letter-spacing: 0;
+    font-size: 11px;
+    padding: 0;
+  }
+  .fortress-dock .pixel-icon {
+    width: 20px;
+    height: 20px;
+  }
+  .seal {
+    right: 3px;
+    top: 3px;
+    width: 5px;
+    height: 5px;
+  }
+  .room-stage:not(.dungeon):has(.side-drawer.open),
+  .layout:has(.side-drawer.open) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: min(44%, 74vw) minmax(0, 1fr);
+  }
+  .layout:has(.side-drawer.open) {
+    grid-template-rows: min(51%, calc(62.5vw + 108px)) minmax(0, 1fr);
+  }
+  .side-drawer.open {
+    row-gap: 5px;
+  }
+  .map-head {
+    height: 35px;
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .map-head h2 {
+    font-size: 14px;
+  }
+  .map-head .flat {
+    font-size: 11px;
+    padding: 3px;
+    min-height: 26px;
+  }
+  .map-key {
+    gap: 9px;
+    padding: 3px 7px;
+    font-size: 10px;
+    height: 28px;
+  }
+  .map-key span {
+    gap: 4px;
+  }
+  .map:not(.enlarged) .map-frame {
+    width: min(calc(100% - 18px), calc((100cqh - 68px) * 1.6));
+  }
+  .map:not(.enlarged) :is(.map-head, .map-key) {
+    width: 100%;
+  }
+  .dispatch {
+    min-height: 26px;
+    gap: 5px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+  .dispatch small {
+    font-size: 10px;
+  }
+  .dispatch button {
+    font-size: 11px;
+    min-height: 23px;
+    padding-block: 1px;
+  }
+  .ghost {
+    font-size: 10px;
+    padding: 3px 5px;
+  }
+  .plaque {
+    padding: 7px 10px;
+    font-size: 16px;
+  }
+  .section-body,
+  .palette,
+  .inspector {
+    padding: 8px;
+  }
+  .inspector {
+    max-height: 16dvh;
+  }
+  .inspector h2 {
+    font-size: 14px;
+  }
+  .inspector .row,
+  .inspector p {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .inspector button {
+    font-size: 11px;
+  }
+  .tools button {
+    font-size: 12px;
+    gap: 3px;
+    padding: 5px 1px;
+  }
+  .tool-help {
+    font-size: 11px;
+  }
+  .trap-grid button {
+    padding: 5px;
+  }
+  .card-title {
+    gap: 5px;
+  }
+  .card-title strong {
+    font-size: 12px;
+  }
+  .prices,
+  .specs,
+  .facility-choice small {
+    font-size: 10px;
+  }
+  .sprite {
+    width: 28px;
+    height: 28px;
+  }
+  .trade .row {
+    font-size: 11px;
+  }
+  .trade button {
+    padding: 3px 5px;
+  }
+  .tutorial {
+    display: block;
+    padding: 3px 6px;
+    max-height: 20dvh;
+    overflow: auto;
+  }
+  .tutorial-body {
+    gap: 4px;
+  }
+  .tutorial-body p {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .tutorial-body .row {
+    gap: 3px;
+  }
+  .tutorial-body .row button {
+    padding: 3px 5px;
+  }
+  .toast {
+    font-size: 11px;
+    padding: 6px 8px;
+  }
+}
+@media (max-width: 959px) and (orientation: portrait) {
+  .game {
+    --handle-space: 0px;
+  }
+  .game:has(.side-drawer:not(.open)) {
+    --toast-offset: 58px;
+  }
+  .room-stage:not(.dungeon):has(.side-drawer:not(.open)),
+  .layout:has(.side-drawer:not(.open)) {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .side-drawer:not(.open) {
+    position: static;
+    translate: none;
+    justify-self: end;
+  }
+  .side-drawer:not(.open) .pull-tab {
+    writing-mode: horizontal-tb;
+    width: auto;
+    height: 36px;
+    padding: 4px 12px;
+    letter-spacing: 0;
+  }
+}
+@media (max-width: 599px) {
+  .clock .crest,
+  .core-status svg {
+    display: none;
+  }
+  .phase,
+  .era {
+    font-size: 10px;
+  }
+  .phase {
+    padding-inline: 3px;
+  }
+  .fortress-dock button span {
+    font-size: 0;
+  }
+  .fortress-dock button span::after {
+    content: attr(data-short);
+    font-size: 11px;
+  }
+  .drawer .heading h2 {
+    font-size: 15px;
+  }
+  .slots {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    max-height: 110px;
+    gap: 4px;
+  }
+  .stats,
+  .balance {
+    padding: 7px;
+  }
+  .story-card,
+  dialog {
+    padding: 13px;
+  }
+  .story-copy {
+    padding: 12px 0;
+  }
+  .story-copy h1 {
+    font-size: 20px;
+  }
+  .story-copy p {
+    font-size: 14px;
+  }
+  .story-actions .primary {
+    font-size: 13px;
+    padding: 6px;
+  }
+  .title-card {
+    padding-inline: 15px;
+  }
+  .title-card > h1 {
+    font-size: clamp(24px, 8vw, 36px);
+  }
+  .story-actions button:not(.flat) {
+    flex: auto;
+  }
+  .dialog-actions {
+    bottom: -13px;
+    margin-bottom: -10px;
+    padding-bottom: 10px;
+  }
+  .dialog-actions button {
+    flex: auto;
+  }
+  .cashflow {
+    padding: 6px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .cashflow b {
+    font-size: 13px;
+    margin-left: 4px;
+  }
+  .settlement .line {
+    font-size: 11px;
+    gap: 2px;
+  }
+  .settlement .note {
+    font-size: 12px;
+    padding: 7px;
+  }
+  .settlement h3 {
+    font-size: 13px;
+  }
+  th,
+  td {
+    padding: 7px 3px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 365px) {
+  .clock {
+    gap: 3px;
+  }
+  .era,
+  .map-key .spacer {
+    display: none;
+  }
+  .clock b,
+  .clock em,
+  .commands .primary {
+    font-size: 11px;
+  }
+  .map-key {
+    font-size: 9px;
+    gap: 4px;
+  }
+  .trade button {
+    padding: 3px;
+  }
+}
+@media (max-height: 560px) and (orientation: landscape) {
+  .room-stage:not(.dungeon):has(.side-drawer.open),
+  .layout:has(.side-drawer.open) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .game {
+    --watch: 45px;
+    --rooms-height: 43px;
+  }
+  .mast {
+    display: flex;
+    justify-content: space-between;
+  }
+  .watch h1,
+  .map-key,
+  .dispatch small {
+    display: none;
+  }
+  .fortress-dock button {
+    height: 36px;
+    gap: 1px;
+  }
+  .map:not(.enlarged) .map-frame {
+    width: min(calc(100% - 16px), calc((100cqh - 45px) * 1.6));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

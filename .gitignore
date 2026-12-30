@@ -1,0 +1,12 @@
+# Build outputs & dependencies
+dist/
+node_modules/
+.DS_Store
+.verify-artifacts/
+**/tests/e2e/artifacts/
+**/tests/e2e/artifacts-*/
+
+# Unrelated workspace notes & images
+/mokuhyo-map.html
+/目標と各班の動き_*.png
+/起きたら読むメモ.md

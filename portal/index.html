@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070812" />
+    <meta name="description" content="NEON ARCADE — 自作Webゲームを一つのゲームセンター風ポータルでまとめて遊べるコレクションサイト。" />
+    <title>NEON ARCADE // マイゲームセンター</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070812' stroke='%2300f5ff' stroke-width='4'/%3E%3Cpath d='M18 42V22h8l12 14V22h8v20h-8L26 28v14z' fill='%23ff2a9d'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=M+PLUS+1p:wght@500;700;800&family=Orbitron:wght@700;900&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="arcade-bg" aria-hidden="true">
+      <div class="bg-glow bg-glow-cyan"></div>
+      <div class="bg-glow bg-glow-magenta"></div>
+      <div class="bg-glow bg-glow-amber"></div>
+      <div class="bg-grid"></div>
+      <div class="bg-scanlines"></div>
+    </div>
+
+    <div class="page-shell">
+      <header class="marquee">
+        <div class="marquee-frame">
+          <div class="marquee-title-block">
+            <div class="marquee-eyebrow">
+              <span class="led led-green" aria-hidden="true"></span>
+              <span>GAME CENTER PORTAL</span>
+            </div>
+            <h1 class="marquee-title">
+              <span class="title-neon">NEON</span>
+              <span class="title-hot">ARCADE</span>
+            </h1>
+            <p class="marquee-sub">MY GAME CENTER — <span id="cabinet-online-count">6</span> CABINETS ONLINE</p>
+          </div>
+
+          <div class="marquee-right">
+            <button type="button" class="coin-slot" id="btn-coin" aria-label="コインを投入">
+              <span class="coin-slot-top">
+                <span class="coin-hole" aria-hidden="true"></span>
+                <span class="coin-label">INSERT COIN</span>
+              </span>
+              <span class="credit-screen" aria-live="polite">
+                <span class="credit-caption">CREDIT</span>
+                <strong class="credit-value" id="credit-value">06</strong>
+              </span>
+            </button>
+
+            <div class="status-strip" aria-label="フロア稼働状況">
+              <div class="stat-pill">
+                <span class="stat-dot stat-dot-cyan"></span>
+                <span>稼働中 <strong id="stat-total">6</strong>台</span>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-dot stat-dot-amber"></span>
+                <span>更新予定 <strong id="stat-updating">2</strong>台</span>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-dot stat-dot-green"></span>
+                <span>セーブあり <strong id="stat-saves">0/6</strong></span>
+              </div>
+              <button type="button" class="sfx-toggle" id="btn-sfx" aria-pressed="true">
+                <span class="sfx-led" aria-hidden="true"></span>
+                <span id="sfx-label">SFX: ON</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        <section class="control-bar" aria-label="フィルターとおまかせ選台">
+          <div class="filter-group" id="filter-group" role="tablist" aria-label="ジャンル切り替え"></div>
+
+          <button type="button" class="roulette-btn" id="btn-random">
+            <span class="roulette-icon" aria-hidden="true">★</span>
+            <span class="roulette-text">RANDOM PICK</span>
+            <span class="roulette-jp">おまかせ1台</span>
+          </button>
+        </section>
+
+        <section class="pick-banner" id="pick-banner" hidden aria-live="polite">
+          <div class="pick-banner-info">
+            <span class="pick-tag">SELECTED CABINET</span>
+            <strong class="pick-title" id="pick-title"></strong>
+            <span class="pick-sub" id="pick-sub"></span>
+          </div>
+          <div class="pick-banner-actions">
+            <a class="arcade-btn arcade-btn-primary" id="pick-play-link" href="./">PLAY ▶</a>
+            <button type="button" class="pick-close" id="btn-pick-close" aria-label="バナーを閉じる">×</button>
+          </div>
+        </section>
+
+        <section class="arcade-floor" id="arcade-floor" aria-label="ゲーム筐体一覧">
+          <div class="floor-loading" id="floor-loading">LOADING CABINETS...</div>
+        </section>
+      </main>
+
+      <footer class="arcade-footer">
+        <p class="footer-line">
+          <span class="footer-badge">LOCAL SAVE</span>
+          各ゲームのセーブデータはお使いのブラウザ（localStorage）に自動保存されます。
+        </p>
+        <p class="footer-line footer-hint">
+          <code>dungeon-ledger</code>・<code>rob-run</code> は継続アップデート対象。更新後は
+          <code>npm run build</code> で一覧へ反映されます。
+        </p>
+      </footer>
+    </div>
+
+    <div class="modal-backdrop" id="detail-modal" hidden>
+      <div
+        class="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-title"
+        tabindex="-1"
+      >
+        <div class="modal-header">
+          <div class="modal-badges" id="modal-badges"></div>
+          <button type="button" class="modal-close" id="btn-modal-close" aria-label="詳細を閉じる">×</button>
+        </div>
+
+        <div class="modal-screen">
+          <img id="modal-thumb" src="" alt="" />
+          <div class="modal-screen-sheen" aria-hidden="true"></div>
+        </div>
+
+        <div class="modal-body">
+          <p class="modal-subtitle" id="modal-subtitle"></p>
+          <h2 class="modal-title" id="modal-title"></h2>
+          <p class="modal-desc" id="modal-desc"></p>
+
+          <div class="modal-update-note" id="modal-update-note" hidden></div>
+
+          <dl class="modal-meta">
+            <div class="meta-box">
+              <dt>操作方法</dt>
+              <dd id="modal-controls"></dd>
+            </div>
+            <div class="meta-box">
+              <dt>推奨環境</dt>
+              <dd id="modal-device"></dd>
+            </div>
+            <div class="meta-box">
+              <dt>セーブ状況</dt>
+              <dd id="modal-save"></dd>
+            </div>
+            <div class="meta-box">
+              <dt>最終更新</dt>
+              <dd id="modal-updated"></dd>
+            </div>
+          </dl>
+
+          <div class="modal-actions">
+            <a class="arcade-btn arcade-btn-primary modal-play" id="modal-play-link" href="./">
+              GAME START ▶
+            </a>
+            <button type="button" class="arcade-btn arcade-btn-ghost" id="btn-modal-cancel">
+              閉じる
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
