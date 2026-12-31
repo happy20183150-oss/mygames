@@ -42,6 +42,10 @@
     ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx + 0.026, fy + 0.006); ctx.stroke();
   }
 
+  /**
+   * o: { run(0:静止〜1:全力), whip, tilt, still(写真判定用に首と体の揺れを止める) }
+   * パドック用: { walk(常歩の歩幅), nod(首の角度), ears(耳の前後), noRider, flip(左右反転中。ゼッケンの数字だけ戻す) }
+   */
   function drawHorse(ctx, x, y, L, phase, horse, o) {
     const coat = horse.coat; const br = Data.BRACKETS[horse.bracket - 1];
     const run = o.run;                                      // 0:静止 1:全力
@@ -59,7 +63,9 @@
     const lift = -bob * 0.6;
     const drawLegs = (far) => {
       const col = far ? coat.shade : coat.leg;
-      const h = hind(far ? 0.75 : 0); const f = front(far ? Math.PI * 0.98 + 0.75 : Math.PI * 0.98);
+      const stride = (off, lift1) => { const p = th + off; return [o.walk * s(p), Math.max(0, c(p)) * o.walk * lift1]; };   // 常歩は四肢が順番に出る
+      const h = o.walk ? stride(far ? Math.PI : 0, 1.3) : hind(far ? 0.75 : 0);
+      const f = o.walk ? stride(far ? Math.PI * 1.5 : Math.PI * 0.5, 1.7) : front(far ? Math.PI * 0.98 + 0.75 : Math.PI * 0.98);
       leg(ctx, -0.215 + (far ? 0.02 : 0), -0.40 + lift, h[0] + 0.02, h[0] - h[1] + 0.05, 0.2, 0.2, 0.072, col, '#17120f');
       leg(ctx, 0.165 + (far ? 0.02 : 0), -0.385 + lift, f[0], f[0] - f[1], 0.185, 0.2, 0.06, col, '#17120f');
     };
@@ -76,13 +82,13 @@
     ctx.bezierCurveTo(-0.43, -0.43, -0.36, -0.44, -0.29, -0.46); ctx.closePath(); ctx.fill();
 
     // 首・頭（上下動）
-    const nod = o.still ? 0 : run * 0.075 * s(th + 0.2) + (1 - run) * -0.16;
+    const nod = o.nod !== undefined ? o.nod : o.still ? 0 : run * 0.075 * s(th + 0.2) + (1 - run) * -0.16;
     ctx.save(); ctx.translate(0.15, -0.50); ctx.rotate(nod); ctx.translate(-0.15, 0.50);
     const g2 = ctx.createLinearGradient(0, -0.74, 0, -0.42); g2.addColorStop(0, coat.body); g2.addColorStop(1, coat.shade);
     ctx.fillStyle = coat.body;
     ctx.beginPath(); ctx.moveTo(0.07, -0.575);
     ctx.bezierCurveTo(0.17, -0.645, 0.25, -0.715, 0.335, -0.732);
-    ctx.lineTo(0.348, -0.772); ctx.lineTo(0.368, -0.727);           // 耳
+    ctx.lineTo(0.348 + (o.ears || 0), -0.772); ctx.lineTo(0.368, -0.727);           // 耳
     ctx.bezierCurveTo(0.42, -0.70, 0.462, -0.655, 0.505, -0.607);
     ctx.bezierCurveTo(0.515, -0.582, 0.497, -0.562, 0.472, -0.566);
     ctx.bezierCurveTo(0.435, -0.578, 0.405, -0.59, 0.372, -0.60);
@@ -123,11 +129,21 @@
     ctx.fillStyle = '#fbfaf5';
     ctx.beginPath(); ctx.moveTo(-0.115, -0.565); ctx.lineTo(0.065, -0.565); ctx.lineTo(0.055, -0.41); ctx.lineTo(-0.105, -0.41); ctx.closePath(); ctx.fill();
     ctx.fillStyle = br.bg; ctx.fillRect(-0.106, -0.428, 0.162, 0.02);
-    ctx.save(); ctx.scale(0.01, 0.01);
+    ctx.save(); if (o.flip) { ctx.translate(-0.05, 0); ctx.scale(-1, 1); } ctx.scale(0.01, 0.01);
     ctx.fillStyle = '#111'; ctx.font = '900 14px Arial,"Helvetica Neue",' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(String(horse.number), -2.5, -49.4); ctx.restore();
 
     // 騎手
+    if (!o.noRider) drawRider(ctx, th, run, br, o);
+    ctx.restore();
+
+    ctx.save(); ctx.translate(x, y); ctx.scale(L, L);
+    drawLegs(false);
+    ctx.restore();
+  }
+
+  function drawRider(ctx, th, run, br, o) {
+    const s = Math.sin;
     const push = run * 0.026 * s(th + 0.4);
     const silk = br.bg;
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -152,11 +168,19 @@
     ctx.fillStyle = silk; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 0.008;   // 帽子（枠色）
     ctx.beginPath(); ctx.arc(0.17 + push * 1.6, -0.832, 0.046, Math.PI * 0.98, TAU + 0.18); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.fillStyle = 'rgba(20,30,40,.85)'; ctx.fillRect(0.192 + push * 1.6, -0.826, 0.026, 0.015);
-    ctx.restore();
+  }
 
-    ctx.save(); ctx.translate(x, y); ctx.scale(L, L);
-    drawLegs(false);
-    ctx.restore();
+  /** 伝説馬の紋章（深紅の盾に金の星） */
+  function drawCrest(ctx, x, y, r) {
+    ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y - r); ctx.lineTo(x + r, y + r * 0.2);
+    ctx.quadraticCurveTo(x + r * 0.8, y + r, x, y + r * 1.4); ctx.quadraticCurveTo(x - r * 0.8, y + r, x - r, y + r * 0.2); ctx.closePath();
+    ctx.fillStyle = '#a5121b'; ctx.fill(); ctx.strokeStyle = '#f2d368'; ctx.lineWidth = Math.max(1, r * 0.22); ctx.stroke();
+    star(ctx, x, y + r * 0.1, r * 0.62, 5, 0.42, '#f2d368');
+  }
+  function star(ctx, x, y, r, points, inner, color) {
+    ctx.fillStyle = color; ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) { const a = -Math.PI / 2 + i * Math.PI / points; const q = i % 2 ? r * inner : r; ctx.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); }
+    ctx.closePath(); ctx.fill();
   }
 
   /* ================================================================== *
@@ -167,7 +191,7 @@
     if (!ctx) return null;
     let W = 0; let H = 0; let dpr = 1;
     let race = null; let crowdTiles = []; let skyGrad = null;
-    let particles = []; let time = 0;
+    let particles = []; let time = 0; let wind = 0;         // wind: 1 追い風 / -1 向かい風 / 0 無風
     let snap = null;                                        // 写真判定用に切り取ったゴールの瞬間
     let cam = null; let chipX = []; let tagRow = []; let bend = 0; let ro = null; let dead = false;
     const reduced = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -206,7 +230,7 @@
     }
 
     function reset(r) {
-      race = r; snap = null; particles = []; time = 0; bend = 0; skyGrad = null;
+      race = r; wind = r.wind === '追い風' ? 1 : r.wind === '向かい風' ? -1 : 0; snap = null; particles = []; time = 0; bend = 0; skyGrad = null;
       cam = { x: 6, off: null, ref: '', refVal: 0, view: 0 };
       chipX = r.horses.map((_, i) => i); tagRow = r.horses.map(() => 0);
       resize(); makeCrowd();
@@ -325,8 +349,10 @@
         if (winter) col = h > 0.5 ? '#6d6a45' : '#3f5f3a';
         if (night) col = h > 0.5 ? '#16302a' : '#122822';
         ctx.fillStyle = col;
-        ctx.beginPath(); ctx.arc(x, y - r * 1.6, r, 0, TAU); ctx.arc(x - r * 0.7, y - r * 1.15, r * 0.72, 0, TAU); ctx.arc(x + r * 0.7, y - r * 1.15, r * 0.72, 0, TAU); ctx.fill();
+        ctx.save(); if (wind) ctx.transform(1, 0, -wind * (0.16 + 0.07 * Math.sin(time * 4 + i)), 1, wind * (0.16 + 0.07 * Math.sin(time * 4 + i)) * y, 0);
+        ctx.beginPath(); for (const [dx, dy, q] of [[0, 1.6, 1], [-0.7, 1.15, 0.72], [0.7, 1.15, 0.72]]) { ctx.moveTo(x + (dx + q) * r, y - r * dy); ctx.arc(x + dx * r, y - r * dy, r * q, 0, TAU); } ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.arc(x + r * 0.25, y - r * 1.85, r * 0.5, 0, TAU); ctx.fill();
+        ctx.restore();
       }
     }
 
@@ -366,6 +392,7 @@
         for (let k = 0; k * pil + x0 < b; k++) {
           const px = x0 + k * pil; if (px < a - pil) continue;
           ctx.fillStyle = night ? 'rgba(70,84,125,.9)' : 'rgba(240,243,243,.92)'; ctx.fillRect(px, top + H * 0.045, 4, base - top - H * 0.045);
+          if (wind) drawFlag(px + 2, top + H * 0.012, H * 0.055, Data.BRACKETS[(k * 5 + 2) % 8].bg, k);
           if (k % 2 === 0) {
             const bw = pil * 0.62; const bx = px + pil * 0.2; const by = base - H * 0.033;
             ctx.fillStyle = Data.BRACKETS[(k * 3) % 8].bg; ctx.fillRect(bx, by, bw, H * 0.028);
@@ -384,6 +411,29 @@
         ctx.fillStyle = '#ffcf4d'; ctx.font = '800 ' + Math.round(H * 0.046) + 'px ' + FONT; ctx.fillText(race.name, vx, vy + vh * 0.38, vw - 14);
         ctx.fillStyle = '#d7efe0'; ctx.font = '600 ' + Math.round(H * 0.026) + 'px ' + FONT; ctx.fillText(race.surface + race.distance + 'm  ' + race.weather + '・' + race.track, vx, vy + vh * 0.76, vw - 14);
       }
+    }
+
+    /** 屋根の旗。風下へなびく */
+    function drawFlag(x, y, h, color, k) {
+      ctx.strokeStyle = '#d9dedf'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - h); ctx.stroke();
+      const wave = (u) => Math.sin(time * 11 + k * 1.7 - u * 5) * h * 0.09 * u; const n = 6; const len = h * 1.05 * wind; const d = h * 0.46;
+      ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x, y - h);
+      for (let i = 1; i <= n; i++) ctx.lineTo(x + len * i / n, y - h + wave(i / n));
+      for (let i = n; i >= 0; i--) ctx.lineTo(x + len * i / n, y - h + d + wave(i / n));
+      ctx.closePath(); ctx.fill();
+    }
+
+    /** 風の筋。右向きに走る馬に対して、追い風は右へ、向かい風は左へ流れる */
+    function drawWind() {
+      if (!wind) return;
+      const n = reduced ? 8 : Math.round(clamp(W / 42, 10, 26)); ctx.lineCap = 'round'; ctx.strokeStyle = '#ffffff';
+      for (let i = 0; i < n; i++) {
+        const u = (hash(i * 5.3) + time * (reduced ? 0.12 : 0.5 + hash(i) * 0.45)) % 1; const len = W * (0.06 + hash(i + 3) * 0.09);
+        const x = wind > 0 ? lerp(-len, W + len, u) : lerp(W + len, -len, u); const y = H * (0.22 + hash(i + 21) * 0.66) + Math.sin(u * 7 + i) * H * 0.012;
+        ctx.globalAlpha = 0.34 * Math.sin(u * Math.PI); ctx.lineWidth = 1 + hash(i + 8) * 1.6;
+        ctx.beginPath(); ctx.moveTo(x - wind * len, y); ctx.quadraticCurveTo(x - wind * len * 0.4, y - H * 0.012, x, y); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     }
 
     /* ---------------- 馬場 ---------------- */
@@ -540,6 +590,9 @@
           const own = it.i === f.rideIdx; ctx.strokeStyle = own ? '#ffd84a' : '#ffffff'; ctx.lineWidth = 2.5;
           ctx.globalAlpha = 0.65 + 0.3 * Math.sin(time * 5); ctx.beginPath(); ctx.ellipse(cx, it.y + 1, it.L * 0.5, it.L * 0.085, 0, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
         }
+        if (h.legend) {                                       // 伝説馬は足元に深紅の輪
+          ctx.strokeStyle = '#c21c28'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(cx, it.y + 1, it.L * 0.46, it.L * 0.07, 0, 0, TAU); ctx.stroke();
+        }
         const skill = sim.t < r.skillUntil && r.skillFired; const whip = sim.t < r.whipUntil;
         if (skill && !r.finished) {
           const g = ctx.createRadialGradient(cx, it.y - it.L * 0.4, it.L * 0.08, cx, it.y - it.L * 0.4, it.L * 0.78);
@@ -556,6 +609,7 @@
         const idle = run < 0.05 ? Math.sin(time * 2 + it.i * 1.7) * 0.02 : 0;
         const final = race.distance - r.dist < 400 && !r.finished;
         drawHorse(ctx, cx, it.y + idle * 4, it.L, it.d / 8.2 + it.i * 0.31, h, { run, whip: final ? (it.i === f.rideIdx ? (whip ? 2 : 1) : 2) : 0, tilt: f.at ? 0 : bend * -0.012, still: !!f.at });
+        if (h.legend) drawCrest(ctx, cx - it.L * 0.19, it.y - it.L * 0.5, it.L * 0.05);
 
         // 土煙・芝・水しぶき・汗
         if (r.v > 6 && f.dt > 0) {
@@ -584,7 +638,7 @@
         const own = it.i === f.rideIdx; const foc = isFocus(it.i); const br = Data.BRACKETS[it.r.horse.bracket - 1];
         const size = foc ? fs + 2 : fs; const th = foc ? hTag + 4 : hTag;
         ctx.font = (foc ? '800 ' : '700 ') + size + 'px ' + FONT;
-        const full = it.r.horse.name; const wFull = ctx.measureText(full).width + th + 9;
+        const hs = it.r.horse; const full = (hs.owned ? '★' : '') + hs.name; const wFull = ctx.measureText(full).width + th + 9;
         const cx = it.x - it.L * 0.3; const base = it.y - it.L * 0.97 - th;
         const tryPlace = (w, rows) => {
           const x = clamp(cx - w / 2, 3, W - w - 3);
@@ -604,7 +658,7 @@
         ctx.strokeStyle = own ? '#ffd84a' : foc ? '#fff' : 'rgba(255,255,255,.45)'; ctx.lineWidth = foc ? 1.8 : 1;
         ctx.beginPath(); ctx.moveTo(clamp(cx, box.x + 4, box.x + box.w - 4), box.y + box.h); ctx.lineTo(cx, it.y - it.L * 0.9); ctx.stroke();
         rounded(box.x, box.y, box.w, box.h, 4);
-        ctx.fillStyle = own ? '#ffd84a' : foc ? '#ffffff' : 'rgba(12,24,18,.82)'; ctx.fill();
+        ctx.fillStyle = own ? '#ffd84a' : foc ? '#ffffff' : hs.legend ? 'rgba(143,20,24,.92)' : hs.owned ? 'rgba(110,68,0,.94)' : 'rgba(12,24,18,.82)'; ctx.fill();
         if (foc) { ctx.strokeStyle = own ? '#7a5200' : '#103d26'; ctx.lineWidth = 1.5; ctx.stroke(); }
         ctx.fillStyle = br.bg; rounded(box.x + 2, box.y + 2, th - 4, th - 4, 3); ctx.fill();
         ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 0.8; ctx.stroke();
@@ -750,7 +804,7 @@
       updateCamera(f);
       if (f.capture) photograph(f);
       const items = drawWorld(f);
-      drawRain(f);
+      drawRain(f); drawWind();
       drawVignette(f);
       drawTags(items, f);
       drawHud(f);
@@ -785,5 +839,113 @@
     drawHorse(ctx, w / 2 - L * 0.01, h * 0.95, L, 0.32, horse, { run: 1, whip: 0, tilt: 0 });
   }
 
-  root.KeibaRenderer = { create, drawPortrait, drawHorse };
+  /* ================================================================== *
+   * パドック
+   * ================================================================== */
+  /**
+   * 周回する8頭を描く。気配の違いは歩き方・汗・毛づや・耳の動きだけで表し、文字では示さない。
+   * opts: { onPick(馬index) }  戻り値: { start(race), mark(注目馬indexの配列), destroy() }
+   */
+  function createPaddock(canvas, opts) {
+    const ctx = canvas.getContext && canvas.getContext('2d'); if (!ctx) return null;
+    const onPick = opts && opts.onPick;
+    const calm = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    let race = null; let marked = []; let raf = 0; let last = 0; let time = 0; let W = 0; let H = 0; let dead = false;
+    let spots = []; let drops = []; let glints = [];
+
+    function resize() {
+      const w = Math.round(canvas.clientWidth); const h = Math.round(canvas.clientHeight); if (!w || !h) return;
+      const d = clamp(root.devicePixelRatio || 1, 1, 2.5);
+      if (w !== W || h !== H || canvas.width !== Math.round(w * d)) { W = w; H = h; canvas.width = Math.round(w * d); canvas.height = Math.round(h * d); }
+      ctx.setTransform(d, 0, 0, d, 0, 0);
+    }
+
+    /** 歩き方。hot は深くゆったり一定、tense は小刻みで首が落ち着かない */
+    function gait(h, t) {
+      const i = h.idx;
+      if (h.paddock === 'hot') return { rate: 0.92, walk: 0.46, nod: -0.1 + 0.035 * Math.sin(t * 0.92 * TAU), ears: 0.02, dx: 0 };
+      if (h.paddock === 'tense') {
+        const burst = Math.max(0, Math.sin(t * 1.3 + i)); const toss = Math.sin(t * 9.5) * 0.09 * burst + Math.sin(t * 3.7 + 1) * 0.05;
+        return { rate: 1.65, walk: 0.24, nod: -0.24 + toss, ears: -0.022 + 0.012 * Math.sin(t * 13), dx: Math.sin(t * 5.3) * 0.02 };
+      }
+      return { rate: 1.1 + hash(i) * 0.1, walk: 0.36, nod: -0.13 + 0.028 * Math.sin(t * 1.1 * TAU + i), ears: 0, dx: 0 };
+    }
+
+    function place(i, t) {
+      const L = Math.min(W * 0.2, H * 0.36, 128); const a = Math.PI / 2 - (i / 8) * TAU - t * (calm ? 0.03 : 0.085);
+      const rx = W / 2 - L * 0.56; const ry = H * 0.27; const depth = (Math.sin(a) + 1) / 2;
+      const turn = Math.sin(a);                               // 手前は右向き、奥は左向き。両端では細く見せて向きを変える
+      return { x: W / 2 + Math.cos(a) * rx, y: H * 0.62 + turn * ry, L: L * lerp(0.74, 1.08, depth), dir: (turn < 0 ? -1 : 1) * clamp(Math.abs(turn) * 1.7, 0.34, 1) };
+    }
+
+    function drawGround() {
+      const night = race.info.sky === 'night'; const cx = W / 2; const cy = H * 0.62;
+      ctx.fillStyle = night ? '#16233a' : '#bfd6c4'; ctx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 26; i++) {                          // 植え込み
+        const x = (i + 0.5) * W / 26; const r = H * (0.05 + hash(i * 2.3) * 0.03);
+        ctx.fillStyle = night ? '#1b3a32' : i % 3 ? '#3f7d45' : '#4f8f50'; ctx.beginPath(); ctx.arc(x, H * 0.15, r * 1.5, 0, TAU); ctx.fill();
+      }
+      ctx.fillStyle = night ? '#2f4a35' : '#6fa85c'; ctx.fillRect(0, H * 0.17, W, H);
+      ctx.fillStyle = night ? '#7a6350' : '#c9a57c'; ctx.beginPath(); ctx.ellipse(cx, cy + H * 0.01, W * 0.495, H * 0.355, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = night ? '#35563c' : '#7bb466'; ctx.beginPath(); ctx.ellipse(cx, cy - H * 0.01, W * 0.27, H * 0.15, 0, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = night ? '#e8f2ea' : '#12351f';
+      ctx.font = '800 ' + clamp(Math.round(H * 0.052), 11, 17) + 'px ' + FONT; ctx.fillText(race.name, cx, cy - H * 0.01, W * 0.46);
+    }
+
+    function drawOne(s, dt) {
+      const h = race.horses[s.i]; const g = gait(h, time); const { x, y, L, dir } = s; const face = dir < 0 ? -1 : 1;
+      ctx.fillStyle = 'rgba(40,26,10,.28)'; ctx.beginPath(); ctx.ellipse(x, y + 1, L * 0.4 * Math.abs(dir), L * 0.05, 0, 0, TAU); ctx.fill();
+      ctx.save(); ctx.translate(x + g.dx * L, y); ctx.scale(dir, 1);
+      drawHorse(ctx, 0, 0, L, time * g.rate + s.i * 0.31, h, { run: 0.16, whip: 0, walk: g.walk, nod: g.nod, ears: g.ears, noRider: true, flip: dir < 0 });
+      if (h.paddock === 'hot') {                              // 毛づや
+        ctx.strokeStyle = 'rgba(255,255,255,' + (0.3 + 0.16 * Math.sin(time * 1.8)).toFixed(3) + ')'; ctx.lineCap = 'round'; ctx.lineWidth = L * 0.022;
+        ctx.beginPath(); ctx.moveTo(-L * 0.26, -L * 0.53); ctx.quadraticCurveTo(-L * 0.18, -L * 0.575, -L * 0.12, -L * 0.55); ctx.moveTo(L * 0.13, -L * 0.55); ctx.quadraticCurveTo(L * 0.2, -L * 0.51, L * 0.21, -L * 0.45); ctx.stroke();
+      }
+      ctx.strokeStyle = '#6b4a2c'; ctx.lineWidth = Math.max(1, L * 0.012); ctx.beginPath(); ctx.moveTo(L * 0.45, -L * 0.62); ctx.lineTo(L * 0.54, -L * 0.36); ctx.stroke();   // 引き綱
+      ctx.fillStyle = '#24405e'; ctx.fillRect(L * 0.52, -L * 0.42, L * 0.1, L * 0.24); ctx.fillStyle = '#2b2b30'; ctx.fillRect(L * 0.53, -L * 0.19, L * 0.035, L * 0.19); ctx.fillRect(L * 0.58, -L * 0.19, L * 0.035, L * 0.18);
+      ctx.fillStyle = '#e9b68f'; ctx.beginPath(); ctx.arc(L * 0.57, -L * 0.47, L * 0.045, 0, TAU); ctx.fill();
+      ctx.restore();
+      if (h.paddock === 'tense' && dt && Math.random() < dt * 5) drops.push({ x: x + face * L * (Math.random() * 0.5 - 0.1), y: y - L * (0.42 + Math.random() * 0.2), vx: (Math.random() - 0.5) * L * 0.5, vy: -L * 0.25, life: 0.7, r: L * 0.017 });
+      if (h.paddock === 'hot' && dt && Math.random() < dt * 1.5) glints.push({ x: x + face * L * (Math.random() * 0.46 - 0.26), y: y - L * (0.44 + Math.random() * 0.14), life: 0.6, r: L * 0.055 });
+      // 馬番と注目マーク
+      const br = Data.BRACKETS[h.bracket - 1]; const q = clamp(L * 0.12, 9, 14); const ty = y - L * 0.95; const on = marked.includes(s.i);
+      ctx.beginPath(); ctx.arc(x, ty, q, 0, TAU); ctx.fillStyle = br.bg; ctx.fill(); ctx.lineWidth = on ? 3 : 1.2; ctx.strokeStyle = on ? '#e0202c' : 'rgba(0,0,0,.5)'; ctx.stroke();
+      ctx.fillStyle = br.fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '900 ' + Math.round(q * 1.25) + 'px ' + FONT; ctx.fillText(String(h.number), x, ty + 0.5);
+      if (h.legend) drawCrest(ctx, x + q * 1.9, ty - q * 0.1, q * 0.55);
+    }
+
+    function frame(now) {
+      raf = 0; if (dead || !race) return;
+      const dt = last ? clamp((now - last) / 1000, 0, 0.05) : 0; last = now; time += dt;
+      resize();
+      if (W && H) {
+        drawGround();
+        spots = race.horses.map((h) => Object.assign({ i: h.idx }, place(h.idx, time))).sort((a, b) => a.y - b.y);
+        for (const s of spots) drawOne(s, dt);
+        drops = drops.filter((p) => (p.life -= dt) > 0); glints = glints.filter((p) => (p.life -= dt) > 0);
+        ctx.fillStyle = '#d6f0ff'; ctx.strokeStyle = 'rgba(40,90,130,.55)'; ctx.lineWidth = 0.6;
+        for (const p of drops) { p.x += p.vx * dt; p.vy += 190 * dt; p.y += p.vy * dt; ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.5, p.r), 0, TAU); ctx.fill(); ctx.stroke(); }
+        for (const p of glints) star(ctx, p.x, p.y, p.r * Math.sin(p.life / 0.6 * Math.PI), 4, 0.22, '#fffef0');
+      }
+      raf = root.requestAnimationFrame(frame);
+    }
+
+    function pick(e) {
+      if (!onPick || !spots.length) return;
+      const box = canvas.getBoundingClientRect(); const x = e.clientX - box.left; const y = e.clientY - box.top;
+      let best = null; let near = Infinity;
+      for (const s of spots) { const d = Math.hypot((x - s.x) / (s.L * 0.5), (y - (s.y - s.L * 0.5)) / (s.L * 0.58)); if (d < 1.15 && d <= near) { near = d; best = s; } }
+      if (best) onPick(best.i);
+    }
+    canvas.addEventListener('click', pick);
+
+    return {
+      start(r) { race = r; time = 0; last = 0; drops = []; glints = []; if (!raf && !dead) raf = root.requestAnimationFrame(frame); },
+      mark(list) { marked = list.slice(); },
+      destroy() { dead = true; if (raf) root.cancelAnimationFrame(raf); raf = 0; canvas.removeEventListener('click', pick); race = null; spots = []; drops = []; glints = []; }
+    };
+  }
+
+  root.KeibaRenderer = { create, createPaddock, drawPortrait, drawHorse };
 })(window);

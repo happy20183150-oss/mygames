@@ -2,15 +2,16 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { GameEvent, GameSettings, GameSnapshot, IWorldRenderer, MapId } from '../types/contracts';
-import { CityVisuals, createCity } from './cityBuilder';
+import { CityVisuals, createCity, type Daylight } from './cityBuilder';
 import { EntityLayer } from './entityMeshes';
 import { MaterialLibrary } from './materials';
 import { VfxSystem } from './vfxSystem';
 
-/** Late-afternoon sun hanging over the bay to the south-west. */
+/** Late-afternoon sun hanging over the bay to the south-west; the golden-hour reflections are baked around it. */
 const SUN_DIR = new THREE.Vector3(-0.62, 0.62, 0.66).normalize();
 
 type Quality = GameSettings['graphicsQuality'];
@@ -90,20 +91,17 @@ class ResolutionGovernor {
     return true;
   }
 }
+
+const clampUnit = (v: number): number => Math.min(1, Math.max(0, v));
+
 /** Lifts sky and haze in the HDR path so they survive the filmic curve as bright as in the direct path. */
 const HDR_SKY_GAIN = 1.3;
 
-/** Atmosphere per map: hazy bay air downtown, clearer and warmer light up on the desert hill. */
+/** What a map adds to the shared sky: how far the haze lets you see and how wide the shadows reach. */
 interface Mood {
-  horizon: number;
-  mid: number;
-  zenith: number;
   fogNear: number;
   fogFar: number;
-  sun: number;
   sunPower: number;
-  skyFill: number;
-  groundFill: number;
   fill: number;
   /** Half-width of the shadow frustum in play / on the title orbit. */
   shadow: number;
@@ -111,17 +109,89 @@ interface Mood {
   titleCentre: [number, number];
 }
 const MOODS: Record<MapId, Mood> = {
-  city: {
-    horizon: 0xf4c08c, mid: 0x93cbe0, zenith: 0x2f83c8, fogNear: 150, fogFar: 760,
-    sun: 0xffdcaa, sunPower: 3.5, skyFill: 0xcfe6ff, groundFill: 0xd9a066, fill: 0.95,
-    shadow: 66, titleShadow: 150, titleCentre: [0, -12]
-  },
-  home: {
-    horizon: 0xf6bd88, mid: 0xa3cbdc, zenith: 0x3d88c6, fogNear: 90, fogFar: 620,
-    sun: 0xffd299, sunPower: 3.7, skyFill: 0xe0e6f2, groundFill: 0xe0a062, fill: 1.05,
-    shadow: 30, titleShadow: 34, titleCentre: [0, 0]
-  }
+  city: { fogNear: 150, fogFar: 760, sunPower: 1, fill: 1, shadow: 66, titleShadow: 150, titleCentre: [0, -12] },
+  // Clearer and warmer light up on the desert hill
+  home: { fogNear: 90, fogFar: 620, sunPower: 1.06, fill: 1.1, shadow: 30, titleShadow: 34, titleCentre: [0, 0] },
+  casino: { fogNear: 60, fogFar: 260, sunPower: 1, fill: 1, shadow: 26, titleShadow: 26, titleCentre: [0, 0] }
 };
+
+/** One moment of the day. Sky colours are graded in display space, light colours are ordinary sRGB. */
+interface SkyKey {
+  hour: number;
+  horizon: number;
+  mid: number;
+  zenith: number;
+  /** Key light: the sun, or the moon after dark. */
+  light: number;
+  power: number;
+  skyFill: number;
+  groundFill: number;
+  fill: number;
+  /** Reflection weights: tropical day, golden hour, neon night. */
+  env: [number, number, number];
+  /** 0 = lamps off, 1 = the city runs on neon. */
+  night: number;
+  /** Strength of the warm glow around a low sun. */
+  gold: number;
+}
+const NIGHT: Omit<SkyKey, 'hour'> = {
+  horizon: 0x3a2a5e, mid: 0x171d4a, zenith: 0x070a20, light: 0x9fb8ff, power: 0.62,
+  skyFill: 0x6d7fd0, groundFill: 0x6a4a78, fill: 0.52, env: [0, 0, 1], night: 1, gold: 0
+};
+const SKY_KEYS: SkyKey[] = [
+  { hour: 0, ...NIGHT },
+  { hour: 4.6, ...NIGHT },
+  {
+    hour: 5.6, horizon: 0xb97a92, mid: 0x4f5a98, zenith: 0x17234f, light: 0xffb58a, power: 0,
+    skyFill: 0x8f9bd8, groundFill: 0x8a6680, fill: 0.62, env: [0, 0.22, 0.6], night: 0.8, gold: 0.35
+  },
+  {
+    hour: 6.6, horizon: 0xf7b596, mid: 0x9db3da, zenith: 0x3c69ab, light: 0xffc79a, power: 2.1,
+    skyFill: 0xcdd6f4, groundFill: 0xc99b86, fill: 0.85, env: [0.2, 0.7, 0], night: 0.12, gold: 0.8
+  },
+  {
+    hour: 8.2, horizon: 0xf0e2cc, mid: 0xa2d8ee, zenith: 0x3b95dc, light: 0xfff0d6, power: 3.4,
+    skyFill: 0xd6ebff, groundFill: 0xd2b48e, fill: 1, env: [0.9, 0.12, 0], night: 0, gold: 0.25
+  },
+  {
+    hour: 12, horizon: 0xd6ecf3, mid: 0x86d0f0, zenith: 0x1c7bd4, light: 0xfff7e8, power: 3.9,
+    skyFill: 0xd2eaff, groundFill: 0xd6bd98, fill: 1.05, env: [1, 0, 0], night: 0, gold: 0
+  },
+  {
+    hour: 15.2, horizon: 0xf0dcb8, mid: 0x8ccfe9, zenith: 0x2580ce, light: 0xffecca, power: 3.8,
+    skyFill: 0xd0e8ff, groundFill: 0xd8ae7c, fill: 1, env: [0.7, 0.3, 0], night: 0, gold: 0.35
+  },
+  {
+    hour: 16.8, horizon: 0xf4c08c, mid: 0x93cbe0, zenith: 0x2f83c8, light: 0xffdcaa, power: 3.5,
+    skyFill: 0xcfe6ff, groundFill: 0xd9a066, fill: 0.95, env: [0, 1, 0], night: 0.04, gold: 1
+  },
+  {
+    hour: 18, horizon: 0xff9f62, mid: 0xe08a9c, zenith: 0x4a5fa8, light: 0xffa564, power: 2.7,
+    skyFill: 0xd8b8d8, groundFill: 0xd08a66, fill: 0.86, env: [0, 0.86, 0.1], night: 0.3, gold: 1.1
+  },
+  {
+    hour: 18.8, horizon: 0xe8706e, mid: 0x9a5596, zenith: 0x2b2f70, light: 0xff7f5c, power: 0.5,
+    skyFill: 0xa88cd0, groundFill: 0x96607a, fill: 0.7, env: [0, 0.4, 0.55], night: 0.72, gold: 0.7
+  },
+  {
+    hour: 19.2, horizon: 0xb8567e, mid: 0x5f3f8c, zenith: 0x191d50, light: 0x9fb8ff, power: 0,
+    skyFill: 0x8a80d0, groundFill: 0x7a5078, fill: 0.6, env: [0, 0.2, 0.8], night: 0.92, gold: 0.35
+  },
+  { hour: 20.4, ...NIGHT },
+  { hour: 24, ...NIGHT }
+];
+/** The gaming hall never sees the sky: warm chandelier light at any hour. */
+const HALL: SkyKey = {
+  hour: 0, horizon: 0x2a1410, mid: 0x20100c, zenith: 0x120806, light: 0xffdfae, power: 1.15,
+  skyFill: 0xffe2b8, groundFill: 0x8a3a30, fill: 0.72, env: [0, 0.34, 0.5], night: 1, gold: 0
+};
+
+/** Sun up from 05:30 to 19:00, arcing over the bay side; the moon takes the opposite shift. */
+const SUNRISE = 5.5;
+const SUNSET = 19;
+/** Moment the key light changes hands; its power is zero on both sides of the swap. */
+const MOON_UP = 19.2;
+const MOON_DOWN = 5.6;
 
 function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
   // Graded in display space, then linearised so the horizon matches the scene fog in both render paths.
@@ -134,9 +204,12 @@ function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
     toneMapped: false,
     uniforms: {
       uSun: { value: SUN_DIR.clone() },
-      uHorizon: { value: raw(MOODS.city.horizon) },
-      uMid: { value: raw(MOODS.city.mid) },
-      uZenith: { value: raw(MOODS.city.zenith) },
+      uMoon: { value: new THREE.Vector3(0, 1, 0) },
+      uHorizon: { value: raw(SKY_KEYS[7].horizon) },
+      uMid: { value: raw(SKY_KEYS[7].mid) },
+      uZenith: { value: raw(SKY_KEYS[7].zenith) },
+      uNight: { value: 0 },
+      uGold: { value: 1 },
       uGain: { value: 1 },
       uDisc: { value: 0 },
       uTime: { value: 0 }
@@ -148,8 +221,8 @@ function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uSun, uHorizon, uMid, uZenith;
-      uniform float uTime, uGain, uDisc;
+      uniform vec3 uSun, uMoon, uHorizon, uMid, uZenith;
+      uniform float uTime, uGain, uDisc, uNight, uGold;
       varying vec3 vDir;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
@@ -162,24 +235,56 @@ function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
         for (int i = 0; i < 4; i++) { s += a * noise(p); p = p * 2.07 + 3.1; a *= 0.5; }
         return s;
       }
+      float hash3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+      /** One lattice of stars: sparse cells, each with its own size, tint and twinkle. */
+      vec3 stars(vec3 d, float scale, float rare) {
+        vec3 g = d * scale, id = floor(g);
+        float r = hash3(id);
+        if (r < rare) return vec3(0.0);
+        vec3 o = vec3(hash3(id + 3.1), hash3(id + 7.7), hash3(id + 13.3)) * 0.5 + 0.25;
+        float k = hash3(id + 19.9);
+        float glow = smoothstep(0.2 + 0.12 * k, 0.0, length(g - id - o));
+        float twinkle = 0.72 + 0.28 * sin(uTime * (1.2 + k * 2.6) + k * 40.0);
+        return mix(vec3(0.72, 0.82, 1.0), vec3(1.0, 0.86, 0.7), k) * glow * twinkle * (0.35 + 0.9 * k * k);
+      }
       void main() {
         vec3 d = normalize(vDir);
         float h = max(d.y, 0.0);
         vec3 col = mix(uHorizon, uMid, smoothstep(0.015, 0.26, h));
         col = mix(col, uZenith, smoothstep(0.2, 0.85, h));
         float sd = max(dot(d, uSun), 0.0);
-        col += vec3(1.0, 0.72, 0.38) * (pow(sd, 7.0) * 0.24 + pow(sd, 70.0) * 0.4);
-        float disc = smoothstep(0.9988, 0.9994, sd);
+        float up = smoothstep(-0.06, 0.03, uSun.y);
+        col += vec3(1.0, 0.72, 0.38) * (pow(sd, 7.0) * 0.24 * uGold + pow(sd, 70.0) * 0.4) * up;
+        float disc = smoothstep(0.9988, 0.9994, sd) * up;
         col += vec3(1.0, 0.95, 0.8) * disc;
         // Peach-pink belt hugging the horizon
-        col = mix(col, vec3(1.0, 0.66, 0.58), 0.5 * smoothstep(0.02, 0.07, h) * smoothstep(0.26, 0.09, h));
+        col = mix(col, vec3(1.0, 0.66, 0.58), 0.5 * min(uGold, 1.0) * smoothstep(0.02, 0.07, h) * smoothstep(0.26, 0.09, h));
         vec2 cp = d.xz / (h + 0.16);
-        float c = smoothstep(0.52, 0.82, fbm(cp * vec2(0.9, 1.9) + uTime * 0.006));
-        vec3 cloud = mix(vec3(1.0, 0.93, 0.84), vec3(1.0, 0.86, 0.68), sd);
-        col = mix(col, cloud, c * 0.6 * smoothstep(0.03, 0.22, h));
-        col = min(col, vec3(1.0));
+        float c = smoothstep(0.52, 0.82, fbm(cp * vec2(0.9, 1.9) + uTime * 0.006)) * smoothstep(0.03, 0.22, h);
+        float dark = uNight * uNight;
+        if (dark > 0.02) {
+          float clear = dark * smoothstep(0.04, 0.3, h) * (1.0 - c * 0.85);
+          col += (stars(d, 95.0, 0.982) + stars(d, 190.0, 0.988) * 0.7) * clear;
+          // Milky haze across the zenith
+          float band = exp(-pow(dot(d, normalize(vec3(0.5, 0.35, -0.8))) * 4.0, 2.0));
+          col += vec3(0.1, 0.09, 0.17) * band * fbm(d.xz * 5.0 + 4.0) * clear;
+        }
+        float md = max(dot(d, uMoon), 0.0);
+        float ang = sqrt(max(0.0, 2.0 - 2.0 * md));
+        float moon = smoothstep(0.036, 0.0335, ang) * uNight;
+        vec3 mx = normalize(cross(vec3(0.0, 1.0, 0.0), uMoon));
+        vec2 face = vec2(dot(d, mx), dot(d, cross(uMoon, mx))) / 0.036;
+        float maria = smoothstep(0.42, 0.7, fbm(face * 1.6 + 5.0));
+        vec3 moonCol = vec3(1.0, 0.97, 0.88) * (1.0 - 0.3 * maria) * (1.0 - 0.28 * dot(face, face));
+        col += vec3(0.55, 0.64, 1.0) * (exp(-ang * 26.0) * 0.4 + exp(-ang * 6.0) * 0.14) * uNight;
+        vec3 cloud = mix(vec3(1.0, 0.93, 0.84), vec3(1.0, 0.86, 0.68), sd * min(uGold, 1.0));
+        // After dark the clouds only catch the glow of the city from below
+        cloud = mix(cloud, uMid * 1.25 + uHorizon * 0.28 + vec3(0.18, 0.2, 0.3) * pow(md, 12.0), uNight);
+        col = mix(col, cloud, c * 0.6);
+        col = mix(min(col, vec3(1.0)), moonCol, moon * (1.0 - c * 0.5));
         vec3 lin = mix(col / 12.92, pow((col + 0.055) / 1.055, vec3(2.4)), step(0.04045, col)) * uGain;
         lin += vec3(1.0, 0.82, 0.55) * disc * uDisc;
+        lin += moonCol * moon * 0.16 * uDisc;
         gl_FragColor = vec4(lin, 1.0);
         #include <colorspace_fragment>
       }`
@@ -190,17 +295,21 @@ function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
   return mesh;
 }
 
+type Surroundings = 'day' | 'golden' | 'night';
+
 /**
- * Golden-hour surroundings baked once into a PMREM: sunset gradient, hot sun disc, bay glitter to
- * the south and a lit / backlit skyline, so lacquer, chrome and storefront glass have real shapes to catch.
+ * Surroundings baked once into a PMREM: sky gradient, hot sun disc, bay glitter to the south and a
+ * lit / backlit skyline, so lacquer, chrome and storefront glass have real shapes to catch. The night
+ * bake trades the sun for a moon, burning windows and bands of neon.
  */
-function createEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+function createEnvironment(renderer: THREE.WebGLRenderer, kind: Surroundings): THREE.WebGLRenderTarget {
   const envScene = new THREE.Scene();
   const geo = new THREE.SphereGeometry(40, 48, 32);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
-    uniforms: { uSun: { value: SUN_DIR.clone() } },
+    defines: { [kind.toUpperCase()]: 1 },
+    uniforms: { uSun: { value: kind === 'golden' ? SUN_DIR.clone() : new THREE.Vector3(...(kind === 'day' ? [-0.2, 0.9, 0.4] : [0.35, 0.72, 0.6])).normalize() } },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
@@ -215,6 +324,42 @@ function createEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarg
         vec3 d = normalize(vDir);
         float sd = max(dot(d, uSun), 0.0);
         float toSun = dot(normalize(d.xz + 1e-4), normalize(uSun.xz)) * 0.5 + 0.5;
+        #if defined(NIGHT)
+        vec3 sky = mix(vec3(0.17, 0.08, 0.2), vec3(0.03, 0.045, 0.14), smoothstep(0.0, 0.35, d.y));
+        sky = mix(sky, vec3(0.008, 0.012, 0.045), smoothstep(0.3, 0.9, d.y));
+        sky += vec3(7.0, 8.0, 10.0) * smoothstep(0.996, 0.9975, sd) + vec3(0.2, 0.26, 0.5) * pow(sd, 40.0);
+        float bay = smoothstep(0.1, 0.4, d.z);
+        float az = atan(d.x, -d.z);
+        float cell = floor(az * 11.0);
+        float roof = (0.06 + 0.24 * hash(cell) * hash(cell + 7.0)) * (1.0 - bay);
+        float win = step(0.4, fract(az * 77.0)) * step(0.45, fract(d.y * 60.0)) * step(0.45, hash(cell * 3.1 + floor(d.y * 60.0)));
+        vec3 lit = vec3(0.02, 0.025, 0.05) + vec3(1.6, 1.0, 0.5) * win;
+        // Neon bands and blade signs down the strip
+        float hue = hash(cell + 11.0);
+        vec3 neon = hue < 0.33 ? vec3(3.4, 0.3, 1.7) : hue < 0.66 ? vec3(0.2, 2.4, 3.2) : vec3(3.2, 1.5, 0.3);
+        lit += neon * step(0.62, hash(cell + 5.0)) * smoothstep(0.012, 0.0, abs(d.y - roof * 0.55 - 0.012));
+        vec3 col = mix(sky, lit, step(d.y, roof));
+        vec3 street = mix(vec3(0.16, 0.09, 0.11), vec3(0.03, 0.025, 0.04), smoothstep(0.0, -0.5, d.y));
+        vec3 lamps = vec3(1.9, 1.05, 0.42) * smoothstep(0.75, 1.0, sin(az * 13.0)) * smoothstep(0.1, 0.02, abs(d.y - 0.06));
+        vec3 sea = mix(vec3(0.07, 0.06, 0.13), vec3(0.008, 0.025, 0.06), smoothstep(0.0, -0.3, d.y));
+        col = mix(col + lamps * (1.0 - bay), mix(street, sea, bay), step(d.y, 0.0));
+        #elif defined(DAY)
+        vec3 sky = mix(vec3(0.98, 1.05, 1.05), vec3(0.5, 0.82, 1.08), smoothstep(0.0, 0.22, d.y));
+        sky = mix(sky, vec3(0.13, 0.4, 0.86), smoothstep(0.18, 0.8, d.y));
+        float puff = sin(d.x * 8.0 + d.z * 3.0) * sin(d.z * 9.0 - d.y * 14.0 + 1.7);
+        sky += vec3(0.55) * smoothstep(0.4, 0.95, puff) * smoothstep(0.1, 0.25, d.y) * smoothstep(0.85, 0.4, d.y);
+        sky += vec3(1.2, 1.1, 0.9) * pow(sd, 24.0) + vec3(50.0, 47.0, 40.0) * smoothstep(0.9955, 0.9972, sd);
+        float bay = smoothstep(0.1, 0.4, d.z);
+        float az = atan(d.x, -d.z);
+        float cell = floor(az * 11.0);
+        float roof = (0.05 + 0.2 * hash(cell) * hash(cell + 7.0)) * (1.0 - bay);
+        vec3 lit = mix(vec3(0.42, 0.45, 0.5), vec3(0.98, 0.9, 0.8), hash(cell + 3.0));
+        lit *= 1.0 - 0.6 * step(0.5, fract(az * 77.0)) * step(0.5, fract(d.y * 60.0));
+        vec3 col = mix(sky, lit, step(d.y, roof));
+        vec3 street = mix(vec3(0.55, 0.5, 0.44), vec3(0.3, 0.28, 0.27), smoothstep(0.0, -0.6, d.y));
+        vec3 sea = mix(vec3(0.4, 0.72, 0.8), vec3(0.03, 0.28, 0.4), smoothstep(0.0, -0.3, d.y));
+        col = mix(col, mix(street, sea, bay), step(d.y, 0.0));
+        #else
         vec3 horizon = mix(vec3(0.92, 0.5, 0.42), vec3(1.55, 0.78, 0.3), toSun);
         vec3 sky = mix(horizon, vec3(0.86, 0.5, 0.52), smoothstep(0.0, 0.2, d.y));
         sky = mix(sky, vec3(0.2, 0.44, 0.72), smoothstep(0.12, 0.5, d.y));
@@ -240,6 +385,7 @@ function createEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarg
         vec3 mirror = vec3(d.x, -d.y, d.z);
         sea += vec3(5.0, 3.0, 1.2) * pow(max(dot(normalize(mirror * vec3(1.0, 0.75, 1.0)), uSun), 0.0), 26.0);
         col = mix(col, mix(street, sea, bay), step(d.y, 0.0));
+        #endif
         gl_FragColor = vec4(col, 1.0);
       }`
   });
@@ -250,6 +396,66 @@ function createEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarg
   geo.dispose();
   mat.dispose();
   return target;
+}
+
+/**
+ * Crossfades the baked surroundings into one fixed texture. Every reflective material keeps pointing at
+ * the same map all day, so dusk costs a single full-screen quad and never touches a shader program.
+ */
+class Reflections {
+  private readonly bakes: THREE.WebGLRenderTarget[];
+  private readonly out: THREE.WebGLRenderTarget;
+  private readonly quad: FullScreenQuad;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly weights = new THREE.Vector3(-1, -1, -1);
+
+  constructor(private readonly renderer: THREE.WebGLRenderer) {
+    this.bakes = (['day', 'golden', 'night'] as const).map((k) => createEnvironment(renderer, k));
+    const { width, height } = this.bakes[0];
+    this.out = new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType, format: THREE.RGBAFormat, colorSpace: THREE.LinearSRGBColorSpace,
+      magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: false
+    });
+    this.out.texture.mapping = THREE.CubeUVReflectionMapping;
+    this.out.texture.name = 'surroundings';
+    this.material = new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      uniforms: { a: { value: null }, b: { value: null }, c: { value: null }, w: { value: this.weights } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: /* glsl */ `
+        uniform sampler2D a, b, c;
+        uniform vec3 w;
+        varying vec2 vUv;
+        void main() { gl_FragColor = vec4(texture2D(a, vUv).rgb * w.x + texture2D(b, vUv).rgb * w.y + texture2D(c, vUv).rgb * w.z, 1.0); }`
+    });
+    const u = this.material.uniforms;
+    [u.a.value, u.b.value, u.c.value] = this.bakes.map((t) => t.texture);
+    this.quad = new FullScreenQuad(this.material);
+    this.blend(0, 1, 0);
+  }
+
+  get texture(): THREE.Texture {
+    return this.out.texture;
+  }
+
+  blend(day: number, golden: number, night: number): void {
+    const w = this.weights;
+    if (Math.abs(w.x - day) + Math.abs(w.y - golden) + Math.abs(w.z - night) < 0.012) return;
+    w.set(day, golden, night);
+    const previous = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.out);
+    this.quad.render(this.renderer);
+    this.renderer.setRenderTarget(previous);
+  }
+
+  dispose(): void {
+    for (const b of this.bakes) b.dispose();
+    this.out.dispose();
+    this.material.dispose();
+    this.quad.dispose();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,6 +469,7 @@ const GRADE_SHADER = {
     tDiffuse: { value: null },
     tBloom: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
+    uNight: { value: 0 },
     uAspect: { value: 1 }
   },
   vertexShader: /* glsl */ `
@@ -273,7 +480,7 @@ const GRADE_SHADER = {
     }`,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse, tBloom;
-    uniform float uTime, uAspect;
+    uniform float uTime, uAspect, uNight;
     varying vec2 vUv;
     const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
     void main() {
@@ -287,7 +494,7 @@ const GRADE_SHADER = {
       col = 0.18 * pow(col / 0.18, vec3(1.075));
       float l = dot(col, LUMA);
       float hi = smoothstep(0.12, 0.95, l);
-      col *= mix(vec3(0.93, 1.0, 1.085), vec3(1.055, 1.0, 0.925), hi);
+      col *= mix(mix(vec3(0.93, 1.0, 1.085), vec3(0.95, 0.97, 1.09), uNight), vec3(1.055, 1.0, 0.925), hi);
       col = max(mix(vec3(dot(col, LUMA)), col, 1.14), vec3(0.0));
       vec2 v = c * vec2(mix(1.0, uAspect, 0.35), 1.0);
       col *= 1.0 - 0.2 * smoothstep(0.2, 0.75, dot(v, v) * 1.6);
@@ -369,6 +576,7 @@ class CoastalBloomPass extends UnrealBloomPass {
 class PostPipeline {
   private readonly composer: EffectComposer;
   private readonly grade: ShaderPass;
+  private readonly bloom: CoastalBloomPass;
   private readonly passes: { dispose(): void }[];
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, width: number, height: number) {
@@ -384,6 +592,7 @@ class PostPipeline {
       t.resolveDepthBuffer = false;
     }
     const bloom = new CoastalBloomPass();
+    this.bloom = bloom;
     const scenePass = new RenderPass(scene, camera);
     this.grade = new ShaderPass(GRADE_SHADER);
     this.grade.uniforms.tBloom.value = bloom.halo;
@@ -405,6 +614,14 @@ class PostPipeline {
     this.grade.uniforms.uAspect.value = width / height;
   }
 
+  /** Neon earns a wider, earlier halo than sunlit plaster may have. */
+  setNight(level: number): void {
+    this.bloom.strength = 0.24 + 0.2 * level;
+    this.bloom.radius = 0.42 + 0.16 * level;
+    this.bloom.threshold = 0.92 - 0.14 * level;
+    this.grade.uniforms.uNight.value = level;
+  }
+
   render(time: number): void {
     this.grade.uniforms.uTime.value = time;
     this.composer.render(0);
@@ -423,11 +640,11 @@ class WorldRenderer implements IWorldRenderer {
   private readonly lib = new MaterialLibrary();
   private readonly sun: THREE.DirectionalLight;
   private readonly fill: THREE.HemisphereLight;
-  private readonly fog = new THREE.Fog(MOODS.city.horizon, MOODS.city.fogNear, MOODS.city.fogFar);
-  private readonly backdrop = new THREE.Color(MOODS.city.horizon);
+  private readonly fog = new THREE.Fog(0xf4c08c, MOODS.city.fogNear, MOODS.city.fogFar);
+  private readonly backdrop = new THREE.Color(0xf4c08c);
   private map: MapId | null = null;
   private readonly sky: ReturnType<typeof createSky>;
-  private readonly environment: THREE.WebGLRenderTarget;
+  private readonly reflections: Reflections;
   private readonly city: CityVisuals;
   private readonly entities: EntityLayer;
   private readonly vfx: VfxSystem;
@@ -436,6 +653,14 @@ class WorldRenderer implements IWorldRenderer {
   private readonly lightRight = new THREE.Vector3();
   private readonly lightUp = new THREE.Vector3();
   private readonly shadowCentre = new THREE.Vector3();
+  private readonly tint = new THREE.Color();
+  /** The hour the sky was last painted for; negative forces a repaint. */
+  private skyHour = -1;
+  private readonly dirs = { sun: new THREE.Vector3().copy(SUN_DIR), moon: new THREE.Vector3(0, 1, 0), light: new THREE.Vector3().copy(SUN_DIR) };
+  private readonly daylight: Daylight = {
+    night: 0, gold: 1, glint: new THREE.Vector3().copy(SUN_DIR), glintColor: new THREE.Color(1, 0.76, 0.42),
+    horizon: new THREE.Color(), zenith: new THREE.Color(), light: new THREE.Color(1, 1, 1)
+  };
   private shadowExtent = 0;
   private clock = 0;
   private width = 1;
@@ -467,10 +692,10 @@ class WorldRenderer implements IWorldRenderer {
 
     this.scene.fog = this.fog;
     this.scene.background = this.backdrop;
-    this.environment = createEnvironment(this.renderer);
-    this.scene.environment = this.environment.texture;
+    this.reflections = new Reflections(this.renderer);
+    this.scene.environment = this.reflections.texture;
     this.scene.environmentIntensity = 0.5;
-    this.lib.environment = this.environment.texture;
+    this.lib.environment = this.reflections.texture;
 
     this.sky = createSky();
     this.scene.add(this.sky);
@@ -484,9 +709,7 @@ class WorldRenderer implements IWorldRenderer {
     this.sun.shadow.camera.near = 10;
     this.sun.shadow.camera.far = 420;
     this.scene.add(this.sun, this.sun.target);
-    // Basis of the light's image plane, used to snap the shadow frustum to whole texels
-    this.lightRight.crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
-    this.lightUp.crossVectors(SUN_DIR, this.lightRight).normalize();
+    this.aimLight(SUN_DIR);
 
     this.city = createCity(this.lib, SUN_DIR);
     this.scene.add(this.city.root, this.camera);
@@ -546,33 +769,95 @@ class WorldRenderer implements IWorldRenderer {
     u.uGain.value = this.post ? HDR_SKY_GAIN : 1;
     u.uDisc.value = this.post ? 9 : 0;
     this.vfx.setHdr(this.post !== null);
-    if (this.map) this.tintHaze(this.map);
+    this.skyHour = -1;
   }
 
-  private tintHaze(map: MapId): void {
-    const gain = this.post ? HDR_SKY_GAIN : 1;
-    this.fog.color.setHex(MOODS[map].horizon).multiplyScalar(gain);
-    this.backdrop.copy(this.fog.color);
-  }
-
-  /** Swaps the visible map together with its light, haze and sky colours. */
+  /** Swaps the visible map together with its haze. */
   private enterMap(map: MapId): void {
     if (map === this.map) return;
     this.map = map;
-    const m = MOODS[map];
     this.city.setMap(map);
-    this.tintHaze(map);
-    this.fog.near = m.fogNear;
-    this.fog.far = m.fogFar;
-    this.sun.color.setHex(m.sun);
-    this.sun.intensity = m.sunPower;
-    this.fill.color.setHex(m.skyFill);
-    this.fill.groundColor.setHex(m.groundFill);
-    this.fill.intensity = m.fill;
+    this.fog.near = MOODS[map].fogNear;
+    this.fog.far = MOODS[map].fogFar;
+    this.sky.visible = map !== 'casino';
+    this.skyHour = -1;
+  }
+
+  /** Basis of the light's image plane, used to snap the shadow frustum to whole texels. */
+  private aimLight(dir: THREE.Vector3): void {
+    this.dirs.light.copy(dir);
+    this.lightRight.crossVectors(new THREE.Vector3(0, 1, 0), dir).normalize();
+    this.lightUp.crossVectors(dir, this.lightRight).normalize();
+  }
+
+  /** Paints sky, haze, key light, fill, reflections and neon for an hour of the day. Runs only when the hour moved. */
+  private paintSky(rawHour: number, map: MapId): void {
+    const hour = ((rawHour % 24) + 24) % 24;
+    // About a minute of game time per step: shadows glide instead of crawling along every texel
+    if (Math.abs(hour - this.skyHour) < 0.02) return;
+    this.skyHour = hour;
+    const { sun, moon } = this.dirs;
+    const hall = map === 'casino';
+    let i = SKY_KEYS.findIndex((k) => k.hour > hour);
+    if (i < 1) i = 1;
+    const a = hall ? HALL : SKY_KEYS[i - 1];
+    const b = hall ? HALL : SKY_KEYS[i];
+    const f = hall ? 0 : (hour - a.hour) / (b.hour - a.hour);
+    const k = f * f * (3 - 2 * f);
+    const mix = (from: number, to: number): number => from + (to - from) * k;
+    const mood = MOODS[map];
+
+    const day = ((hour - SUNRISE) / (SUNSET - SUNRISE)) * Math.PI;
+    sun.set(Math.cos(day) * 0.86, Math.sin(day), 0.42 + 0.26 * (1 - Math.max(0, Math.sin(day)))).normalize();
+    const shift = (((hour - MOON_UP + 24) % 24) / (24 - MOON_UP + MOON_DOWN)) * Math.PI;
+    moon.set(Math.cos(shift) * 0.7, 0.34 + Math.max(0, Math.sin(shift)) * 0.5, 0.62).normalize();
+    const moonlit = hour >= MOON_UP || hour < MOON_DOWN;
+    const key = new THREE.Vector3().copy(hall ? moon.set(0.18, 1, 0.26) : moonlit ? moon : sun);
+    // A sun on the horizon would stretch shadows across the whole map
+    key.y = Math.max(key.y, 0.24);
+    this.aimLight(key.normalize());
+
     const u = this.sky.material.uniforms;
-    for (const [name, hex] of [['uHorizon', m.horizon], ['uMid', m.mid], ['uZenith', m.zenith]] as const) {
-      (u[name].value as THREE.Color).setHex(hex, THREE.LinearSRGBColorSpace);
-    }
+    const display = (target: THREE.Color, from: number, to: number): void => {
+      target.setHex(from, THREE.LinearSRGBColorSpace).lerp(this.tint.setHex(to, THREE.LinearSRGBColorSpace), k);
+    };
+    display(u.uHorizon.value as THREE.Color, a.horizon, b.horizon);
+    display(u.uMid.value as THREE.Color, a.mid, b.mid);
+    display(u.uZenith.value as THREE.Color, a.zenith, b.zenith);
+    (u.uSun.value as THREE.Vector3).copy(sun);
+    (u.uMoon.value as THREE.Vector3).copy(moon);
+    const night = mix(a.night, b.night);
+    const gold = mix(a.gold, b.gold);
+    u.uNight.value = clampUnit((night - 0.45) / 0.55);
+    u.uGold.value = gold;
+
+    // The haze takes the exact horizon colour, linearised like the sky shader does
+    const gain = this.post ? HDR_SKY_GAIN : 1;
+    this.fog.color.copy(u.uHorizon.value as THREE.Color).convertSRGBToLinear().multiplyScalar(gain);
+    this.backdrop.copy(this.fog.color);
+
+    this.sun.color.setHex(a.light).lerp(this.tint.setHex(b.light), k);
+    this.sun.intensity = mix(a.power, b.power) * mood.sunPower;
+    this.fill.color.setHex(a.skyFill).lerp(this.tint.setHex(b.skyFill), k);
+    this.fill.groundColor.setHex(a.groundFill).lerp(this.tint.setHex(b.groundFill), k);
+    this.fill.intensity = mix(a.fill, b.fill) * mood.fill;
+    this.reflections.blend(mix(a.env[0], b.env[0]), mix(a.env[1], b.env[1]), mix(a.env[2], b.env[2]));
+    this.renderer.toneMappingExposure = 1.02 + 0.12 * night;
+    this.post?.setNight(night);
+    this.lib.setNight(night);
+
+    const d = this.daylight;
+    d.night = night;
+    d.gold = Math.min(1, gold);
+    d.glint.copy(moonlit ? moon : sun);
+    // Sun path fades with the light itself; the moon lays a thinner silver one
+    if (moonlit) d.glintColor.setRGB(0.42, 0.52, 0.78);
+    else d.glintColor.setRGB(1, 0.92 - 0.18 * d.gold, 0.76 - 0.36 * d.gold);
+    d.glintColor.multiplyScalar(clampUnit(this.sun.intensity / (moonlit ? 0.6 : 1.4)));
+    d.horizon.copy(u.uHorizon.value as THREE.Color).convertSRGBToLinear();
+    d.zenith.copy(u.uZenith.value as THREE.Color).convertSRGBToLinear();
+    d.light.setRGB(1, 1, 1).lerp(this.tint.setRGB(0.1, 0.14, 0.27), night);
+    this.city.setDaylight(d);
   }
 
   /** Crisp shadows near the action in play; the whole city on the title orbit. */
@@ -604,7 +889,7 @@ class WorldRenderer implements IWorldRenderer {
     c.addScaledVector(this.lightRight, Math.round(r / texel) * texel - r);
     c.addScaledVector(this.lightUp, Math.round(u / texel) * texel - u);
     this.sun.target.position.copy(c);
-    this.sun.position.copy(c).addScaledVector(SUN_DIR, 210);
+    this.sun.position.copy(c).addScaledVector(this.dirs.light, 210);
   }
 
   update(snapshot: GameSnapshot, events: GameEvent[], dt: number): void {
@@ -641,13 +926,15 @@ class WorldRenderer implements IWorldRenderer {
 
     this.sky.position.copy(this.camera.position);
     this.sky.material.uniforms.uTime.value = t;
+    this.paintSky(snapshot.time.hour, snapshot.currentMap);
     this.updateSun(snapshot);
 
     const title = snapshot.phase === 'title';
     this.city.update(t, this.camera.position, title ? rig.lookAt : snapshot.player.pos);
     this.city.updateGlass(snapshot.brokenGlassIds);
     this.city.updateNodes(snapshot, t, title ? undefined : snapshot.player.pos);
-    this.entities.update(snapshot, events, t, actorDt);
+    this.city.updateLive(snapshot, events, t, actorDt);
+    this.entities.update(snapshot, events, t, actorDt, this.daylight.night);
     this.vfx.update(snapshot, events, this.entities.muzzle, t, actorDt, this.height * this.renderer.getPixelRatio(), !frozen);
 
     if (this.post) this.post.render(t);
@@ -667,7 +954,7 @@ class WorldRenderer implements IWorldRenderer {
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.sun.shadow.map?.dispose();
-    this.environment.dispose();
+    this.reflections.dispose();
     this.lib.dispose();
     this.scene.clear();
     this.renderer.dispose();

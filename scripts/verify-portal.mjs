@@ -17,7 +17,7 @@ function assert(cond, msg) {
 
 function loadPlaywright() {
   const require = createRequire(import.meta.url);
-  const candidates = ['chrono-prism', 'dungeon-ledger', 'mochi-pop', 'parfait-parade'];
+  const candidates = ['chrono-prism', 'dungeon-ledger', 'mochi-pop', 'parfait-parade', 'strike-clash'];
   for (const dir of candidates) {
     const pkgPath = path.join(rootDir, dir, 'node_modules', 'playwright-core');
     if (fs.existsSync(pkgPath)) {
@@ -110,6 +110,11 @@ async function main() {
   fs.rmSync(artifactsDir, { recursive: true, force: true });
   fs.mkdirSync(artifactsDir, { recursive: true });
 
+  const expectedTotal = GAMES.length;
+  const expectedPcSlugs = GAMES.filter((g) => g.platform === 'pc').map((g) => g.slug).sort();
+  const expectedMobileSlugs = GAMES.filter((g) => g.platform === 'mobile').map((g) => g.slug).sort();
+  const expectedUpdatingSlugs = GAMES.filter((g) => g.status === 'updating').map((g) => g.slug).sort();
+
   const { chromium } = loadPlaywright();
   const executablePath = findChromeExecutable();
   const server = await startServer({ port: PORT });
@@ -182,14 +187,14 @@ async function main() {
       };
     });
 
-    assert(desktopCheck.cardCount === 6, `Expected 6 cabinet cards, got ${desktopCheck.cardCount}`);
+    assert(desktopCheck.cardCount === expectedTotal, `Expected ${expectedTotal} cabinet cards, got ${desktopCheck.cardCount}`);
     assert(
-      JSON.stringify(desktopCheck.pcSlugs) === JSON.stringify(['chrono-prism', 'dungeon-ledger', 'rob-run']),
-      `Unexpected PC floor slugs: ${JSON.stringify(desktopCheck.pcSlugs)}`,
+      JSON.stringify(desktopCheck.pcSlugs) === JSON.stringify(expectedPcSlugs),
+      `Unexpected PC floor slugs: ${JSON.stringify(desktopCheck.pcSlugs)} (expected ${JSON.stringify(expectedPcSlugs)})`,
     );
     assert(
-      JSON.stringify(desktopCheck.mobileSlugs) === JSON.stringify(['keiba-game', 'mochi-pop', 'parfait-parade']),
-      `Unexpected mobile floor slugs: ${JSON.stringify(desktopCheck.mobileSlugs)}`,
+      JSON.stringify(desktopCheck.mobileSlugs) === JSON.stringify(expectedMobileSlugs),
+      `Unexpected mobile floor slugs: ${JSON.stringify(desktopCheck.mobileSlugs)} (expected ${JSON.stringify(expectedMobileSlugs)})`,
     );
     assert(
       desktopCheck.pcTop !== null && desktopCheck.mobileTop !== null && desktopCheck.pcTop < desktopCheck.mobileTop,
@@ -199,8 +204,8 @@ async function main() {
       assert(t.hasImg && t.complete && t.naturalWidth > 100, `Thumbnail broken for ${t.slug}: ${JSON.stringify(t)}`);
     }
     assert(
-      JSON.stringify(desktopCheck.updatingSlugs) === JSON.stringify(['dungeon-ledger', 'rob-run']),
-      `Expected UPDATING badges on dungeon-ledger & rob-run, got ${JSON.stringify(desktopCheck.updatingSlugs)}`,
+      JSON.stringify(desktopCheck.updatingSlugs) === JSON.stringify(expectedUpdatingSlugs),
+      `Expected UPDATING badges on ${JSON.stringify(expectedUpdatingSlugs)}, got ${JSON.stringify(desktopCheck.updatingSlugs)}`,
     );
     assert(
       desktopCheck.scrollW <= desktopCheck.clientW + 1,
@@ -218,7 +223,7 @@ async function main() {
     }));
     assert(
       JSON.stringify(filterState.sections) === JSON.stringify(['mobile']) &&
-        JSON.stringify(filterState.slugs) === JSON.stringify(['keiba-game', 'mochi-pop', 'parfait-parade']),
+        JSON.stringify(filterState.slugs) === JSON.stringify(expectedMobileSlugs),
       `Mobile filter mismatch: ${JSON.stringify(filterState)}`,
     );
 
@@ -229,7 +234,7 @@ async function main() {
     }));
     assert(
       JSON.stringify(filterState.sections) === JSON.stringify(['pc']) &&
-        JSON.stringify(filterState.slugs) === JSON.stringify(['chrono-prism', 'dungeon-ledger', 'rob-run']),
+        JSON.stringify(filterState.slugs) === JSON.stringify(expectedPcSlugs),
       `PC filter mismatch: ${JSON.stringify(filterState)}`,
     );
 
@@ -238,7 +243,7 @@ async function main() {
       slugs: Array.from(document.querySelectorAll('#arcade-floor .cabinet')).map((c) => c.getAttribute('data-slug')).sort(),
     }));
     assert(
-      JSON.stringify(filterState.slugs) === JSON.stringify(['dungeon-ledger', 'rob-run']),
+      JSON.stringify(filterState.slugs) === JSON.stringify(expectedUpdatingSlugs),
       `UPDATING filter mismatch: ${JSON.stringify(filterState)}`,
     );
 
@@ -248,8 +253,8 @@ async function main() {
       cards: document.querySelectorAll('#arcade-floor .cabinet').length,
     }));
     assert(
-      filterState.sections === 2 && filterState.cards === 6,
-      `ALL filter expected 2 sections & 6 cards, got ${JSON.stringify(filterState)}`,
+      filterState.sections === 2 && filterState.cards === expectedTotal,
+      `ALL filter expected 2 sections & ${expectedTotal} cards, got ${JSON.stringify(filterState)}`,
     );
 
     const beforeCredit = Number(await page.textContent('#credit-value'));
@@ -302,8 +307,8 @@ async function main() {
       `Expected 301 to /games/chrono-prism/, got ${redirectRes.status} (${redirectRes.headers.get('location')})`,
     );
 
-    // 5. All 6 Games check
-    console.log('[verify] 5/5 Verifying all 6 games & ARCADE back pill');
+    // 5. All Games check
+    console.log(`[verify] 5/5 Verifying all ${expectedTotal} games & ARCADE back pill`);
     for (const game of GAMES) {
       const vp = game.thumb ? { width: game.thumb.width, height: game.thumb.height } : { width: 1280, height: 800 };
       const gameUrl = `${baseUrl}games/${game.slug}/`;

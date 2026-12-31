@@ -11,14 +11,14 @@ export const PLATFORMS = [
     badge: 'PC FLOOR',
     icon: '🖥',
     title: 'パソコン向きゲーム',
-    description: 'キーボード・マウス・大画面でじっくり遊べる3作品',
+    description: 'キーボード・マウス・大画面でじっくり遊べる作品',
   },
   {
     id: 'mobile',
     badge: 'MOBILE FLOOR',
     icon: '📱',
     title: 'スマホ向きゲーム',
-    description: '片手・タップ操作でサクッと遊べる3作品（PCでもプレイOK）',
+    description: '片手・タップ操作でサクッと遊べる作品（PCでもプレイOK）',
   },
 ];
 
@@ -57,10 +57,10 @@ export const GAMES = [
     status: 'updating',
     statusNote: '継続アップデート予定 — 新要素・調整を随時反映中',
     description:
-      '3Dオープンシティ「Looty Bay」でコンビニから中央銀行まで狙う強盗アクション。侵入・カーチェイス・資金洗浄でおうちを強化！',
+      '3Dオープンシティ「Looty Bay」でコンビニから中央銀行、ゴールデンパーム・カジノまで狙う強盗アクション。侵入・逃走・資金洗浄でおうちを強化！',
     controls: ['WASD', 'Mouse', 'E', 'Shift'],
     device: 'PC向き（WASD＋マウス）',
-    storageKey: 'rob-run.looty-bay.v2',
+    storageKey: 'rob-run.looty-bay.v4',
     accent: '#ffb830',
     accent2: '#ff4757',
     backPos: 'bottom-left',
@@ -143,7 +143,7 @@ export const GAMES = [
     category: 'strategy-sim',
     status: 'playable',
     description:
-      '競馬新聞で展開を読んで馬券勝負するか、自らジョッキー騎乗で手綱を取るか。G1シーズンを戦い抜く本格競馬シミュレーション！',
+      '競馬新聞で馬券勝負、ジョッキー騎乗、さらに厩舎で愛馬を調教＆育成してG1制覇！馬主賞金や殿堂入りも目指せる本格競馬シム。',
     controls: ['クリック', '騎乗: ↑↓←→ Space'],
     device: 'スマホ向き（PCもOK）',
     storageKey: 'g1-dream-derby-v1',

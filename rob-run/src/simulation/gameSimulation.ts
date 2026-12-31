@@ -1,15 +1,18 @@
-import { DEFAULT_SETTINGS, SHOP_CATALOG, type GameSettings, type MapId, type GameEvent, type GameSnapshot, type IGameSimulation,
-  type InputState, type PlayerState, type ShopItemSpec, type Vec3, type WeaponRuntimeState } from '../types/contracts';
-import { buildStaticColliders, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../world/cityLayout';
+import { CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS, type CasinoState,
+  DEFAULT_SETTINGS, SHOP_CATALOG, type GameSettings, type MapId, type GameEvent, type GameSnapshot, type IGameSimulation,
+  type CasinoGameKind, type RouletteBetType, type PlayingCard, type WeaponId, type BusinessId, type InputState, type PlayerState, type ShopItemSpec, type Vec3, type WeaponRuntimeState } from '../types/contracts';
+import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../world/cityLayout';
 import { clamp, direction, distance, elevated, forward, hasClearPath, hasLineOfSight, inCone, offset, PLAYER_RADIUS,
   raycastAABB, resolveCircleAABB, right, wrap } from '../engine/physics';
 import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
-import { homeCeilings, cityCeilings, eye, updateCamera } from '../engine/cameraRig';
-import { damagePlayer, makeNpc, PoliceAI } from './policeAI';
-import { HeistSystems, makeNode, updateRank, readSave, saveGame, toast, type SaveData } from './heistSystems';
+import { casinoCeilings, homeCeilings, cityCeilings, eye, updateCamera } from '../engine/cameraRig';
+import { updateRaiders, recoverHaul, damagePlayer, makeNpc, PoliceAI } from './policeAI';
+import { enterCasinoStation, HeistSystems, makeNode, newCasino, updateRank, readSave, saveGame, toast, weighBag, type RaidRuntime, type SaveData } from './heistSystems';
 
 const homeBoxes = buildStaticColliders('home'), cityBoxes = buildStaticColliders('city');
-const cameraBoxes = { home: [...homeBoxes, ...homeCeilings], city: [...cityBoxes, ...cityCeilings] };
+const casinoBoxes = buildStaticColliders('casino');
+const playerHomeBoxes = homeBoxes.filter(b => b.tag !== 'barricade');
+const cameraBoxes = { casino: [...casinoBoxes, ...casinoCeilings], home: [...homeBoxes, ...homeCeilings], city: [...cityBoxes, ...cityCeilings] };
 const settingsKey = 'rob-run.settings.v2';
 
 function settingsPatch(base: GameSettings, patch: Partial<GameSettings>): GameSettings {
@@ -37,16 +40,56 @@ function loadSettings() {
 const vehicleId = 'getaway_car';
 type ItemId = ShopItemSpec['id'];
 
-function newWeapon(id: 'smg' | 'pistol'): WeaponRuntimeState {
-  const magSize = id === 'pistol' ? 12 : 28;
-  return { id, magSize, magAmmo: magSize, reserveAmmo: id === 'pistol' ? 48 : 140,
-    reloading: false, reloadProgress: 0 };
+const weaponSlots = ['pistol', 'smg', 'shotgun', 'rifle'] as const;
+const weaponSpecs = {
+  pistol: { magSize: 12, reserveAmmo: 60, delay: 0.28, damage: 52, range: 90 },
+  smg: { magSize: 28, reserveAmmo: 168, delay: 0.09, damage: 26, range: 90 },
+  shotgun: { magSize: 8, reserveAmmo: 40, delay: 0.8, damage: 28, range: 36 },
+  rifle: { magSize: 30, reserveAmmo: 150, delay: 0.12, damage: 42, range: 180 }
+};
+function newWeapon(id: keyof typeof weaponSpecs): WeaponRuntimeState {
+  const { magSize, reserveAmmo } = weaponSpecs[id];
+  return { id, magSize, magAmmo: magSize, reserveAmmo, reloading: false, reloadProgress: 0 };
+}
+
+function newArsenal() {
+  return { pistol: newWeapon('pistol'), smg: newWeapon('smg'), shotgun: newWeapon('shotgun'), rifle: newWeapon('rifle') };
+}
+
+function newRaid(): RaidRuntime {
+  return { paths: {}, carrier: null, stolenItem: null, escapedCash: 0, escaped: false, turretDelay: 0, wakeHour: null };
+}
+
+const tau = 2 * Math.PI;
+const reelLocks = [1.35, 1.95, 2.55];
+const openingDeal = ['player', 'dealer', 'player', 'dealer'] as const;
+type CardRecipient = typeof openingDeal[number];
+type CasinoSound = Extract<GameEvent, { type: 'casino_sfx' }>['kind'];
+
+// Integrate constant speed followed by 0.36s of linear braking. Leave 0.1s for the detent bounce.
+function reelTravel(remaining: number) {
+  const t = Math.max(0, remaining - 0.1);
+  return t > 0.36 ? t - 0.18 : t * t / 0.72;
+}
+
+function pocketAngle(n: number) {
+  const wheel: readonly number[] = EUROPEAN_ROULETTE_WHEEL;
+  return wheel.indexOf(n) * (tau / wheel.length);
+}
+
+const redNumbers = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
+const income: Record<BusinessId, number> = { biz_diner: 1800, biz_auto: 4200, biz_hotel: 12000, biz_yacht: 20000 };
+function handTotal(cards: PlayingCard[]) {
+  let total = cards.reduce((sum, card) => sum + card.value, 0);
+  for (const card of cards) if (total > 21 && card.rank === 'A') total -= 10;
+  return total;
 }
 
 export function createInitialWorld(currentMap: MapId = 'home', settings = loadSettings()): GameSnapshot {
   const city = currentMap === 'city';
-  const layout = city ? CITY_LAYOUT : HOME_LAYOUT;
-  const flags = { home_house: false, corner_store: false, pharmacy: false, pawn_shop: false,
+  const casino = currentMap === 'casino';
+  const layout = city ? CITY_LAYOUT : casino ? CASINO_LAYOUT : HOME_LAYOUT;
+  const flags = { home_house: false, casino_hall: false, corner_store: false, pharmacy: false, pawn_shop: false,
     jewelry_store: false, art_gallery: false, bank: false, laundromat: false, shell_office: false };
   const player: PlayerState = {
     pos: { ...layout.playerSpawn.pos }, yaw: layout.playerSpawn.yaw, pitch: 0,
@@ -55,20 +98,33 @@ export function createInitialWorld(currentMap: MapId = 'home', settings = loadSe
     isAiming: false, isFirstPersonAds: false, moveSpeedRatio: 0, inVehicleId: null,
     equippedWeapon: 'pistol', ownedWeapons: ['pistol'], ownedTools: [], upgrades: [], weaponState: newWeapon('pistol'),
     suppressorAttached: false, zipTieCount: 2, maxZipTies: 6, smokeCount: 0, maxSmokes: 3,
-    shoutCooldown: 0, subduePrompt: null, carTuning: { engineTier: 0, hasChassis: false, hasTires: false },
-    cleanCash: 600, dirtyCash: 0, lootBag: [], lootWeight: 0, lootValue: 0, maxLootWeight: 40,
+    shoutCooldown: 0, subduePrompt: null, carTuning: { engineTier: 0, hasChassis: false, hasTires: false, isSupercar: false },
+    cash: 600, vaultCash: 0, hasHomeSafe: false, hasHomeSafeMk2: false, homeStash: [], houseTier: 0,
+    medkitCount: 0, maxMedkits: 3, jukeboxPlaying: false, barBuffRemainingSec: 0, ownedBusinesses: [], lastSavedAt: null, lootBag: [], lootWeight: 0, lootValue: 0, maxLootWeight: 40,
     wantedLevel: 0, heat: 0, heatCooldown: 0, heatCooldownMax: 0, hasLineOfSight: false,
-    activeBuildingId: city ? null : 'home_house', suppressedClerkCount: 0, totalClerkCountInBuilding: 0
+    activeBuildingId: city ? null : casino ? 'casino_hall' : 'home_house', suppressedClerkCount: 0, totalClerkCountInBuilding: 0
   };
-  const npcs = city ? CITY_LAYOUT.npcSpawns.map(makeNpc) : [];
-  const vehicles = [makeVehicle(vehicleId, 'getaway', layout.getawayCarSpawn)];
+  const npcs = city ? CITY_LAYOUT.npcSpawns.map(makeNpc) : casino ? CASINO_LAYOUT.npcSpawns.map(makeNpc) : [];
+  const vehicles = casino ? [] : [makeVehicle(vehicleId, 'getaway', (city ? CITY_LAYOUT : HOME_LAYOUT).getawayCarSpawn)];
   if (city) for (const spawn of CITY_LAYOUT.initialPatrolCruisers) {
     const car = makeVehicle(spawn.id, 'police', spawn);
     car.driver = 'ai';
     car.occupantDriverId = npcs.find(n => n.assignedVehicleId === car.id)!.id;
     vehicles.push(car);
   }
+  if (city) for (const spawn of CITY_LAYOUT.initialCivilianCars) {
+    const car = makeVehicle(spawn.id, 'civilian', spawn);
+    car.driver = 'ai';
+    car.colorHex = spawn.colorHex;
+    car.pos = offset(car.pos, right(car.yaw), 2.8);
+    vehicles.push(car);
+  }
   return {
+    time: { dayCount: 1, hour: 8, formatted: '08:00', isNight: false, hoursUntilRaid: 16 },
+    raid: { active: false, wave: 0, raidersTotal: 0, raidersAlive: 0, timeLeftSec: 0, barricadeTier: 0,
+      barricadeHp: 0, barricadeMaxHp: 0, hasTurret: false, turretTargetPos: null, stolenCashInFlight: 0, lastSummary: null },
+    casino: newCasino(),
+    activeContainer: null, inventoryHomeAccess: false,
     currentMap, settings, shopMode: 'laptop', smokeClouds: [], brokenGlassIds: [],
     phase: 'playing', elapsedSec: 0, hasSaveData: false, player, vehicles, npcs,
     cameras: (city ? CITY_LAYOUT.securityCameras : []).map(({ id, pos, buildingId, baseYaw, range, fovHalfAngle }) => ({
@@ -77,7 +133,7 @@ export function createInitialWorld(currentMap: MapId = 'home', settings = loadSe
     })),
     nodes: layout.heistNodes.map(makeNode),
     alarms: { ...flags },
-    stats: { heistsCompleted: 0, totalCleanEarned: 0, timesBusted: 0, camerasDisabled: 0, copsDowned: 0,
+    stats: { heistsCompleted: 0, totalCashEarned: 0, raidsSurvived: 0, timesBusted: 0, camerasDisabled: 0, copsDowned: 0,
       itemsFenced: 0, rankTitle: '新人泥棒', nextRankCash: 15000, buildingsHit: { ...flags } },
     activeInteraction: null, vehiclePrompt: null, caughtOffer: null,
     camera: { pos: { ...player.pos }, lookAt: { ...player.pos }, fov: settings.fov, isFirstPerson: false, shake: 0 }
@@ -98,10 +154,14 @@ export class GameSimulation implements IGameSimulation {
   private police!: PoliceAI;
   private heist!: HeistSystems;
   private weapons: SaveData['weapons'];
+  private raidRuntime = newRaid();
   private fireDelay = 0;
   private saveDelay = 0;
   private exhausted = false;
   private jumpHeld = false;
+  private reels: { target: number; speed: number }[] = [];
+  private dealQueue: CardRecipient[] = [];
+  private dealDelay = 0;
 
   constructor(world?: GameSnapshot) {
     this.s = world ?? createInitialWorld();
@@ -109,31 +169,76 @@ export class GameSimulation implements IGameSimulation {
       this.s.phase = 'title';
       this.s.hasSaveData = !!readSave();
     }
-    this.weapons = { pistol: newWeapon('pistol'), smg: newWeapon('smg') };
+    this.weapons = newArsenal();
     const p = this.s.player;
     if (p.equippedWeapon !== 'none') this.weapons[p.equippedWeapon] = p.weaponState;
     this.bindWorld();
   }
 
-  private get boxes() { return this.s.currentMap === 'home' ? homeBoxes : cityBoxes; }
+  private get boxes() { return this.s.currentMap === 'home' ? homeBoxes : this.s.currentMap === 'casino' ? casinoBoxes : cityBoxes; }
 
-  private bindWorld() {
+  private syncGate() {
+    const { currentMap, raid } = this.s;
+    if (currentMap !== 'home') return;
+    const id = HOME_LAYOUT.barricadeSpec.id;
+    if (!raid.barricadeTier || raid.barricadeHp <= 0) this.open.add(id);
+    else this.open.delete(id);
+  }
+
+  private bindWorld(containers: SaveData['containers'] = []) {
     updateRank(this.s.stats);
     const boxes = this.boxes;
     this.open = new Set(this.s.brokenGlassIds);
     for (const n of this.s.nodes) {
       if (n.status === 'looted' && (n.type === 'vault_door' || n.type === 'back_door')) this.open.add(n.id);
     }
+    this.syncGate();
     this.police = new PoliceAI(this.s, boxes, this.open, this.events, impact => this.shatter(impact, 'cruiser'));
-    this.heist = new HeistSystems(this.s, boxes, this.open, this.police, this.events);
+    this.heist = new HeistSystems(this.s, boxes, this.open, this.police, this.events, new Map(containers));
     this.fireDelay = 0;
     this.exhausted = this.jumpHeld = false;
+    const c = this.s.casino;
+    if (this.s.phase === 'casino') enterCasinoStation(this.s, c.activeGame);
+    if (c.slotsPhase === 'pulling' || c.slotsPhase === 'spinning') this.planReels();
+    this.dealQueue = c.bjPhase === 'dealing' ? openingDeal.slice(c.bjPlayerHand.length + c.bjDealerHand.length) : [];
+    this.dealDelay = c.bjPhase === 'dealer_draw' ? 0.62 : 0.36;
     this.s.camera = updateCamera(this.s, 0, cameraBoxes[this.s.currentMap], this.open, 0, true);
   }
 
   private save() {
     this.saveDelay = 3;
-    if (saveGame({ world: this.s, weapons: this.weapons })) this.s.hasSaveData = true;
+    const ok = saveGame({ world: this.s, weapons: this.weapons, containers: [...this.heist.containers],
+      raidRuntime: this.raidRuntime, bjDealDelay: this.s.casino.bjActive ? this.dealDelay : undefined });
+    if (ok) this.s.hasSaveData = true;
+    return ok;
+  }
+
+  manualSave() {
+    if (this.s.phase === 'title') return;
+    const p = this.s.player, previous = p.lastSavedAt;
+    p.lastSavedAt = Date.now();
+    if (!this.save()) {
+      p.lastSavedAt = previous;
+      toast(this.events, 'セーブできませんでした', 'danger');
+      return;
+    }
+    this.events.push({ type: 'saved' });
+    toast(this.events, 'セーブしました', 'success');
+  }
+
+  private clearModals() {
+    this.s.activeContainer = this.s.activeInteraction = this.s.caughtOffer = null;
+    this.s.inventoryHomeAccess = false;
+    this.s.vehiclePrompt = null;
+  }
+
+  returnToTitle() {
+    if (this.s.phase === 'title') return;
+    this.finishCasinoRound();
+    this.manualSave();
+    this.clearModals();
+    this.s.phase = 'title';
+    this.s.camera = updateCamera(this.s, 0, cameraBoxes[this.s.currentMap], this.open, 0, true);
   }
 
   getSettings() { return { ...this.s.settings }; }
@@ -155,7 +260,9 @@ export class GameSimulation implements IGameSimulation {
 
   startNewGame() {
     this.s = createInitialWorld('home', this.getSettings());
-    this.weapons = { pistol: this.s.player.weaponState, smg: newWeapon('smg') };
+    this.weapons = newArsenal();
+    this.weapons.pistol = this.s.player.weaponState;
+    this.raidRuntime = newRaid();
     this.events.length = 0;
     this.bindWorld();
     this.save();
@@ -167,13 +274,18 @@ export class GameSimulation implements IGameSimulation {
     data.world.settings = this.getSettings();
     this.s = data.world;
     this.s.hasSaveData = true;
-    this.s.phase = 'playing';
-    this.s.caughtOffer = null;
+    this.s.phase = this.s.casino.busy || this.s.casino.bjActive ? 'casino' : 'playing';
+    this.clearModals();
+    this.raidRuntime = data.raidRuntime;
     this.weapons = data.weapons;
-    this.s.player.weaponState = this.weapons[this.s.player.equippedWeapon === 'smg' ? 'smg' : 'pistol'];
+    const p = this.s.player;
+    if (p.equippedWeapon !== 'none') p.weaponState = this.weapons[p.equippedWeapon];
     this.events.length = 0;
     this.events.push({ type: 'map_changed', map: this.s.currentMap });
-    this.bindWorld();
+    this.bindWorld(data.containers);
+    if (typeof data.bjDealDelay === 'number' && data.bjDealDelay >= 0 && data.bjDealDelay <= 0.62) {
+      this.dealDelay = data.bjDealDelay;
+    }
   }
 
   togglePause() { this.setPaused(this.s.phase === 'playing'); }
@@ -195,24 +307,27 @@ export class GameSimulation implements IGameSimulation {
       toast(this.events, reason, 'warning');
       return { ok: false, reason };
     };
-    if (!item || id === 'none' || this.s.phase !== 'shop') return fail('隠れ家の闇市場PCを使おう');
+    if (!item || id === 'none' || this.s.phase !== 'shop' || this.s.currentMap !== 'home' || this.s.raid.active) return fail('隠れ家の闇市場PCを使おう');
     if ((this.s.shopMode === 'garage') !== (item.category === 'vehicle')) return fail('別のショップで購入できます');
     const owned = [...p.ownedTools, ...p.ownedWeapons, ...p.upgrades];
     if (item.requires?.some(required => !owned.includes(required))) return fail('先に必要な装備を購入しよう');
-    if (item.maxCharges && (id === 'zip_ties' ? p.zipTieCount : p.smokeCount) >= item.maxCharges)
+    if (item.maxCharges && (id === 'zip_ties' ? p.zipTieCount : id === 'medkit' ? p.medkitCount : p.smokeCount) >= item.maxCharges)
       return fail('すでに最大数を所持しています');
     if (!item.repeatable && (owned.includes(id) ||
         (id === 'bag_mk2' && p.maxLootWeight >= 85))) return fail('すでに所持しています');
-    if (p.cleanCash < item.price) return fail('所持金が足りません');
-    p.cleanCash -= item.price;
+    if (!this.spend(item.price)) return fail('所持金が足りません');
     if (id === 'zip_ties') p.zipTieCount = Math.min(item.maxCharges!, p.maxZipTies, p.zipTieCount + 4);
     else if (id === 'smoke_grenade') p.smokeCount = Math.min(item.maxCharges!, p.maxSmokes, p.smokeCount + 2);
-    else if (id === 'mini_drill' || id === 'lockpick' || id === 'quiet_drill' || id === 'suppressor') {
+    else if (id === 'medkit') p.medkitCount++;
+    else if (id === 'ammo_pack') {
+      for (const weapon of p.ownedWeapons) if (weapon !== 'none')
+        this.weapons[weapon].reserveAmmo = weaponSpecs[weapon].reserveAmmo;
+    } else if (id === 'mini_drill' || id === 'lockpick' || id === 'quiet_drill' || id === 'suppressor') {
       p.ownedTools.push(id);
       if (id === 'suppressor') p.suppressorAttached = true;
-    } else if (id === 'smg' || id === 'pistol') {
+    } else if (id === 'smg' || id === 'pistol' || id === 'shotgun' || id === 'rifle') {
       p.ownedWeapons.push(id);
-      this.equip(id);
+      this.equipWeapon(id);
     } else {
       if (!p.upgrades.includes(id)) p.upgrades.push(id);
       if (id === 'bag_mk2') p.maxLootWeight = 85;
@@ -222,6 +337,18 @@ export class GameSimulation implements IGameSimulation {
       if (id === 'car_engine_2') p.carTuning.engineTier = 2;
       if (id === 'car_chassis') p.carTuning.hasChassis = true;
       if (id === 'car_tires') p.carTuning.hasTires = true;
+      if (id === 'car_super') Object.assign(p.carTuning, { engineTier: 2, isSupercar: true });
+      if (id === 'home_safe') p.hasHomeSafe = true;
+      if (id === 'home_safe_mk2') p.hasHomeSafeMk2 = true;
+      if (id === 'house_tier_1' || id === 'house_tier_2') p.houseTier = id === 'house_tier_1' ? 1 : 2;
+      if (id === 'auto_turret') this.s.raid.hasTurret = true;
+      if (id === 'barricade_wood' || id === 'barricade_steel') {
+        const raid = this.s.raid;
+        raid.barricadeTier = id === 'barricade_wood' ? 1 : 2;
+        raid.barricadeHp = raid.barricadeMaxHp = raid.barricadeTier === 1 ? 180 : 520;
+        this.syncGate();
+      }
+      if (item.category === 'business') p.ownedBusinesses.push(id as BusinessId);
       if (item.category === 'vehicle') applyTuning(this.getaway(), p.carTuning);
     }
     this.events.push({ type: 'purchase', itemId: id, name: item.name, price: item.price });
@@ -232,9 +359,9 @@ export class GameSimulation implements IGameSimulation {
 
   private getaway() { return this.s.vehicles.find(v => v.kind === 'getaway')!; }
 
-  private equip(weapon: 'pistol' | 'smg') {
+  equipWeapon(weapon: WeaponId) {
     const p = this.s.player;
-    if (weapon === p.equippedWeapon || !p.ownedWeapons.includes(weapon)) return;
+    if (weapon === 'none' || weapon === p.equippedWeapon || !p.ownedWeapons.includes(weapon)) return;
     p.weaponState.reloading = false;
     p.weaponState.reloadProgress = 0;
     p.equippedWeapon = weapon;
@@ -242,38 +369,481 @@ export class GameSimulation implements IGameSimulation {
     p.isFirstPersonAds = false;
   }
 
+  private spend(amount: number) {
+    const p = this.s.player;
+    if (p.cash + (p.hasHomeSafe ? p.vaultCash : 0) < amount) return false;
+    const carried = Math.min(p.cash, amount);
+    p.cash -= carried;
+    p.vaultCash -= amount - carried;
+    return true;
+  }
+
+  openInventory() {
+    if (this.s.phase === 'inventory') return this.closeInventory();
+    if (this.s.phase !== 'playing') return;
+    this.s.phase = 'inventory';
+    this.s.inventoryHomeAccess = this.s.currentMap === 'home';
+  }
+
+  closeInventory() {
+    if (this.s.phase !== 'inventory') return;
+    this.s.phase = 'playing';
+    this.s.inventoryHomeAccess = false;
+  }
+
+  toggleSuppressor() {
+    const p = this.s.player;
+    if (p.ownedTools.includes('suppressor')) p.suppressorAttached = !p.suppressorAttached;
+  }
+
+  useMedkit() {
+    const p = this.s.player;
+    if (!['playing','inventory'].includes(this.s.phase) || p.medkitCount <= 0 || p.hp >= p.maxHp || p.hp <= 0) return;
+    const healed = Math.min(p.maxHp - p.hp, 60);
+    p.medkitCount--;
+    p.hp += healed;
+    this.events.push({ type: 'medkit_used', healed });
+  }
+
+  private moveItem(id: string, action: 'drop' | 'stash' | 'take') {
+    const p = this.s.player;
+    if (this.s.phase !== 'inventory' || (action !== 'drop' && this.s.currentMap !== 'home')) return;
+    const source = action === 'take' ? p.homeStash : p.lootBag;
+    const index = source.findIndex(item => item.id === id);
+    if (index < 0) return;
+    if (action === 'take' && source[index].weight + p.lootWeight > p.maxLootWeight)
+      return toast(this.events, 'バッグの容量不足！', 'warning');
+    const [item] = source.splice(index, 1);
+    if (action === 'take') p.lootBag.push(item);
+    if (action === 'stash') p.homeStash.push(item);
+    weighBag(p);
+  }
+
+  dropLootItem(id: string) { this.moveItem(id, 'drop'); }
+  stashLootItem(id: string) { this.moveItem(id, 'stash'); }
+  takeStashItem(id: string) { this.moveItem(id, 'take'); }
+
+  private transfer(amount: number, deposit: boolean) {
+    const p = this.s.player;
+    if (this.s.currentMap !== 'home' || !p.hasHomeSafe || !Number.isSafeInteger(amount) || amount <= 0 ||
+        amount > (deposit ? p.cash : p.vaultCash)) return;
+    p.cash -= deposit ? amount : -amount;
+    p.vaultCash += deposit ? amount : -amount;
+  }
+
+  depositVault(amount: number) { this.transfer(amount, true); }
+  withdrawVault(amount: number) { this.transfer(amount, false); }
+  takeContainerSlot(slotId: string) { this.heist.take(slotId); }
+  takeAllRevealed() { this.heist.take(); }
+  closeContainer() { this.heist.close(); }
+
+  repairBarricade() {
+    const r = this.s.raid;
+    if (this.s.currentMap !== 'home' || r.active || !r.barricadeTier || r.barricadeHp >= r.barricadeMaxHp) return;
+    if (!this.spend(r.barricadeTier === 1 ? 500 : 1500)) return toast(this.events, '所持金が足りません', 'warning');
+    r.barricadeHp = r.barricadeMaxHp;
+    this.syncGate();
+    toast(this.events, 'バリケードを修理しました', 'success');
+    this.save();
+  }
+
+  closeCasino() {
+    if (this.s.phase !== 'casino') return;
+    this.finishCasinoRound();
+    this.s.phase = 'playing';
+    this.save();
+  }
+
+  selectCasinoGame(game: CasinoGameKind) {
+    const c = this.s.casino;
+    if (this.s.phase !== 'casino' || c.busy || c.bjActive || c.activeGame === game) return;
+    enterCasinoStation(this.s, game);
+    this.casinoAction('idle', 0);
+    c.lastMessage = '';
+    c.lastDelta = 0;
+  }
+
+  private wager(game: CasinoGameKind, bet: number) {
+    const { player: p, casino: c } = this.s;
+    if (this.s.phase !== 'casino' || this.s.currentMap !== 'casino' || c.activeGame !== game || c.busy || c.bjActive) return false;
+    if (!Number.isSafeInteger(bet) || bet <= 0 || bet > p.cash) {
+      c.lastMessage = '所持金の範囲でベットしてください';
+      return false;
+    }
+    p.cash -= bet;
+    c.busy = true;
+    c.lastDelta = 0;
+    c.lastMessage = '';
+    return true;
+  }
+
+  private casinoAction(action: CasinoState['playerAction'], seconds: number) {
+    this.s.casino.playerAction = action;
+    this.s.casino.playerActionTimer = seconds;
+  }
+
+  private casinoSound(kind: CasinoSound) {
+    this.events.push({ type: 'casino_sfx', kind, pos: { ...CASINO_STATIONS[this.s.casino.activeGame].focus } });
+  }
+
+  private settle(bet: number, payout: number, label: string, jackpot = false) {
+    const { player: p, casino: c } = this.s;
+    p.cash += payout;
+    const delta = payout - bet;
+    c.busy = false;
+    this.casinoAction(delta > 0 ? 'celebrate' : delta < 0 ? 'shrug' : 'idle', delta ? 1.6 : 0);
+    c.lastDelta = delta;
+    c.lastMessage = label + '  ' + (delta >= 0 ? '+' : '−') + '$' + Math.abs(delta).toLocaleString('en-US');
+    this.events.push({ type: 'casino_result', game: c.activeGame, delta, jackpot });
+    this.save();
+  }
+
+  playSlots(bet: number) {
+    if (!this.wager('slots', bet)) return;
+    const c = this.s.casino;
+    const roll = () => {
+      const r = Math.random();
+      return SLOT_SYMBOLS[r < 0.30 ? 0 : r < 0.56 ? 1 : r < 0.78 ? 2 : r < 0.93 ? 3 : 4];
+    };
+    c.slotsReels = [roll(), roll(), roll()];
+    c.slotsSpinId++;
+    c.slotsPhase = 'pulling';
+    c.slotsBet = bet;
+    c.slotsElapsedSec = c.slotsLeverPull = c.slotsWinGlow = 0;
+    c.slotsReelLocked = [false, false, false];
+    this.planReels();
+    this.casinoAction('pull_lever', 0.65);
+    this.casinoSound('lever_pull');
+  }
+
+  private planReels() {
+    const c = this.s.casino;
+    const step = tau / SLOT_DRUM_STOPS;
+    this.reels = c.slotsReelAngles.map((angle, i) => {
+      const travel = reelTravel(reelLocks[i] - c.slotsElapsedSec);
+      const symbol = SLOT_SYMBOLS.findIndex(s => s === c.slotsReels[i]);
+      // Choose the repeated stop closest to a 20 rad/s cruise, keeping whole turns unwrapped.
+      const repeats = Math.round(((angle + 20 * travel) / step - symbol) / SLOT_SYMBOLS.length);
+      const target = (symbol + repeats * SLOT_SYMBOLS.length) * step;
+      return { target, speed: travel > 0 ? (target - angle) / travel : 0 };
+    });
+  }
+
+  private updateSlots(dt: number) {
+    const c = this.s.casino;
+    const t = c.slotsElapsedSec = Math.min(2.55, c.slotsElapsedSec + dt);
+    c.slotsLeverPull = t < 0.35 - 1e-8 ? Math.sin(Math.PI * t / 0.35) : 0;
+    if (t >= 0.35 - 1e-8) c.slotsPhase = 'spinning';
+    for (const [i, { target, speed }] of this.reels.entries()) {
+      if (c.slotsReelLocked[i]) continue;
+      const remaining = reelLocks[i] - t;
+      if (remaining <= 1e-8) {
+        c.slotsReelAngles[i] = target;
+        c.slotsReelLocked[i] = true;
+        this.casinoSound('reel_stop');
+      } else {
+        const bounce = remaining < 0.1 ? 0.045 * Math.sin(Math.PI * remaining / 0.1) ** 2 : 0;
+        c.slotsReelAngles[i] = target - speed * reelTravel(remaining) + bounce;
+      }
+    }
+    if (!c.slotsReelLocked[2]) return;
+    const [a,b,d] = c.slotsReels;
+    const mult = a === b && b === d ? (a === '7️⃣' ? 25 : a === '💎' ? 12 : 5) :
+      a === b || a === d || b === d ? 2 : 0;
+    c.slotsPhase = 'payout';
+    c.slotsWinGlow = mult ? 1 : 0;
+    if (mult) this.casinoSound('coin_drop');
+    this.settle(c.slotsBet, c.slotsBet * mult, mult === 25 ? 'JACKPOT!' : mult ? mult + '倍！' : 'ハズレ', mult === 25);
+  }
+
+  playRoulette(bet: number, betType: RouletteBetType) {
+    if (!this.wager('roulette', bet)) return;
+    const c = this.s.casino;
+    const n = Math.floor(Math.random() * EUROPEAN_ROULETTE_WHEEL.length);
+    c.rouletteNumber = n;
+    c.rouletteColor = n === 0 ? 'green' : redNumbers.has(n) ? 'red' : 'black';
+    c.rouletteSpinId++;
+    c.roulettePhase = 'spinning';
+    c.rouletteElapsedSec = 0;
+    c.rouletteBet = bet;
+    c.rouletteBetType = betType;
+    c.rouletteBallAngle = c.rouletteWheelAngle + 6 * tau;
+    c.rouletteBallRadius = 1;
+    c.rouletteBallHeight = 0.14;
+    this.casinoAction('place_chips', 0.55);
+    this.casinoSound('chip_place');
+    this.casinoSound('wheel_launch');
+  }
+
+  private updateRoulette(dt: number) {
+    const c = this.s.casino;
+    const prev = c.rouletteElapsedSec;
+    if (c.roulettePhase === 'idle' || prev >= 4.2 - 1e-8) {
+      c.rouletteWheelAngle = (c.rouletteWheelAngle + dt * 0.45) % tau;
+      if (c.rouletteNumber !== null) c.rouletteBallAngle = c.rouletteWheelAngle + pocketAngle(c.rouletteNumber);
+      return;
+    }
+    const t = c.rouletteElapsedSec = Math.min(4.2, prev + dt);
+    // Integrate the wheel's linear slowdown exactly, including when fast-forwarding.
+    c.rouletteWheelAngle += (t - prev) * (2.4 - (2.4 - 0.95) * (prev + t) / (2 * 4.2));
+    const pocket = pocketAngle(c.rouletteNumber!);
+    const target = c.rouletteWheelAngle + pocket;
+    if (t < 3.5 - 1e-8) {
+      // Work in the wheel frame. Relative speed reaches zero at the pocket without an angle wrap.
+      const remaining = t < 1.8 ? 2.65 - t : (3.5 - t) ** 2 / (2 * 1.7);
+      c.rouletteBallAngle = target + (6 * tau - pocket) * remaining / 2.65;
+      if (t < 1.8 - 1e-8) return;
+      c.roulettePhase = 'dropping';
+      const u = clamp((t - 1.8) / 1.7, 0, 1);
+      const inward = u * u * (3 - 2 * u);
+      const hop = (u * 4) % 1;
+      c.rouletteBallRadius = 1 - 0.42 * inward;
+      c.rouletteBallHeight = 0.14 * (1 - inward) + 0.1 * 4 * hop * (1 - hop) * (1 - 0.55 * u);
+    } else {
+      c.rouletteBallRadius = 0.58;
+      c.rouletteBallHeight = 0;
+      c.rouletteBallAngle = target;
+    }
+    for (let i = 0; i < 4; i++) {
+      const contact = 1.8 + i * 1.7 / 4;
+      if (prev < contact - 1e-8 && t >= contact - 1e-8) this.casinoSound('ball_tick');
+    }
+    if (prev < 3.5 - 1e-8 && t >= 3.5 - 1e-8) this.casinoSound('ball_drop');
+    if (t < 4.1 - 1e-8 || c.roulettePhase === 'settled') return;
+    c.roulettePhase = 'settled';
+    const n = c.rouletteNumber!, color = c.rouletteColor!, betType = c.rouletteBetType!;
+    const wins: Record<RouletteBetType, boolean> = {
+      green: n === 0, red: color === 'red', black: color === 'black',
+      even: n > 0 && n % 2 === 0, odd: n % 2 === 1,
+      low12: n > 0 && n <= 12, mid12: n > 12 && n <= 24, high12: n > 24
+    };
+    const mult = betType === 'green' ? 14 : betType.endsWith('12') ? 3 : 2;
+    this.settle(c.rouletteBet, wins[betType] ? c.rouletteBet * mult : 0, n + ' ' + color.toUpperCase());
+  }
+
+  private drawCard(): PlayingCard {
+    const c = this.s.casino;
+    const deck: PlayingCard[] = [];
+    const dealt = [...c.bjDealerHand, ...c.bjPlayerHand];
+    for (const suit of ['♠','♥','♦','♣'] as const) {
+      ['A','2','3','4','5','6','7','8','9','10','J','Q','K'].forEach((rank, i) => {
+        if (!dealt.some(card => card.suit === suit && card.rank === rank))
+          deck.push({ rank, suit, value: i === 0 ? 11 : Math.min(10, i + 1) });
+      });
+    }
+    return deck[Math.floor(Math.random() * deck.length)];
+  }
+
+  bjStart(bet: number) {
+    if (!this.wager('blackjack', bet)) return;
+    const c = this.s.casino;
+    c.bjBet = bet;
+    c.bjActive = true;
+    c.bjStatus = 'playing';
+    c.bjPhase = 'dealing';
+    c.bjDoubled = false;
+    c.bjDealerHoleHidden = true;
+    c.bjHoleFlipProgress = c.bjDealerReach = 0;
+    c.bjPlayerTotal = c.bjDealerTotal = c.bjDealerVisibleTotal = 0;
+    c.bjPlayerHand = [];
+    c.bjDealerHand = [];
+    c.bjPlayerCardAnim = [];
+    c.bjDealerCardAnim = [];
+    this.dealQueue = [...openingDeal];
+    this.dealDelay = 0.36;
+    this.casinoAction('place_chips', 0.55);
+    this.casinoSound('chip_place');
+  }
+
+  private dealCard(to: CardRecipient) {
+    const c = this.s.casino;
+    const card = this.drawCard();
+    if (to === 'player') {
+      c.bjPlayerHand.push(card);
+      c.bjPlayerCardAnim.push(0);
+      c.bjPlayerTotal = handTotal(c.bjPlayerHand);
+    } else {
+      c.bjDealerHand.push(card);
+      c.bjDealerCardAnim.push(0);
+      c.bjDealerTotal = handTotal(c.bjDealerHand);
+      c.bjDealerVisibleTotal = c.bjDealerHoleHidden ? c.bjDealerHand[0].value : c.bjDealerTotal;
+    }
+    c.busy = true;
+    c.bjDealerReach = 1;
+    this.casinoSound('card_slide');
+  }
+
+  private canActAtBlackjack() {
+    const c = this.s.casino;
+    return this.s.phase === 'casino' && c.bjActive && c.bjPhase === 'player_turn' && !c.busy;
+  }
+
+  bjHit() {
+    if (this.canActAtBlackjack()) this.dealCard('player');
+  }
+
+  bjDouble() {
+    const { casino: c, player: p } = this.s;
+    if (!this.canActAtBlackjack() || c.bjPlayerHand.length !== 2 || p.cash < c.bjBet) return;
+    p.cash -= c.bjBet;
+    c.bjBet *= 2;
+    c.bjDoubled = true;
+    this.casinoAction('place_chips', 0.55);
+    this.casinoSound('chip_place');
+    this.dealCard('player');
+  }
+
+  bjStand() {
+    if (this.canActAtBlackjack()) this.revealDealer();
+  }
+
+  private revealDealer() {
+    const c = this.s.casino;
+    c.bjPhase = 'dealer_reveal';
+    c.busy = true;
+    c.lastMessage = '';
+    this.casinoSound('card_flip');
+  }
+
+  private showHoleCard() {
+    const c = this.s.casino;
+    c.bjDealerHoleHidden = false;
+    c.bjHoleFlipProgress = 1;
+    c.bjDealerVisibleTotal = c.bjDealerTotal;
+  }
+
+  private dealerShouldDraw() {
+    const c = this.s.casino;
+    const natural = c.bjPlayerTotal === 21 && c.bjPlayerHand.length === 2;
+    return !natural && c.bjPlayerTotal <= 21 && c.bjDealerTotal < 17;
+  }
+
+  private settleBlackjack() {
+    const c = this.s.casino;
+    const score = c.bjPlayerTotal, dealer = c.bjDealerTotal;
+    const natural = score === 21 && c.bjPlayerHand.length === 2;
+    c.bjActive = false;
+    c.bjPhase = 'settled';
+    c.bjStatus = score > 21 ? 'lose' : natural && dealer !== 21 ? 'blackjack' :
+      dealer > 21 || score > dealer ? 'win' : score === dealer ? 'push' : 'lose';
+    const mult = { lose: 0, blackjack: 2.5, win: 2, push: 1 }[c.bjStatus];
+    this.settle(c.bjBet, c.bjBet * mult, c.bjStatus.toUpperCase());
+  }
+
+  private updateBlackjack(dt: number) {
+    const c = this.s.casino;
+    if (c.bjPhase === 'dealer_reveal') {
+      c.bjHoleFlipProgress += dt / 0.45;
+      if (c.bjHoleFlipProgress < 1 - 1e-8) return;
+      this.showHoleCard();
+      if (!this.dealerShouldDraw()) return this.settleBlackjack();
+      c.bjPhase = 'dealer_draw';
+      this.dealDelay = 0.62;
+      return;
+    }
+
+    let flying = false;
+    for (const anim of [c.bjPlayerCardAnim, c.bjDealerCardAnim]) {
+      const i = anim.length - 1;
+      if (i < 0 || anim[i] === 1) continue;
+      const progress = anim[i] + dt / 0.34;
+      anim[i] = progress >= 1 - 1e-8 ? 1 : progress;
+      flying ||= anim[i] < 1;
+    }
+    // Release intervals exceed flight time. Carry fractional frame time across each release.
+    const drawing = c.bjPhase === 'dealer_draw';
+    if (this.dealQueue.length || (drawing && this.dealerShouldDraw())) {
+      this.dealDelay -= dt;
+      if (this.dealDelay <= 1e-8) {
+        const to = drawing ? 'dealer' : this.dealQueue.shift()!;
+        this.dealCard(to);
+        const anim = to === 'player' ? c.bjPlayerCardAnim : c.bjDealerCardAnim;
+        anim[anim.length - 1] = Math.max(0, -this.dealDelay / 0.34);
+        this.dealDelay += drawing ? 0.62 : 0.36;
+      }
+      return;
+    }
+    if (flying) return;
+    if (drawing) return this.settleBlackjack();
+    if (c.bjPlayerTotal > 21) {
+      this.casinoSound('card_flip');
+      this.showHoleCard();
+      this.settleBlackjack();
+    } else if (c.bjPlayerTotal === 21 || c.bjDealerTotal === 21 || c.bjDoubled) {
+      this.revealDealer();
+    } else {
+      c.bjPhase = 'player_turn';
+      c.busy = false;
+      c.lastMessage = 'ヒット / スタンド / ダブル';
+    }
+  }
+
+  private finishCasinoRound() {
+    const c = this.s.casino;
+    if (c.slotsPhase === 'pulling' || c.slotsPhase === 'spinning') this.updateSlots(2.55);
+    if (c.roulettePhase === 'spinning' || c.roulettePhase === 'dropping') this.updateRoulette(4.2);
+    if (c.bjActive) {
+      for (const to of this.dealQueue) this.dealCard(to);
+      this.dealQueue = [];
+      this.showHoleCard();
+      while (this.dealerShouldDraw()) this.dealCard('dealer');
+      c.bjPlayerCardAnim.fill(1);
+      c.bjDealerCardAnim.fill(1);
+      c.bjDealerReach = 0;
+      this.settleBlackjack();
+    }
+  }
+
+  private updateCasino(dt: number) {
+    const c = this.s.casino;
+    c.playerActionTimer = Math.max(0, c.playerActionTimer - dt);
+    if (c.playerActionTimer <= 1e-8) this.casinoAction('idle', 0);
+    c.slotsWinGlow = Math.max(0, c.slotsWinGlow - dt / 2.5);
+    c.bjDealerReach = Math.max(0, c.bjDealerReach - dt / 0.42);
+    if (c.slotsPhase === 'pulling' || c.slotsPhase === 'spinning') this.updateSlots(dt);
+    if (c.bjActive && c.busy) this.updateBlackjack(dt);
+    this.updateRoulette(dt);
+  }
+
   private changeMap(map: MapId, bust?: 'death' | 'surrender') {
-    const { player: p, stats, elapsedSec, hasSaveData, settings } = this.s;
+    const { player: p, stats, elapsedSec, hasSaveData, settings, time, raid } = this.s;
     const driving = map === 'city' && !!p.inVehicleId;
     this.police.release(0);
     if (bust) {
       stats.timesBusted++;
       this.events.push({ type: 'player_busted', method: bust });
-      toast(this.events, '逮捕された！ 戦利品と闇資金を没収', 'danger');
+      toast(this.events, '逮捕された！ 戦利品と所持金を没収', 'danger');
     }
     if (!driving && p.inVehicleId) setDriver(this.getaway(), null, this.events);
     const fresh = createInitialWorld(map, settings);
-    Object.assign(fresh.player, { cleanCash: p.cleanCash, ownedWeapons: p.ownedWeapons,
-      ownedTools: p.ownedTools, upgrades: p.upgrades, maxLootWeight: p.maxLootWeight,
-      equippedWeapon: p.equippedWeapon, weaponState: p.weaponState, armor: p.armor,
-      zipTieCount: p.zipTieCount, smokeCount: p.smokeCount, carTuning: p.carTuning,
-      suppressorAttached: p.suppressorAttached });
-    if (!bust) Object.assign(fresh.player, { dirtyCash: p.dirtyCash, lootBag: p.lootBag,
-      lootValue: p.lootValue, lootWeight: p.lootWeight });
+    Object.assign(fresh.player, {
+      cash: bust ? 0 : p.cash, vaultCash: p.vaultCash, homeStash: p.homeStash, hasHomeSafe: p.hasHomeSafe,
+      hasHomeSafeMk2: p.hasHomeSafeMk2, houseTier: p.houseTier, ownedBusinesses: p.ownedBusinesses,
+      ownedWeapons: p.ownedWeapons, ownedTools: p.ownedTools, upgrades: p.upgrades, maxLootWeight: p.maxLootWeight,
+      equippedWeapon: p.equippedWeapon, weaponState: p.weaponState, armor: p.armor, medkitCount: p.medkitCount,
+      zipTieCount: p.zipTieCount, smokeCount: p.smokeCount, carTuning: p.carTuning, lastSavedAt: p.lastSavedAt,
+      jukeboxPlaying: p.jukeboxPlaying, barBuffRemainingSec: p.barBuffRemainingSec, maxStamina: p.maxStamina,
+      suppressorAttached: p.suppressorAttached, lootBag: bust ? [] : p.lootBag
+    });
+    weighBag(fresh.player);
+    if (map === 'city' && this.s.currentMap === 'casino') {
+      const spawn = CITY_LAYOUT.casinoPlazaReturn;
+      Object.assign(fresh.player, { pos: { ...spawn.pos }, yaw: spawn.yaw });
+    }
     for (const w of Object.values(this.weapons)) {
       w.reloading = false;
       w.reloadProgress = 0;
       if (!w.magAmmo && !w.reserveAmmo) w.magAmmo = w.magSize;
     }
     const car = fresh.vehicles[0];
-    applyTuning(car, p.carTuning);
+    if (car) applyTuning(car, p.carTuning);
     if (driving) {
       car.occupantDriverId = 'player';
       car.driver = 'player';
       car.speed = this.getaway().speed;
       Object.assign(fresh.player, { inVehicleId: car.id, pos: { ...car.pos }, yaw: car.yaw });
     }
-    this.s = { ...fresh, elapsedSec, stats, hasSaveData };
+    this.s = { ...fresh, elapsedSec, stats, hasSaveData, time, raid };
     this.events.push({ type: 'map_changed', map });
     this.bindWorld();
     this.save();
@@ -284,8 +854,8 @@ export class GameSimulation implements IGameSimulation {
     if (this.s.phase !== 'caught' || !offer) return;
     if (choice === 'surrender') return this.changeMap('home', choice);
     if (choice === 'bribe') {
-      if (p.cleanCash < offer.bribeCost) return;
-      p.cleanCash -= offer.bribeCost;
+      if (p.cash < offer.bribeCost) return;
+      p.cash -= offer.bribeCost;
       this.police.release(4);
       this.events.push({ type: 'player_busted', method: 'bribe' });
       toast(this.events, '買収成功！ 今のうちに逃げよう', 'success');
@@ -312,8 +882,9 @@ export class GameSimulation implements IGameSimulation {
   }
 
   private move(input: InputState, dt: number) {
-    const p = this.s.player, car = this.getaway(), boxes = this.boxes;
-    const canEnter = () => distance(car.pos, p.pos) <= 3.5 &&
+    const p = this.s.player, car = this.getaway();
+    const boxes = this.s.currentMap === 'home' ? playerHomeBoxes : this.boxes;
+    const canEnter = () => !!car && distance(car.pos, p.pos) <= 3.5 &&
       hasClearPath(eye(p), elevated(car.pos, 1), boxes, this.open);
     if (input.vehicleTogglePressed) {
       if (p.inVehicleId) {
@@ -344,14 +915,14 @@ export class GameSimulation implements IGameSimulation {
     } else {
       p.yaw = wrap(p.yaw + input.lookDeltaYaw);
       p.pitch = clamp(p.pitch + input.lookDeltaPitch, -1.22, 1.22);
-      if (input.weaponSlotPressed) this.equip(input.weaponSlotPressed === 1 ? 'pistol' : 'smg');
-      if (input.firstPersonTogglePressed && p.equippedWeapon === 'smg') p.isFirstPersonAds = !p.isFirstPersonAds;
+      if (input.weaponSlotPressed) this.equipWeapon(weaponSlots[input.weaponSlotPressed - 1]);
+      if (input.firstPersonTogglePressed && (p.equippedWeapon === 'smg' || p.equippedWeapon === 'rifle')) p.isFirstPersonAds = !p.isFirstPersonAds;
       p.isAiming = input.aimHeld || p.isFirstPersonAds;
       p.isCrouching = input.crouch;
       const magnitude = Math.hypot(input.forward, input.right);
       if (p.stamina > 20) this.exhausted = false;
       const sprint = input.sprint && magnitude > 0 && !p.isAiming && !p.isCrouching && !this.exhausted;
-      p.stamina = clamp(p.stamina + dt * (sprint ? -14 : 19), 0, p.maxStamina);
+      p.stamina = clamp(p.stamina + dt * (sprint ? -14 : 19 * p.maxStamina / 100), 0, p.maxStamina);
       if (!p.stamina) this.exhausted = true;
       const speed = (p.isCrouching ? 2.25 : p.isAiming ? 3.1 : sprint ? 8.6 : 5.15) *
         (1 - 0.18 * p.lootWeight / p.maxLootWeight) / Math.max(1, magnitude);
@@ -379,14 +950,16 @@ export class GameSimulation implements IGameSimulation {
   }
 
   private shoot() {
-    const { player: p, cameras, npcs, stats, camera, smokeClouds } = this.s;
+    const { player: p, cameras, npcs, camera } = this.s;
+    if (p.equippedWeapon === 'none') return;
+    const reach = weaponSpecs[p.equippedWeapon].range;
     const boxes = this.boxes, suppressed = p.suppressorAttached;
     this.police.noise(p.pos, suppressed ? 7 : 48, 13, suppressed);
     const origin = eye(p), view = forward(p.yaw, p.pitch);
     // Pick the target under the reticle, then trace again from eye height so
     // the player cannot fire through cover using the shoulder offset.
-    const obstruction = raycastAABB(camera.pos, view, 90, boxes, this.open);
-    let target = obstruction?.point ?? offset(camera.pos, view, 90), best = obstruction?.t ?? 90;
+    const obstruction = raycastAABB(camera.pos, view, reach, boxes, this.open);
+    let target = obstruction?.point ?? offset(camera.pos, view, reach), best = obstruction?.t ?? reach;
     const consider = (center: Vec3, radius: number) => {
       const t = sphereHit(camera.pos, view, center, radius);
       if (t < best) { best = t; target = center; }
@@ -397,8 +970,23 @@ export class GameSimulation implements IGameSimulation {
       consider(elevated(n.pos, 0.95), 0.48);
     }
     const dir = direction(origin, target);
-    const wall = raycastAABB(origin, dir, 90, boxes, this.open);
-    let range = wall?.t ?? 90;
+    this.traceShot(origin, dir, reach);
+    if (p.equippedWeapon === 'shotgun') {
+      const yaw = Math.atan2(-dir.x, -dir.z), pitch = Math.asin(dir.y);
+      const angle = Math.random() * Math.PI / 2;
+      for (let i = 0; i < 4; i++) {
+        const a = angle + i * Math.PI / 2;
+        this.traceShot(origin, forward(yaw + Math.cos(a) * 0.058, pitch + Math.sin(a) * 0.058), reach);
+      }
+    }
+  }
+
+  private traceShot(origin: Vec3, dir: Vec3, reach: number) {
+    const { player: p, cameras, npcs, stats, smokeClouds } = this.s;
+    if (p.equippedWeapon === 'none') return;
+    const boxes = this.boxes, suppressed = p.suppressorAttached;
+    const wall = raycastAABB(origin, dir, reach, boxes, this.open);
+    let range = wall?.t ?? reach;
     let hitCamera: typeof cameras[number] | undefined;
     let hitNpc: typeof npcs[number] | undefined;
     for (const c of cameras) {
@@ -412,7 +1000,7 @@ export class GameSimulation implements IGameSimulation {
         sphereHit(origin, dir, elevated(n.pos, 0.94), 0.5));
       if (t < range) { range = t; hitNpc = n; hitCamera = undefined; }
     }
-    if (!suppressed || p.isMasked || hitNpc) p.isCriminal = true;
+    if (this.s.currentMap === 'city' && (!suppressed || p.isMasked || hitNpc)) p.isCriminal = true;
     const endPos = offset(origin, dir, range);
     this.events.push({ type: 'gunshot', pos: origin, dir, endPos, weapon: p.equippedWeapon, fromPlayer: true, suppressed });
     if (hitCamera) {
@@ -421,9 +1009,9 @@ export class GameSimulation implements IGameSimulation {
       stats.camerasDisabled++;
       toast(this.events, '監視カメラを破壊！', 'success');
     } else if (hitNpc) {
-      const dmg = suppressed && hitNpc.role !== 'police'
-        ? (p.equippedWeapon === 'pistol' ? 100 : 52)
-        : (p.equippedWeapon === 'smg' ? 26 : 52);
+      const stealth = suppressed && (hitNpc.role === 'clerk' || hitNpc.role === 'civilian');
+      const dmg = stealth && p.equippedWeapon === 'pistol' ? 100 :
+        stealth && p.equippedWeapon === 'smg' ? 52 : weaponSpecs[p.equippedWeapon].damage;
       hitNpc.hp = Math.max(0, hitNpc.hp - dmg);
       if (!hitNpc.hp) {
         hitNpc.alive = false;
@@ -484,14 +1072,14 @@ export class GameSimulation implements IGameSimulation {
       this.open.add(wall.dynamicId);
       this.shatter({ glassId: wall.dynamicId, pos: wall.point, buildingId: wall.buildingId }, 'shot');
     }
-    if (range < 90) this.events.push({ type: 'hit_spark', pos: endPos,
+    if (range < reach) this.events.push({ type: 'hit_spark', pos: endPos,
       normal: wall && range === wall.t ? wall.normal : direction(endPos, origin) });
   }
 
   private weapon(input: InputState, dt: number) {
     const p = this.s.player, w = p.weaponState;
     this.fireDelay = Math.max(0, this.fireDelay - dt);
-    if (p.inVehicleId || p.equippedWeapon === 'none') return;
+    if (p.inVehicleId || p.equippedWeapon === 'none' || this.s.currentMap === 'casino') return;
     if ((input.reloadPressed || w.magAmmo === 0) && w.reserveAmmo > 0 && w.magAmmo < w.magSize) w.reloading = true;
     if (w.reloading) {
       w.reloadProgress += dt / (w.id === 'smg' ? 1.9 : 1.3);
@@ -504,30 +1092,195 @@ export class GameSimulation implements IGameSimulation {
       }
     } else if ((input.firePressed || input.fireHeld) && this.fireDelay <= 1e-8 && w.magAmmo) {
       w.magAmmo--;
-      this.fireDelay = w.id === 'smg' ? 0.09 : 0.28;
+      this.fireDelay = weaponSpecs[p.equippedWeapon].delay;
       this.shoot();
     }
   }
 
-  private play(input: InputState, dt: number) {
-    const p = this.s.player;
-    if (p.hp <= 0) return this.changeMap('home', 'death');
+  private credit(amount: number, protectedIncome: boolean) {
+    const { player: p, stats } = this.s;
+    if (protectedIncome && p.hasHomeSafe) p.vaultCash += amount;
+    else p.cash += amount;
+    stats.totalCashEarned += amount;
+    updateRank(stats);
+  }
+
+  private morning() {
+    const { player: p, time } = this.s;
+    const amount = p.ownedBusinesses.reduce((sum, id) => sum + income[id], 0);
+    if (!amount) return;
+    this.credit(amount, true);
+    const car = this.getaway();
+    if (car && p.ownedBusinesses.includes('biz_auto')) car.hp = car.maxHp;
+    this.events.push({ type: 'income_paid', amount, day: time.dayCount });
+    toast(this.events, '事業収入 +$' + amount.toLocaleString('en-US'), 'success');
+    this.saveDelay = 0;
+  }
+
+  private setHour(hour: number) {
+    const t = this.s.time;
+    const minutes = Math.floor(hour * 60 + 1e-7);
+    t.hour = hour;
+    t.formatted = [Math.floor(minutes / 60), minutes % 60].map(v => String(v).padStart(2, '0')).join(':');
+    t.hoursUntilRaid = 24 - hour;
+    t.isNight = hour >= 19 - 1e-9 || hour < 6 - 1e-9;
+  }
+
+  private advanceClock(hours: number) {
+    const { time, player: p } = this.s;
+    const toMidnight = 24 - time.hour;
+    const crossesMidnight = hours >= toMidnight - 1e-9;
+    const elapsed = crossesMidnight && this.s.currentMap === 'home' ? toMidnight : hours;
+    if (p.barBuffRemainingSec > 0) {
+      p.barBuffRemainingSec = Math.max(0, p.barBuffRemainingSec - elapsed * 20);
+      if (p.barBuffRemainingSec < 1e-8) {
+        p.maxStamina = 100;
+        p.stamina = Math.min(100, p.stamina);
+        p.barBuffRemainingSec = 0;
+      }
+    }
+    if (time.hour < 6 - 1e-9 && time.hour + elapsed >= 6 - 1e-9) this.morning();
+    if (!crossesMidnight) return this.setHour(time.hour + hours);
+    time.dayCount++;
+    this.setHour(Math.max(0, elapsed - toMidnight));
+    this.midnight();
+  }
+
+  sleepToHour(hour: number) {
+    const { time, raid, currentMap, player } = this.s;
+    if (currentMap !== 'home' || raid.active || !Number.isFinite(hour) || hour < 0 || hour >= 24 ||
+        !['playing', 'inventory'].includes(this.s.phase)) return;
+    this.closeInventory();
+    const hours = hour > time.hour + 1e-9 ? hour - time.hour : 24 - time.hour + hour;
+    player.stamina = player.maxStamina;
+    this.advanceClock(hours);
+    if (raid.active && hour > 0) this.raidRuntime.wakeHour = hour;
+    this.save();
+  }
+
+  private midnight() {
+    const { player: p, time, raid: r, currentMap } = this.s;
+    this.raidRuntime = newRaid();
+    r.wave = time.dayCount;
+    r.hasTurret ||= p.upgrades.includes('auto_turret');
+    this.saveDelay = 0;
+    if (currentMap !== 'home') {
+      const tier = r.barricadeHp > 0 ? r.barricadeTier : 0;
+      const sensor = p.upgrades.includes('alarm_sensor');
+      const strength = tier + Number(r.hasTurret) + Number(sensor);
+      const victory = strength >= 2;
+      const stolen = Math.floor(p.vaultCash * (victory ? 0 : strength ? 0.10 : 0.25));
+      p.vaultCash -= stolen;
+      if (!strength) p.homeStash.pop();
+      if (strength < 3) r.barricadeHp = Math.max(0, r.barricadeHp - (victory ? 90 : 180));
+      this.finishRaid(victory, stolen);
+      return;
+    }
+    this.syncGate();
+    r.active = true;
+    r.raidersTotal = r.raidersAlive = Math.min(HOME_LAYOUT.raiderSpawns.length, 2 + r.wave);
+    r.timeLeftSec = 65;
+    r.stolenCashInFlight = 0;
+    r.lastSummary = null;
+    for (const [i, pos] of HOME_LAYOUT.raiderSpawns.slice(0, r.raidersTotal).entries()) {
+      const id = 'raider_' + i;
+      this.s.npcs.push(makeNpc({ role: 'raider', id, pos, yaw: 0 }, i));
+      this.raidRuntime.paths[id] = { stage: 0, cooldown: 1 + i * 0.25 };
+    }
+    this.events.push({ type: 'raid_started', wave: r.wave, raiderCount: r.raidersTotal });
+    toast(this.events, '深夜襲撃！ おうちを守れ！', 'danger');
+  }
+
+  private finishRaid(victory: boolean, stolenCash: number) {
+    const { raid: r, stats, player: p } = this.s;
+    const live = r.active;
+    const reward = victory && live ? 2000 + r.wave * 800 : 0;
+    if (victory) {
+      stats.raidsSurvived++;
+      this.credit(reward, false);
+      if (live) recoverHaul(this.s, this.raidRuntime);
+    }
+    r.active = false;
+    r.turretTargetPos = null;
+    r.raidersAlive = r.stolenCashInFlight = r.timeLeftSec = 0;
+    if (live) this.s.npcs = this.s.npcs.filter(n => n.role !== 'raider');
+    r.lastSummary = victory ? '防衛成功！' + (reward ? ' +$' + reward.toLocaleString('en-US') : '') :
+      '襲撃被害 −$' + stolenCash.toLocaleString('en-US');
+    this.events.push({ type: 'raid_ended', victory, reward, stolenCash });
+    toast(this.events, r.lastSummary, victory ? 'success' : 'danger');
+    const wake = this.raidRuntime.wakeHour;
+    this.raidRuntime = newRaid();
+    if (live && p.hp <= 0) {
+      p.hp = p.maxHp;
+      if (p.inVehicleId) setDriver(this.getaway(), null, this.events);
+      p.inVehicleId = null;
+      p.pos = { ...HOME_LAYOUT.playerSpawn.pos };
+      p.vel = { x: 0, y: 0, z: 0 };
+      this.advanceClock(6 - this.s.time.hour);
+    } else if (live && wake !== null && wake > this.s.time.hour) {
+      this.advanceClock(wake - this.s.time.hour);
+    }
+    this.saveDelay = 0;
+  }
+
+  private updateRaid(dt: number) {
+    const { player: p, raid: r } = this.s;
+    const runtime = this.raidRuntime;
+    if (p.hp > 0) updateRaiders(this.s, runtime, dt, this.boxes, this.open, this.events);
+    r.timeLeftSec -= dt;
+    if (p.hp <= 0) {
+      let loss = r.stolenCashInFlight + runtime.escapedCash;
+      if (!runtime.carrier) {
+        loss = Math.floor(p.vaultCash * (p.hasHomeSafeMk2 ? 0.15 : 0.35));
+        p.vaultCash -= loss;
+        if (!loss) p.homeStash.pop();
+      }
+      this.finishRaid(false, loss);
+    } else if (!r.raidersAlive || r.timeLeftSec <= 1e-8) {
+      this.finishRaid(!runtime.escaped || r.timeLeftSec <= 1e-8, runtime.escapedCash);
+    }
+  }
+
+  private knockout() {
+    if (this.s.raid.active) return this.updateRaid(0);
+    this.changeMap('home', this.s.currentMap === 'city' ? 'death' : undefined);
+  }
+
+  private play(input: InputState, dt: number, raidWasActive: boolean) {
+    const { player: p, raid } = this.s;
+    if (p.hp <= 0) return this.knockout();
     for (const car of this.s.vehicles) car.doorOpenProgress = Math.max(0, car.doorOpenProgress - dt * 1.8);
-    this.move(input, dt);
-    if (p.hp <= 0) return this.changeMap('home', 'death');
-    this.heist.tools(input, dt);
-    if (input.maskTogglePressed) this.heist.toggleMask();
-    this.s.camera = updateCamera(this.s, dt, cameraBoxes[this.s.currentMap], this.open);
-    this.weapon(input, dt);
-    const cashBefore = p.cleanCash;
-    const destination = this.heist.interact(input, dt);
-    if (destination) return this.changeMap(destination);
-    if (this.s.phase === 'playing') this.police.update(dt, this.heist.surveillance(dt));
-    if (p.hp <= 0) return this.changeMap('home', 'death');
-    if (cashBefore !== p.cleanCash) this.saveDelay = 0;
+    const cashBefore = p.cash;
+    if (this.s.phase === 'looting' && (input.forward || input.right)) {
+      this.closeContainer();
+      input = { ...input, interactHeld: false, interactPressed: false };
+    }
+    if (this.s.phase === 'looting') {
+      this.heist.tools(input, dt);
+      this.heist.search(dt);
+      this.s.camera = updateCamera(this.s, dt, cameraBoxes[this.s.currentMap], this.open);
+    } else {
+      this.move(input, dt);
+      if (p.hp <= 0) return this.knockout();
+      this.heist.tools(input, dt);
+      if (input.suppressorTogglePressed) this.toggleSuppressor();
+      if (input.maskTogglePressed) this.heist.toggleMask();
+      if (input.medkitPressed) this.useMedkit();
+      this.s.camera = updateCamera(this.s, dt, cameraBoxes[this.s.currentMap], this.open);
+      this.weapon(input, dt);
+      const destination = this.heist.interact(input, dt);
+      if (destination) return this.changeMap(destination);
+      if (this.s.phase === 'casino') this.s.camera = updateCamera(this.s, dt, cameraBoxes.casino, this.open);
+    }
+    if (this.s.phase === 'playing' || this.s.phase === 'looting') {
+      this.police.update(dt, this.heist.surveillance(dt));
+      if (raid.active && raidWasActive) this.updateRaid(dt);
+    }
+    if (p.hp <= 0) return this.knockout();
+    if (cashBefore !== p.cash) this.saveDelay = 0;
     let impulse = 0;
     for (const e of this.events) {
-      if (e.type === 'gunshot' && e.fromPlayer) impulse += 0.065;
+      if (e.type === 'gunshot' && e.fromPlayer) impulse += e.weapon === 'shotgun' ? 0.025 : 0.065;
       if (e.type === 'player_damaged') impulse += e.source === 'crash' ? 0.29 : 0.16;
       if (e.type === 'vault_open') impulse += 0.36;
       if (e.type === 'loot_grabbed' || e.type === 'fence_sold' || e.type === 'vault_open' ||
@@ -541,12 +1294,20 @@ export class GameSimulation implements IGameSimulation {
   step(delta: number, input: InputState): GameEvent[] {
     const dt = Number.isFinite(delta) ? clamp(delta, 0, 0.05) : 0;
     if (dt > 0) {
-      if (this.s.phase === 'playing' || this.s.phase === 'title') this.s.elapsedSec += dt;
+      if (this.s.currentMap === 'casino') this.updateCasino(dt);
+      if (['playing','title','looting','casino'].includes(this.s.phase)) this.s.elapsedSec += dt;
       if (this.s.phase === 'title') this.s.camera = updateCamera(this.s, dt, cameraBoxes[this.s.currentMap], this.open);
       else if (this.s.phase === 'caught' && this.s.caughtOffer) {
         this.s.caughtOffer.timeRemainingSec -= dt;
         if (this.s.caughtOffer.timeRemainingSec <= 1e-8) this.resolveCaught('surrender');
-      } else if (this.s.phase === 'playing') this.play(input, dt);
+      } else if (this.s.phase === 'playing' || this.s.phase === 'looting' || this.s.phase === 'casino') {
+        const wasActive = this.s.raid.active;
+        this.advanceClock(dt / 20);
+        if (this.s.phase === 'casino') {
+          this.s.camera = updateCamera(this.s, dt, cameraBoxes.casino, this.open);
+          if (this.saveDelay <= 0) this.save();
+        } else this.play(input, dt, wasActive);
+      }
     }
     return this.events.splice(0);
   }

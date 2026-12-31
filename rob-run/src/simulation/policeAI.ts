@@ -1,14 +1,16 @@
+import type { RaidRuntime } from './heistSystems';
 import type { AABB, GameEvent, GameSnapshot, NpcSpawnSpec, NpcState, PlayerState, Vec2, Vec3, VehicleState, WaypointNode } from '../types/contracts';
-import { CITY_LAYOUT, getBuildingAt } from '../world/cityLayout';
+import { HOME_LAYOUT, CITY_LAYOUT, getBuildingAt } from '../world/cityLayout';
 import { clamp, direction, distance, elevated, forward, offset, hasClearPath, hasLineOfSight, inCone,
   rayIntersectsSmoke, resolveCircleAABB, wrap, yawTo, type OpenDoors } from '../engine/physics';
-import { driveVehicle, findSafeExitPosition, makeVehicle, resolveVehicleCollisions, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
+import { driveVehicle, trafficSpeed, findSafeExitPosition, makeVehicle, resolveVehicleCollisions, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
 import { eye } from '../engine/cameraRig';
 
 const roads = CITY_LAYOUT.roadWaypoints;
 const roadById = new Map(roads.map(w => [w.id, w]));
 const closestRoad = (pos: Vec2) => roads.reduce((a, b) => distance(a, pos) <= distance(b, pos) ? a : b);
-const routes = new Map(CITY_LAYOUT.npcSpawns.map(n => [n.id, n.patrolRoute]));
+const sidewalks = new Map(CITY_LAYOUT.sidewalkWaypoints.map(w => [w.id, w]));
+const randomPick = <T>(list: T[]) => list[Math.floor(Math.random() * list.length)];
 
 export function damagePlayer(p: PlayerState, amount: number, source: 'bullet' | 'tackle' | 'crash', events: GameEvent[]) {
   const absorbed = Math.min(p.armor, amount);
@@ -153,10 +155,10 @@ class FootNavigation {
   }
 }
 
-interface RouteState { target: WaypointNode; previous: string; turns: number }
+interface RouteState { target: WaypointNode; previous: string; speed: number }
 
 export class PoliceAI {
-  private patrol = new Map<string, number>();
+  private patrol = new Map<string, RouteState & { pause: number }>();
   private cars = new Map<string, RouteState>();
   private nextShot = new Map<string, number>();
   private navigation: FootNavigation;
@@ -176,9 +178,13 @@ export class PoliceAI {
         const match = /(\d+)$/.exec(v.id);
         if (match) this.nextCarSeq = Math.max(this.nextCarSeq, Number(match[1]) + 1);
       }
-      const spawn = CITY_LAYOUT.initialPatrolCruisers.find(c => c.id === v.id);
-      if (spawn && distance(spawn.pos, v.pos) < 1) {
-        this.cars.set(v.id, { target: roadById.get(spawn.startWaypoint)!, previous: closestRoad(v.pos).id, turns: 0 });
+      const civilian = v.kind === 'civilian';
+      const spawn = (civilian ? CITY_LAYOUT.initialCivilianCars : CITY_LAYOUT.initialPatrolCruisers).find(c => c.id === v.id);
+      if (spawn && distance(spawn.pos, v.pos) < 4) {
+        const target = roadById.get(spawn.startWaypoint)!;
+        const previous = target.neighbors.map(id => roadById.get(id)!)
+          .find(w => Math.abs(wrap(yawTo(w, target) - spawn.yaw)) < 0.1) ?? closestRoad(v.pos);
+        this.cars.set(v.id, { target, previous: previous.id, speed: civilian ? 8 + Math.random() * 5 : 11 });
       }
     }
   }
@@ -198,7 +204,7 @@ export class PoliceAI {
   }
 
   alert(minimum: number, heat: number) {
-    if (this.s.currentMap === 'home' || this.immunity > 0) return;
+    if (this.s.currentMap !== 'city' || this.immunity > 0) return;
     const p = this.s.player;
     p.isCriminal = true;
     p.heat = clamp(Math.max(p.heat + heat, minimum * 25), 0, 100);
@@ -278,19 +284,34 @@ export class PoliceAI {
   }
 
   private patrolFoot(n: NpcState, dt: number) {
-    const route = routes.get(n.id);
-    if (!route?.length) return;
-    const first = distance(n.pos, route[0]) < 0.35 || Math.abs(wrap(yawTo(n.pos, route[0]) - n.yaw)) < Math.PI / 2;
-    let i = this.patrol.get(n.id) ?? (first ? 0 : route.length - 1);
-    if (distance(n.pos, route[i]) < 0.35) i = (i + 1) % route.length;
-    this.patrol.set(n.id, i);
-    this.walk(n, this.navigation.target(n, { ...route[i], y: 0 }, this.boxes, this.open),
-      n.role === 'police' ? 1.65 : 1.05, dt);
+    let route = this.patrol.get(n.id);
+    if (!route) {
+      const target = CITY_LAYOUT.sidewalkWaypoints.reduce((a, b) => distance(a, n.pos) < distance(b, n.pos) ? a : b);
+      route = { target, previous: '', speed: (n.role === 'police' ? 1.6 : 1.05) + Math.random() * 0.65, pause: 0 };
+      this.patrol.set(n.id, route);
+    }
+    if (distance(n.pos, route.target) < 0.4) {
+      const current = route.target;
+      if (route.previous && Math.random() < 0.45) route.pause = 1 + Math.random() * 2.5;
+      const choices = current.neighbors.filter(id => id !== route.previous);
+      route.previous = current.id;
+      route.target = sidewalks.get(randomPick(choices))!;
+    }
+    if (route.pause > 0) {
+      route.pause -= dt;
+      n.animState = 'idle';
+      n.moveSpeedRatio = 0;
+      return;
+    }
+    const target = route.previous ? route.target :
+      this.navigation.target(n, { ...route.target, y: 0 }, this.boxes, this.open);
+    this.walk(n, target, route.speed, dt);
   }
 
   private pursueFoot(n: NpcState, dt: number, sees: boolean) {
     const { player: p, elapsedSec } = this.s;
     const d = distance(n.pos, p.pos);
+    this.patrol.delete(n.id);
     n.alerted = true;
     n.moveSpeedRatio = 0;
     n.animState = 'idle';
@@ -349,7 +370,8 @@ export class PoliceAI {
   }
 
   private cruise(car: VehicleState, dt: number) {
-    const chase = this.s.player.wantedLevel > 0;
+    const civilian = car.kind === 'civilian';
+    const chase = !civilian && this.s.player.wantedLevel > 0;
     const known = this.lastKnown;
     const buildingId = chase && getBuildingAt(known.x, known.z);
     const building = buildingId && CITY_LAYOUT.enterableBuildings.find(b => b.id === buildingId);
@@ -372,7 +394,7 @@ export class PoliceAI {
         }
       }
     }
-    const route = this.cars.get(car.id) ?? { target: closestRoad(car.pos), previous: '', turns: 0 };
+    const route = this.cars.get(car.id) ?? { target: closestRoad(car.pos), previous: '', speed: 11 };
     this.cars.set(car.id, route);
     if (distance(car.pos, route.target) < 5) {
       const current = route.target;
@@ -382,7 +404,7 @@ export class PoliceAI {
           v.kind === 'getaway' && distance(v.pos, next) < 15));
       route.previous = current.id;
       route.target = chase ? options.reduce((a, b) => distance(a, goal) < distance(b, goal) ? a : b)
-        : options[(route.turns++ + car.id.charCodeAt(car.id.length - 1)) % options.length];
+        : randomPick(options.length ? options : current.neighbors.map(id => roadById.get(id)!));
     }
     const direct = chase && distance(car.pos, goal) < 110 && clear(goal);
     let target: Vec2 = direct ? goal : route.target;
@@ -391,22 +413,28 @@ export class PoliceAI {
     const previous = roadById.get(route.previous);
     if (!chase && previous) {
       const axis = forward(yawTo(previous, route.target));
-      target = { x: route.target.x - axis.z * 2.8, z: route.target.z + axis.x * 2.8 };
+      // Aim a short distance down the lane so a turn or sideswipe doesn't
+      // leave the driver straddling the center line for an entire block.
+      const remaining = (route.target.x - car.pos.x) * axis.x + (route.target.z - car.pos.z) * axis.z;
+      const back = Math.max(0, remaining - 10);
+      target = { x: route.target.x - axis.x * back - axis.z * 2.8,
+        z: route.target.z - axis.z * back + axis.x * 2.8 };
     }
     const diff = wrap(yawTo(car.pos, target) - car.yaw);
-    const limit = Math.abs(diff) > 0.75 ? 4 : !chase ? 11 : direct ? 25.5 :
+    const limit = Math.abs(diff) > 0.75 ? 4 : !chase ? route.speed : direct ? 25.5 :
       Math.min(25.5, Math.sqrt(40 * distance(car.pos, route.target)));
     const player = this.s.player;
     const stopped = player.inVehicleId && Math.hypot(player.vel.x, player.vel.z) < 3;
     const gap = stopped ? 4.5 : building ? 0 : 1.8;
-    const desired = direct ? Math.min(limit, Math.max(0, (distance(car.pos, goal) - gap) * 2)) : limit;
+    let desired = direct ? Math.min(limit, Math.max(0, (distance(car.pos, goal) - gap) * 2)) : limit;
+    if (!chase) desired = car.hp > 0 ? trafficSpeed(car, this.s.vehicles, player.inVehicleId ? null : player.pos, desired) : 0;
     driveVehicle(car, { forward: clamp((desired - car.speed) * 0.55, -1, 1),
       right: clamp(-diff * 1.7, -1, 1), handbrake: false, sprint: false }, dt, this.boxes, this.open, this.onBreak);
   }
 
   update(dt: number, cameraSees: boolean) {
     const { player: p, npcs, vehicles } = this.s;
-    if (this.s.currentMap === 'home') return;
+    if (this.s.currentMap !== 'city') return;
     this.navigation.beginFrame();
     this.immunity = Math.max(0, this.immunity - dt);
     this.arrestGrace = Math.max(0, this.arrestGrace - dt);
@@ -471,6 +499,7 @@ export class PoliceAI {
         this.patrolFoot(n, dt);
       }
     }
+    for (const car of vehicles) if (car.kind === 'civilian') this.cruise(car, dt);
     for (const car of vehicles) if (car.driver === 'none') {
       driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak);
     }
@@ -487,9 +516,113 @@ export class PoliceAI {
     this.boxedTime = canArrest && car && Math.abs(car.speed) < 3 && nearest < 4.8 ? this.boxedTime + dt : 0;
     if (canArrest && ((!car && nearest < 2.6) || this.boxedTime >= 2 - 1e-8)) {
       const bribeCost = Math.ceil((p.wantedLevel * 450 + p.lootValue * 0.12) / 10) * 10;
+      this.s.activeContainer = this.s.activeInteraction = null;
       this.s.phase = 'caught';
-      this.s.caughtOffer = { bribeCost, canAffordBribe: p.cleanCash >= bribeCost,
-        lootAtRiskValue: p.lootValue, dirtyCashAtRisk: p.dirtyCash, timeRemainingSec: 12, totalTimeSec: 12 };
+      this.s.caughtOffer = { bribeCost, canAffordBribe: p.cash >= bribeCost,
+        lootAtRiskValue: p.lootValue, cashAtRisk: p.cash, timeRemainingSec: 12, totalTimeSec: 12 };
     }
   }
+}
+
+/** Route raiders through the living room door and around the coffee table.
+ * A single carrier owns the wave's haul, even if the squad arrives together. */
+export function updateRaiders(s: GameSnapshot, runtime: RaidRuntime, dt: number, boxes: readonly AABB[],
+                              open: Set<string>, events: GameEvent[]) {
+  const { player: p, raid: r } = s;
+  const gate = HOME_LAYOUT.barricadeSpec;
+  const raiders = s.npcs.filter(n => n.role === 'raider');
+  runtime.turretDelay = Math.max(0, runtime.turretDelay - dt);
+  if (r.hasTurret) {
+    const from = { x: 0, y: 3.2, z: gate.minZ };
+    const target = raiders.filter(n => n.alive && distance(n.pos, from) <= 26)
+      .sort((a,b) => distance(a.pos, from) - distance(b.pos, from))[0];
+    r.turretTargetPos = target ? elevated(target.pos, 1.25) : null;
+    if (target && r.turretTargetPos && runtime.turretDelay < 1e-8) {
+      const to = r.turretTargetPos;
+      events.push({ type: 'turret_fire', from, to },
+        { type: 'gunshot', weapon: 'turret', fromPlayer: false, pos: from, endPos: to, dir: direction(from, to) });
+      runtime.turretDelay = 0.65;
+      target.hp = Math.max(0, target.hp - 34);
+      if (!target.hp) {
+        target.alive = false;
+        target.animState = 'down';
+        target.moveSpeedRatio = 0;
+      }
+    }
+  }
+
+  const goal = s.nodes.find(n => n.type === (p.hasHomeSafe ? 'home_safe' : 'laptop'))!.pos;
+  const path = [{ x: -6.5, z: gate.maxZ + 0.4 }, { x: -6.8, z: -3.2 }, { x: -9, z: -3.2 }, goal,
+    { x: -9, z: -3.2 }, { x: -6.8, z: -3.2 }, { x: -6.5, z: 6 }, { x: -6, z: 19 }];
+  let banging = false;
+  for (const n of raiders) {
+    if (!n.alive) {
+      if (runtime.carrier === n.id) recoverHaul(s, runtime);
+      continue;
+    }
+    const state = runtime.paths[n.id];
+    state.cooldown -= dt;
+    const target = path[state.stage];
+    const d = distance(n.pos, target);
+    const atGate = state.stage === 0 && d < 0.5 && !open.has(gate.id);
+    const atGoal = state.stage === 3 && d < 1.65;
+    n.yaw = yawTo(n.pos, target);
+    n.moveSpeedRatio = 0;
+    if (atGate) {
+      banging = true;
+      n.animState = 'aim_shoot';
+    } else if (atGoal) {
+      if (!runtime.carrier) {
+        runtime.carrier = n.id;
+        r.stolenCashInFlight = Math.floor(p.vaultCash * (p.hasHomeSafeMk2 ? 0.15 : 0.35));
+        p.vaultCash -= r.stolenCashInFlight;
+        if (!r.stolenCashInFlight) runtime.stolenItem = p.homeStash.pop() ?? null;
+      }
+      state.stage++;
+    } else if (state.stage === path.length - 1 && n.pos.z >= 18) {
+      if (runtime.carrier === n.id) {
+        runtime.escapedCash = r.stolenCashInFlight;
+        runtime.escaped = true;
+        runtime.stolenItem = null;
+        r.stolenCashInFlight = 0;
+      }
+      s.npcs.splice(s.npcs.indexOf(n), 1);
+      continue;
+    } else if (d < 0.25) {
+      state.stage++;
+    } else {
+      const step = Math.min(d, 4.2 * dt);
+      n.pos = resolveCircleAABB(offset(n.pos, forward(n.yaw), step), 0.35, 1.8, boxes, open);
+      n.animState = 'run';
+      n.moveSpeedRatio = 0.8;
+    }
+    const pos = elevated(n.pos, 1.5), endPos = eye(p);
+    if (!atGate && state.cooldown <= 0 && distance(n.pos, p.pos) < 24 &&
+        hasLineOfSight(pos, endPos, boxes, open, 0, s.smokeClouds)) {
+      n.yaw = yawTo(n.pos, p.pos);
+      n.animState = 'aim_shoot';
+      events.push({ type: 'gunshot', weapon: 'raider_rifle', fromPlayer: false, pos, endPos, dir: direction(pos, endPos) });
+      damagePlayer(p, 10, 'bullet', events);
+      state.cooldown = 1.6;
+    }
+  }
+  if (banging) {
+    const before = r.barricadeHp;
+    r.barricadeHp = Math.max(0, before - 24 * dt);
+    if (r.barricadeHp < 1e-8) {
+      r.barricadeHp = 0;
+      open.add(gate.id);
+    }
+    if (Math.ceil(before / 12) !== Math.ceil(r.barricadeHp / 12) || before === r.barricadeMaxHp)
+      events.push({ type: 'barricade_hit', pos: { x: -6.5, y: 1, z: gate.maxZ },
+        remainingHp: r.barricadeHp, maxHp: r.barricadeMaxHp });
+  }
+  r.raidersAlive = s.npcs.filter(n => n.role === 'raider' && n.alive).length;
+}
+
+export function recoverHaul(s: GameSnapshot, runtime: RaidRuntime) {
+  s.player.vaultCash += s.raid.stolenCashInFlight;
+  if (runtime.stolenItem) s.player.homeStash.push(runtime.stolenItem);
+  s.raid.stolenCashInFlight = 0;
+  runtime.stolenItem = null;
 }

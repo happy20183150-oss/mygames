@@ -27,6 +27,11 @@
     <!-- 出馬表・馬券 -->
     <section id="view-card" class="view-card">
       <div class="race-head" id="race-head"></div>
+      <div class="actions" role="group" aria-label="発走前の準備">
+        <button type="button" class="act" id="btn-paddock"><b>パドック観察</b><span>歩きぶりで気配を読む</span></button>
+        <button type="button" class="act" id="btn-stable"></button>
+        <button type="button" class="act act-event" id="btn-event" hidden></button>
+      </div>
       <div class="card-grid">
         <div class="paper">
           <div class="paper-top">
@@ -45,6 +50,7 @@
         </div>
 
         <aside class="slip" id="slip" aria-label="馬券と騎乗の設定">
+          <div class="own-chip" id="own-chip" hidden></div>
           <div class="seg mode" role="group" aria-label="プレイモード">
             <button type="button" data-mode="watch">馬券観戦</button>
             <button type="button" data-mode="ride">ジョッキー騎乗</button>
@@ -119,9 +125,17 @@
 
   <dialog id="dlg-result" class="dlg dlg-result" aria-labelledby="result-title"></dialog>
   <dialog id="dlg-info" class="dlg" aria-labelledby="info-title"></dialog>
+  <dialog id="dlg-stable" class="dlg" aria-labelledby="stable-title"></dialog>
+  <dialog id="dlg-paddock" class="dlg dlg-paddock" aria-labelledby="paddock-title">
+    <div class="dlg-head"><h2 id="paddock-title">パドック観察</h2><p>落ち着いた深い歩きと毛づやは好気配。汗と首の振りは気負いのしるし。</p></div>
+    <canvas id="paddock-canvas" role="img" aria-label="パドックを周回する出走馬"></canvas>
+    <div class="paddock-nums" id="paddock-nums" role="group" aria-label="注目馬を選ぶ"></div>
+    <div class="dlg-foot"><span>馬をタップで<b>👁注目</b></span><button type="button" class="btn btn-sub" id="paddock-close">出馬表へ</button></div>
+  </dialog>
   <noscript>このゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
 
   <script src="js/data.js"></script>
+  <script src="js/stable.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/audio.js"></script>
   <script src="js/renderer.js"></script>

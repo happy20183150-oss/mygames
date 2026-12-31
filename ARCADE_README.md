@@ -1,7 +1,21 @@
 # NEON ARCADE — 自作ゲーム統合ポータル
 
-6つの自作Webゲームを1つのゲームセンター風ポータル（`dist/`）にまとめるビルド＆確認ツールです。  
-各ゲームのソースフォルダはそのまま残しているため、継続アップデート予定の `dungeon-ledger` と `rob-run` も1コマンドで簡単に反映できます。
+自作Webゲームを1つのゲームセンター風ポータル（`dist/`）にまとめるビルド＆確認ツールです。  
+各ゲームのソースフォルダはそのまま残しているため、アップデートや新作追加も1コマンドで本番反映できます。
+
+## 0. ワンコマンド更新（おすすめ・本番反映まで自動）
+
+```bash
+# 変更されたゲームを自動検出して、ビルド → サムネ撮影 → 検証 → commit → GitHub push（Cloudflare自動デプロイ）
+npm run publish
+
+# オプション例
+npm run publish -- --dry-run            # 何が実行されるかだけ確認
+npm run publish -- --no-push            # pushせずにローカルcommitまで
+npm run publish -- --all                # 全ゲームをクリーンビルド＆サムネ全更新
+npm run publish -- rob-run keiba-game   # 特定ゲームだけ明示指定
+npm run publish -- -m "更新内容メモ"     # コミットメッセージ指定
+```
 
 ## 1. ローカル起動
 

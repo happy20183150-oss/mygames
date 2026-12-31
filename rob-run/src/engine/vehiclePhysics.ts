@@ -10,8 +10,9 @@ const engines = [
 
 export function vehicleSpecs(car: Pick<VehicleState, 'kind' | 'tuning'>) {
   if (car.kind === 'police') return { top: 25.5, boost: 0, mass: 1.45, hp: 140, damageScale: 1 };
+  if (car.kind === 'civilian') return { top: 14, boost: 0, mass: 1, hp: 90, damageScale: 1 };
   const { engineTier, hasChassis } = car.tuning;
-  return { ...engines[engineTier], mass: hasChassis ? 1.95 : 0.75,
+  return { ...(car.tuning.isSupercar ? { top: 34, boost: 10 } : engines[engineTier]), mass: hasChassis ? 1.95 : 0.75,
     hp: hasChassis ? 220 : 80, damageScale: hasChassis ? 0.4 : 1 };
 }
 
@@ -31,7 +32,7 @@ export function setDriver(car: VehicleState, id: string | null, events: GameEven
 }
 
 export function makeVehicle(id: string, kind: VehicleState['kind'], spawn: { pos: Vec3; yaw: number }): VehicleState {
-  const tuning = { engineTier: 0, hasChassis: false, hasTires: false } as const;
+  const tuning = { engineTier: 0, hasChassis: false, hasTires: false, isSupercar: false } as const;
   const hp = vehicleSpecs({ kind, tuning }).hp;
   return { id, kind, tuning, occupantDriverId: null, doorOpenProgress: 0, pos: { ...spawn.pos }, yaw: spawn.yaw, speed: 0, steerAngle: 0,
     drifting: false, boosting: false, sirenOn: false, hasTurbo: false, hp, maxHp: hp, driver: 'none' };
@@ -45,6 +46,7 @@ export type GlassImpact = { glassId: string; pos: Vec3; buildingId?: string };
 
 function ramGlass(car: VehicleState, target: Vec3, boxes: readonly AABB[], open: Set<string>,
                   onBreak?: (impact: GlassImpact) => void) {
+  if (car.kind === 'civilian') return;
   const threshold = car.kind === 'police' ? 8 : car.tuning.hasChassis ? 4.5 : 6.5;
   if (Math.abs(car.speed) < threshold) return;
   const axis = forward(car.yaw);
@@ -183,4 +185,20 @@ export function resolveVehicleCollisions(cars: readonly VehicleState[], boxes: r
     resolve(b, fb, armB, sa.mass / (sa.mass + sb.mass), sb.damageScale);
   }
   return playerDamage;
+}
+
+
+// Limit speed by the clear distance in the current lane. Cars on the opposite
+// side of the street and vehicles behind the driver are outside this corridor.
+export function trafficSpeed(car: VehicleState, vehicles: VehicleState[], pedestrian: Vec3 | null, desired: number) {
+  const axis = forward(car.yaw);
+  const yieldTo = (pos: Vec3, gap: number) => {
+    const dx = pos.x - car.pos.x, dz = pos.z - car.pos.z;
+    const ahead = dx * axis.x + dz * axis.z;
+    if (ahead <= 0 || ahead > 20 || Math.abs(dx * axis.z - dz * axis.x) > 2.1) return;
+    desired = Math.min(desired, Math.max(0, (ahead - gap) * 1.35));
+  };
+  for (const other of vehicles) if (car !== other) yieldTo(other.pos, 5);
+  if (pedestrian) yieldTo(pedestrian, 3.5);
+  return desired;
 }

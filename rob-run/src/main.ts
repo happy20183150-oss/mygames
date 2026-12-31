@@ -10,6 +10,7 @@ const ARROW_YAW_SPEED = 1.9;
 const ARROW_PITCH_SPEED = 1.3;
 
 const PREVENT_DEFAULT_CODES = new Set([
+  'Tab',
   'Space',
   'ArrowUp',
   'ArrowDown',
@@ -41,10 +42,11 @@ let pendingShoutPressed = false;
 let pendingSubduePressed = false;
 let pendingSuppressorTogglePressed = false;
 let pendingSmokePressed = false;
+let pendingMedkitPressed = false;
 let pendingFirePressed = false;
 let pendingReloadPressed = false;
 let pendingFirstPersonTogglePressed = false;
-let pendingWeaponSlotPressed: 1 | 2 | null = null;
+let pendingWeaponSlotPressed: 1 | 2 | 3 | 4 | null = null;
 let suppressPointerLockPause = false;
 let prevPhase: GamePhase = sim.getPhase();
 let rafId = 0;
@@ -63,6 +65,7 @@ function clearHeldInputs(): void {
   pendingSubduePressed = false;
   pendingSuppressorTogglePressed = false;
   pendingSmokePressed = false;
+  pendingMedkitPressed = false;
   pendingFirePressed = false;
   pendingReloadPressed = false;
   pendingFirstPersonTogglePressed = false;
@@ -109,6 +112,7 @@ function makeEmptyInput(): InputState {
     subduePressed: false,
     suppressorTogglePressed: false,
     smokePressed: false,
+    medkitPressed: false,
     fireHeld: false,
     firePressed: false,
     aimHeld: false,
@@ -120,8 +124,14 @@ function makeEmptyInput(): InputState {
   };
 }
 
-function buildInput(dt: number, isPlaying: boolean): InputState {
-  if (!isPlaying) {
+function buildInput(dt: number, phase: GamePhase): InputState {
+  if (phase === 'looting') {
+    const forward = (heldKeys.has('KeyW') ? 1 : 0) - (heldKeys.has('KeyS') ? 1 : 0);
+    const right = (heldKeys.has('KeyD') ? 1 : 0) - (heldKeys.has('KeyA') ? 1 : 0);
+    const input = makeEmptyInput();
+    input.forward = forward;
+    input.right = right;
+    input.medkitPressed = pendingMedkitPressed;
     pendingLookDeltaYaw = 0;
     pendingLookDeltaPitch = 0;
     pendingInteractPressed = false;
@@ -131,6 +141,25 @@ function buildInput(dt: number, isPlaying: boolean): InputState {
     pendingSubduePressed = false;
     pendingSuppressorTogglePressed = false;
     pendingSmokePressed = false;
+    pendingMedkitPressed = false;
+    pendingFirePressed = false;
+    pendingReloadPressed = false;
+    pendingFirstPersonTogglePressed = false;
+    pendingWeaponSlotPressed = null;
+    return input;
+  }
+
+  if (phase !== 'playing') {
+    pendingLookDeltaYaw = 0;
+    pendingLookDeltaPitch = 0;
+    pendingInteractPressed = false;
+    pendingVehicleTogglePressed = false;
+    pendingMaskTogglePressed = false;
+    pendingShoutPressed = false;
+    pendingSubduePressed = false;
+    pendingSuppressorTogglePressed = false;
+    pendingSmokePressed = false;
+    pendingMedkitPressed = false;
     pendingFirePressed = false;
     pendingReloadPressed = false;
     pendingFirstPersonTogglePressed = false;
@@ -163,6 +192,7 @@ function buildInput(dt: number, isPlaying: boolean): InputState {
     subduePressed: pendingSubduePressed,
     suppressorTogglePressed: pendingSuppressorTogglePressed,
     smokePressed: pendingSmokePressed,
+    medkitPressed: pendingMedkitPressed,
     fireHeld: mouseLeftHeld,
     firePressed: pendingFirePressed,
     aimHeld: mouseRightHeld,
@@ -182,6 +212,7 @@ function buildInput(dt: number, isPlaying: boolean): InputState {
   pendingSubduePressed = false;
   pendingSuppressorTogglePressed = false;
   pendingSmokePressed = false;
+  pendingMedkitPressed = false;
   pendingFirePressed = false;
   pendingReloadPressed = false;
   pendingFirstPersonTogglePressed = false;
@@ -222,6 +253,16 @@ const callbacks: HudCallbacks = {
       requestLock();
     }
   },
+  onManualSave: () => {
+    sound.unlock();
+    sim.manualSave();
+  },
+  onReturnToTitle: () => {
+    sound.unlock();
+    clearHeldInputs();
+    releaseLockWithoutPause();
+    sim.returnToTitle();
+  },
   onCloseShop: () => {
     sound.unlock();
     clearHeldInputs();
@@ -231,6 +272,108 @@ const callbacks: HudCallbacks = {
   onBuyItem: (itemId) => {
     sound.unlock();
     sim.buyItem(itemId);
+  },
+  onOpenInventory: () => {
+    sound.unlock();
+    clearHeldInputs();
+    releaseLockWithoutPause();
+    sim.openInventory();
+  },
+  onCloseInventory: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeInventory();
+    if (sim.getPhase() === 'playing') requestLock();
+  },
+  onEquipWeapon: (id) => {
+    sound.unlock();
+    sim.equipWeapon(id);
+  },
+  onToggleSuppressor: () => {
+    sound.unlock();
+    sim.toggleSuppressor();
+  },
+  onUseMedkit: () => {
+    sound.unlock();
+    sim.useMedkit();
+  },
+  onDropLootItem: (itemId) => {
+    sound.unlock();
+    sim.dropLootItem(itemId);
+  },
+  onStashLootItem: (itemId) => {
+    sound.unlock();
+    sim.stashLootItem(itemId);
+  },
+  onTakeStashItem: (itemId) => {
+    sound.unlock();
+    sim.takeStashItem(itemId);
+  },
+  onDepositVault: (amount) => {
+    sound.unlock();
+    sim.depositVault(amount);
+  },
+  onWithdrawVault: (amount) => {
+    sound.unlock();
+    sim.withdrawVault(amount);
+  },
+  onTakeContainerSlot: (slotId) => {
+    sound.unlock();
+    sim.takeContainerSlot(slotId);
+    if (sim.getPhase() === 'playing') requestLock();
+  },
+  onTakeAllRevealed: () => {
+    sound.unlock();
+    sim.takeAllRevealed();
+    if (sim.getPhase() === 'playing') requestLock();
+  },
+  onCloseContainer: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeContainer();
+    if (sim.getPhase() === 'playing') requestLock();
+  },
+  onRepairBarricade: () => {
+    sound.unlock();
+    sim.repairBarricade();
+  },
+  onSleepToHour: (hour) => {
+    sound.unlock();
+    sim.sleepToHour(hour);
+  },
+  onCloseCasino: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeCasino();
+    if (sim.getPhase() === 'playing') requestLock();
+  },
+  onSelectCasinoGame: (game) => {
+    sound.unlock();
+    sim.selectCasinoGame(game);
+  },
+  onPlaySlots: (bet) => {
+    sound.unlock();
+    sim.playSlots(bet);
+  },
+  onPlayRoulette: (bet, betType) => {
+    sound.unlock();
+    sim.playRoulette(bet, betType);
+  },
+  onBjStart: (bet) => {
+    sound.unlock();
+    sim.bjStart(bet);
+  },
+  onBjHit: () => {
+    sound.unlock();
+    sim.bjHit();
+  },
+  onBjStand: () => {
+    sound.unlock();
+    sim.bjStand();
+  },
+  onBjDouble: () => {
+    sound.unlock();
+    sim.bjDouble();
   },
   onCaughtChoice: (choice) => {
     sound.unlock();
@@ -267,11 +410,49 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
 
+  if (!e.repeat && (e.code === 'Tab' || e.code === 'KeyI')) {
+    if (phase === 'playing') {
+      e.preventDefault();
+      clearHeldInputs();
+      releaseLockWithoutPause();
+      sim.openInventory();
+      return;
+    }
+    if (phase === 'inventory') {
+      e.preventDefault();
+      clearHeldInputs();
+      sim.closeInventory();
+      if (sim.getPhase() === 'playing') requestLock();
+      return;
+    }
+  }
+
   if (!e.repeat && (e.code === 'Escape' || e.code === 'KeyP')) {
     if (phase === 'shop') {
       e.preventDefault();
-      sim.closeShop();
       clearHeldInputs();
+      sim.closeShop();
+      if (sim.getPhase() === 'playing') requestLock();
+      return;
+    }
+    if (phase === 'inventory') {
+      e.preventDefault();
+      clearHeldInputs();
+      sim.closeInventory();
+      if (sim.getPhase() === 'playing') requestLock();
+      return;
+    }
+    if (phase === 'looting') {
+      e.preventDefault();
+      clearHeldInputs();
+      sim.closeContainer();
+      if (sim.getPhase() === 'playing') requestLock();
+      return;
+    }
+    if (phase === 'casino') {
+      e.preventDefault();
+      clearHeldInputs();
+      sim.closeCasino();
       if (sim.getPhase() === 'playing') requestLock();
       return;
     }
@@ -280,6 +461,25 @@ function onKeyDown(e: KeyboardEvent): void {
       callbacks.onTogglePause();
       return;
     }
+  }
+
+  if (phase === 'looting') {
+    if (!e.repeat && (e.code === 'KeyE' || e.code === 'Space')) {
+      sim.takeAllRevealed();
+      if (sim.getPhase() === 'playing') {
+        clearHeldInputs();
+        requestLock();
+      }
+      return;
+    }
+    if (!e.repeat && e.code === 'KeyH') {
+      pendingMedkitPressed = true;
+      return;
+    }
+    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
+      heldKeys.add(e.code);
+    }
+    return;
   }
 
   if (phase !== 'playing') return;
@@ -292,10 +492,13 @@ function onKeyDown(e: KeyboardEvent): void {
     else if (e.code === 'KeyT') pendingSubduePressed = true;
     else if (e.code === 'KeyX') pendingSuppressorTogglePressed = true;
     else if (e.code === 'KeyG') pendingSmokePressed = true;
+    else if (e.code === 'KeyH') pendingMedkitPressed = true;
     else if (e.code === 'KeyR') pendingReloadPressed = true;
     else if (e.code === 'KeyV' || e.code === 'KeyB') pendingFirstPersonTogglePressed = true;
     else if (e.code === 'Digit1') pendingWeaponSlotPressed = 1;
     else if (e.code === 'Digit2') pendingWeaponSlotPressed = 2;
+    else if (e.code === 'Digit3') pendingWeaponSlotPressed = 3;
+    else if (e.code === 'Digit4') pendingWeaponSlotPressed = 4;
   }
 
   heldKeys.add(e.code);
@@ -319,7 +522,6 @@ function onMouseDown(e: MouseEvent): void {
   if (sim.getPhase() !== 'playing') return;
 
   if (document.pointerLockElement !== viewport) {
-    // Clicking the canvas engages pointer lock without discharging a shot.
     requestLock();
     return;
   }
@@ -375,12 +577,12 @@ function tick(now: number): void {
   lastTime = now;
   const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 0;
 
-  const isPlaying = sim.getPhase() === 'playing';
-  const input = buildInput(dt, isPlaying);
+  const phase = sim.getPhase();
+  const input = buildInput(dt, phase);
   const events = sim.step(dt, input);
   const snapshot = sim.getSnapshot();
 
-  // Always free the cursor immediately when leaving active play for a modal/overlay.
+  // Always free the cursor immediately when leaving active play for any modal/overlay.
   if (prevPhase === 'playing' && snapshot.phase !== 'playing') {
     clearHeldInputs();
     releaseLockWithoutPause();
@@ -394,7 +596,6 @@ function tick(now: number): void {
   rafId = window.requestAnimationFrame(tick);
 }
 
-// Push initial frame immediately so the live title view renders cleanly.
 const initialSnapshot = sim.getSnapshot();
 renderer.update(initialSnapshot, [], 0);
 hud.update(initialSnapshot, [], sound.isMuted());

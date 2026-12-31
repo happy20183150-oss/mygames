@@ -1,4 +1,4 @@
-import { CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
+import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT } from '../world/cityLayout';
 import type { GameSnapshot, HeistNodeState, HeistNodeType, MapId, Vec2, VehicleState } from '../types/contracts';
 
 const SIZE = 204;
@@ -9,6 +9,9 @@ const RANGE_FOOT = 115;
 const RANGE_CAR = 135;
 /** Safehouse floorplan zoom. */
 const RANGE_HOME = 17.5;
+/** Pulled back during a raid so the street the raiders come from is on the dial. */
+const RANGE_RAID = 25;
+const RANGE_CASINO = 23;
 
 /** Static city raster: world area and resolution. */
 const MAP = { minX: -360, maxX: 360, minZ: -330, maxZ: 320, ppm: 2 } as const;
@@ -18,12 +21,11 @@ const SHORE_Z = 175;
 const TIER_COLORS: Record<0 | 1 | 2 | 3, string> = { 0: '#f5a524', 1: '#38c98b', 2: '#e7bd4f', 3: '#f27b50' };
 const LOOT_TYPES: ReadonlySet<HeistNodeType> = new Set(['goods_shelf', 'register_valuables', 'jewelry_case', 'art_piece', 'safe', 'vault_door', 'gold_stack', 'bullion_case']);
 
-type Goal = 'fence' | 'launder' | 'gate';
+type Goal = 'fence' | 'casino' | 'gate';
 const GOALS: Partial<Record<HeistNodeType, { goal: Goal; label: string; fill: string; ink: string }>> = {
   fence: { goal: 'fence', label: '$', fill: '#3fd67f', ink: '#04200f' },
   fence_premium: { goal: 'fence', label: '$+', fill: '#ffc24a', ink: '#241600' },
-  launder_fast: { goal: 'launder', label: '洗', fill: '#38cdf5', ink: '#03202a' },
-  launder_risky: { goal: 'launder', label: '洗', fill: '#1fc99a', ink: '#022319' },
+  enter_casino: { goal: 'casino', label: 'カジノ', fill: '#ff5fa8', ink: '#2a0315' },
   extract_gate: { goal: 'gate', label: 'HOME', fill: '#ffffff', ink: '#10131b' }
 };
 
@@ -47,7 +49,7 @@ export class Minimap {
   private currentMap: MapId | null = null;
   private readonly markers: Record<Goal, Marker> = {
     fence: { angle: 0, radius: 0, alive: false },
-    launder: { angle: 0, radius: 0, alive: false },
+    casino: { angle: 0, radius: 0, alive: false },
     gate: { angle: 0, radius: 0, alive: false }
   };
 
@@ -111,8 +113,8 @@ export class Minimap {
 
     for (const b of CITY_LAYOUT.decorativeBuildings) {
       const { minX, minZ, maxX, maxZ } = b.bounds;
-      rect(b.isPolicePrecinct ? '#27407e' : '#40444f', minX, minZ, maxX, maxZ);
-      g.strokeStyle = b.isPolicePrecinct ? '#6d95ff' : '#565b68';
+      rect(b.isCasinoFacade ? '#7d5a1c' : b.isPolicePrecinct ? '#27407e' : '#40444f', minX, minZ, maxX, maxZ);
+      g.strokeStyle = b.isCasinoFacade ? '#ffd06a' : b.isPolicePrecinct ? '#6d95ff' : '#565b68';
       g.lineWidth = 0.8;
       g.strokeRect(minX, minZ, maxX - minX, maxZ - minZ);
     }
@@ -148,7 +150,7 @@ export class Minimap {
     this.lastTime = t;
     if (s.currentMap !== this.currentMap) {
       this.currentMap = s.currentMap;
-      this.range = s.currentMap === 'home' ? RANGE_HOME : RANGE_FOOT;
+      this.range = s.currentMap === 'home' ? RANGE_HOME : s.currentMap === 'casino' ? RANGE_CASINO : RANGE_FOOT;
       for (const m of Object.values(this.markers)) m.alive = false;
     }
 
@@ -160,7 +162,8 @@ export class Minimap {
     g.clip();
     g.fillStyle = '#1b1d24';
     g.fillRect(0, 0, SIZE, SIZE);
-    if (s.currentMap === 'home') this.drawHome(g, s, t);
+    if (s.currentMap === 'home') this.drawHome(g, s, t, dt);
+    else if (s.currentMap === 'casino') this.drawCasino(g, s, t);
     else this.drawCity(g, s, t, dt);
 
     const throb = 0.5 + 0.5 * Math.sin(t * 9);
@@ -174,7 +177,7 @@ export class Minimap {
   /* ----------------------------- safehouse ---------------------------- */
 
   /** Zoomed floorplan. The view stays on the house and only leans when the player strays outside. */
-  private drawHome(g: CanvasRenderingContext2D, s: GameSnapshot, t: number): void {
+  private drawHome(g: CanvasRenderingContext2D, s: GameSnapshot, t: number, dt: number): void {
     const p = s.player;
     const car = s.vehicles.find((v) => v.kind === 'getaway');
     const me = p.inVehicleId && car ? car.pos : p.pos;
@@ -183,7 +186,8 @@ export class Minimap {
     const away = Math.hypot(me.x - mid.x, me.z - mid.z);
     const lean = Math.max(0, away - 13) / Math.max(1, away);
     const eye = { x: mid.x + (me.x - mid.x) * lean, z: mid.z + (me.z - mid.z) * lean };
-    const scale = RADIUS / RANGE_HOME;
+    this.range += ((s.raid.active ? RANGE_RAID : RANGE_HOME) - this.range) * (1 - Math.exp(-4 * dt));
+    const scale = RADIUS / this.range;
     const px = (v: Vec2): [number, number] => [CENTER + (v.x - eye.x) * scale, CENTER + (v.z - eye.z) * scale];
     const box = (fill: string, minX: number, minZ: number, maxX: number, maxZ: number): void => {
       const [x, y] = px({ x: minX, z: minZ });
@@ -214,13 +218,75 @@ export class Minimap {
     }
     g.lineCap = 'butt';
     if (car && car.id !== p.inVehicleId) this.carIcon(g, px(car.pos), car, 1.9);
+
+    const { raid } = s;
+    if (raid.barricadeTier > 0) {
+      // Fence line: timber or steel while it stands, reddening as it fails, a dashed ghost once down
+      const hp = raid.barricadeMaxHp > 0 ? Math.max(0, raid.barricadeHp / raid.barricadeMaxHp) : 0;
+      const z = (HOME_BARRICADE_SPEC.minZ + HOME_BARRICADE_SPEC.maxZ) / 2;
+      g.beginPath();
+      g.moveTo(...px({ x: HOME_BARRICADE_SPEC.minX, z }));
+      g.lineTo(...px({ x: HOME_BARRICADE_SPEC.maxX, z }));
+      g.lineWidth = hp > 0 ? 5 : 2;
+      g.setLineDash(hp > 0 ? [] : [3, 4]);
+      g.strokeStyle = hp <= 0 ? 'rgba(255,77,94,0.7)' : hp < 0.35 ? '#ff5a4d' : raid.barricadeTier === 2 ? '#b9c8d6' : '#d49a55';
+      g.stroke();
+      g.setLineDash([]);
+    }
+    for (const n of s.npcs) {
+      if (n.role !== 'raider' || !n.alive) continue;
+      const [x, y] = px(n.pos);
+      const d = Math.hypot(x - CENTER, y - CENTER) || 1;
+      const k = Math.min(1, (RADIUS - 6) / d);
+      const cx = CENTER + (x - CENTER) * k;
+      const cy = CENTER + (y - CENTER) * k;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 8 + n.variant);
+      g.beginPath();
+      g.arc(cx, cy, 4.5 + pulse * 3.5, 0, Math.PI * 2);
+      g.fillStyle = `rgba(255,48,64,${0.38 - pulse * 0.22})`;
+      g.fill();
+      g.beginPath();
+      g.arc(cx, cy, 3.6, 0, Math.PI * 2);
+      g.fillStyle = '#ff3b4e';
+      g.fill();
+      g.lineWidth = 1.2;
+      g.strokeStyle = '#ffffff';
+      g.stroke();
+    }
+    if (raid.hasTurret) {
+      const [x, y] = px({ x: 0, z: HOME_BARRICADE_SPEC.minZ });
+      if (raid.turretTargetPos) {
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(...px(raid.turretTargetPos));
+        g.lineWidth = 1.2;
+        g.strokeStyle = 'rgba(255,70,60,0.8)';
+        g.stroke();
+      }
+      g.beginPath();
+      for (let i = 0; i < 3; i++) g.lineTo(x + Math.sin((i * Math.PI * 2) / 3) * 5.5, y - Math.cos((i * Math.PI * 2) / 3) * 5.5);
+      g.closePath();
+      g.fillStyle = '#8dffb5';
+      g.fill();
+      g.lineWidth = 1.2;
+      g.strokeStyle = 'rgba(8,10,16,0.9)';
+      g.stroke();
+    }
     g.restore();
 
     const spots: Partial<Record<HeistNodeType, [string, string, string]>> = {
       laptop: ['PC', '#7dffb9', '#04200f'],
       garage_bench: ['整備', '#6fd6ff', '#03202a'],
-      depart_city: ['街へ', '#ffb52e', '#241600']
+      depart_city: ['街へ', '#ffb52e', '#241600'],
+      home_to_casino: ['カジノ', '#ff5fa8', '#2a0315'],
+      ...(p.hasHomeSafe ? { home_safe: ['金庫', '#ffe07a', '#241600'] as [string, string, string] } : {})
     };
+    // Mid-raid the dial belongs to the fight
+    if (raid.active) {
+      const yawNow = p.inVehicleId && car ? car.yaw : p.yaw;
+      this.playerArrow(g, ...px(me), yawNow, p.isMasked);
+      return;
+    }
     for (const n of s.nodes) {
       const look = spots[n.type];
       if (!look) continue;
@@ -236,6 +302,56 @@ export class Minimap {
     }
     const yaw = p.inVehicleId && car ? car.yaw : p.yaw;
     this.playerArrow(g, ...px(me), yaw, p.isMasked);
+  }
+
+  /* ------------------------------- casino ----------------------------- */
+
+  /** Gaming floor plan, fixed on the hall. */
+  private drawCasino(g: CanvasRenderingContext2D, s: GameSnapshot, t: number): void {
+    const hall = CASINO_LAYOUT.enterableBuildings[0];
+    const mid = { x: (hall.bounds.minX + hall.bounds.maxX) / 2, z: (hall.bounds.minZ + hall.bounds.maxZ) / 2 };
+    const scale = RADIUS / RANGE_CASINO;
+    const px = (v: Vec2): [number, number] => [CENTER + (v.x - mid.x) * scale, CENTER + (v.z - mid.z) * scale];
+    const box = (fill: string, x: number, z: number, w: number, d: number): void => {
+      const [a, b] = px({ x: x - w / 2, z: z - d / 2 });
+      g.fillStyle = fill;
+      g.fillRect(a, b, w * scale, d * scale);
+    };
+    g.fillStyle = '#1a0d14';
+    g.fillRect(0, 0, SIZE, SIZE);
+    const { minX, maxX, minZ, maxZ } = hall.bounds;
+    box('#5c1424', mid.x, mid.z, maxX - minX, maxZ - minZ);
+    box('rgba(224,176,74,0.28)', mid.x, mid.z + 3, 5, maxZ - minZ - 6);
+    const tones: Partial<Record<(typeof hall.interiorProps)[number]['kind'], string>> = { slot_bank: '#ff5fa8', bj_table: '#1f8a55', roulette_table: '#1f8a55', bar_counter: '#c08a3e' };
+    for (const prop of hall.interiorProps) box(tones[prop.kind] ?? 'rgba(255,236,196,0.55)', prop.pos.x, prop.pos.z, prop.size.x, prop.size.z);
+    g.strokeStyle = '#ffd06a';
+    g.lineWidth = 3;
+    g.lineCap = 'square';
+    for (const w of hall.walls) {
+      g.beginPath();
+      g.moveTo(...px({ x: w.x1, z: w.z1 }));
+      g.lineTo(...px({ x: w.x2, z: w.z2 }));
+      g.stroke();
+    }
+    g.lineCap = 'butt';
+    g.restore();
+
+    const spots: Partial<Record<HeistNodeType, [string, string, string]>> = {
+      casino_slots: ['スロット', '#ff8cc2', '#2a0315'],
+      casino_blackjack: ['BJ', '#58e0a0', '#04200f'],
+      casino_roulette: ['ルーレット', '#58e0a0', '#04200f'],
+      exit_casino_city: ['街へ', '#ffb52e', '#241600'],
+      exit_casino_home: ['家へ', '#ffffff', '#10131b']
+    };
+    for (const n of s.nodes) {
+      const look = spots[n.type];
+      if (!look) continue;
+      const [x, y] = px(n.pos);
+      // The two exits stand side by side; spread their labels
+      const nudge = n.type === 'exit_casino_city' || n.type === 'exit_casino_home' ? Math.sign(n.pos.x) * 10 : 0;
+      this.badge(g, x + nudge, y + (nudge ? Math.sin(t * 4) * 1.2 : 0), look[0], look[1], look[2], 0.85);
+    }
+    this.playerArrow(g, ...px(s.player.pos), s.player.yaw, s.player.isMasked);
   }
 
   /* -------------------------------- city ------------------------------ */
@@ -321,6 +437,12 @@ export class Minimap {
     for (const v of s.vehicles) {
       if (v.id === p.inVehicleId) continue;
       if (v.kind === 'getaway') this.carIcon(g, px(v.pos), v, 1);
+      else if (v.kind === 'civilian') {
+        // Traffic is context, not a threat: small and muted
+        const [x, y] = px(v.pos);
+        g.fillStyle = 'rgba(214,220,230,0.72)';
+        g.fillRect(x - 1.7, y - 1.7, 3.4, 3.4);
+      }
       else if (v.sirenOn) {
         const red = Math.floor(t * 5) % 2 === 0;
         const [x, y] = px(v.pos);
@@ -343,7 +465,7 @@ export class Minimap {
     this.playerArrow(g, CENTER, CENTER, car?.yaw ?? p.yaw, p.isMasked);
   }
 
-  /** Nearest fence, laundromat and return gate always stay on the dial; the rest show only in range. */
+  /** Nearest fence, the casino and the nearest return gate always stay on the dial; the rest show only in range. */
   private drawGoals(g: CanvasRenderingContext2D, s: GameSnapshot, me: Vec2, px: (v: Vec2) => [number, number], dt: number): void {
     const nearest: Partial<Record<Goal, { node: HeistNodeState; d: number }>> = {};
     for (const n of s.nodes) {
@@ -380,7 +502,7 @@ export class Minimap {
       }
     }
     const p = s.player;
-    const hot: Record<Goal, boolean> = { fence: p.lootBag.length > 0, launder: p.dirtyCash > 0, gate: false };
+    const hot: Record<Goal, boolean> = { fence: p.lootBag.length > 0, casino: false, gate: p.lootBag.length === 0 && s.time.hoursUntilRaid < 3 };
     const ease = 1 - Math.exp(-14 * dt);
     for (const target of targets) {
       const m = this.markers[target.goal];
@@ -452,7 +574,7 @@ export class Minimap {
     g.translate(x, y);
     g.rotate(-v.yaw);
     g.scale(zoom, zoom);
-    g.fillStyle = v.tuning.engineTier === 0 ? '#e3c795' : '#ff4658';
+    g.fillStyle = v.tuning.isSupercar ? '#a06bff' : v.tuning.engineTier === 0 ? '#e3c795' : '#ff4658';
     g.strokeStyle = '#fff3df';
     g.lineWidth = 1.2 / zoom;
     g.beginPath();

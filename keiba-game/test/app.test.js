@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
 const DATA_SRC = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
+const STABLE_SRC = fs.readFileSync(path.join(ROOT, 'js/stable.js'), 'utf8');
 const ENGINE_SRC = fs.readFileSync(path.join(ROOT, 'js/engine.js'), 'utf8');
 const RENDERER_SRC = fs.readFileSync(path.join(ROOT, 'js/renderer.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8');
@@ -25,6 +26,10 @@ function createStorage(seedObj) {
     clear: () => { map.clear(); }
   };
 }
+
+/** vm の大域変数参照は1回ごとに遅い。組み込みを引数で渡し、同じソースを通常の速さで動かす */
+const BUILTINS = ['Math', 'Number', 'String', 'Array', 'Object', 'Set', 'Map', 'WeakMap', 'BigInt', 'JSON', 'RegExp', 'Error', 'isNaN', 'isFinite'];
+const wrap = (src) => '(function (' + BUILTINS.join(', ') + ') {' + src + '\n})(' + BUILTINS.join(', ') + ');';
 
 function createHarness(storage, opts) {
   const o = opts || {};
@@ -126,6 +131,7 @@ function createHarness(storage, opts) {
   };
 
   const noop = () => {};
+  const paddocks = [];
   const audioStub = {
     unlock: noop, setMuted: (m) => !!m, isMuted: () => false, isAvailable: () => false,
     fanfare: noop, stopFanfare: noop, gate: noop, hoofbeats: noop, setCrowd: noop, setRain: noop,
@@ -134,6 +140,7 @@ function createHarness(storage, opts) {
   };
   const rendererStub = {
     create: () => ({ reset: noop, draw: noop, resize: noop, destroy: noop }),
+    createPaddock: () => { const p = { start: noop, mark: noop, destroyed: false, destroy() { p.destroyed = true; } }; paddocks.push(p); return p; },
     drawPortrait: noop,
     drawHorse: noop
   };
@@ -179,7 +186,8 @@ function createHarness(storage, opts) {
   if (o.randomSeed !== undefined) ctx.__fixedRandomSeed = o.randomSeed;
   vm.createContext(ctx);
   vm.runInContext(DATA_SRC, ctx, { filename: 'data.js' });
-  vm.runInContext(ENGINE_SRC, ctx, { filename: 'engine.js' });
+  vm.runInContext(wrap(STABLE_SRC), ctx, { filename: 'stable.js' });
+  vm.runInContext(wrap(ENGINE_SRC), ctx, { filename: 'engine.js' });
   vm.runInContext(APP_SRC, ctx, { filename: 'app.js' });
 
   function stepRaf(ms) {
@@ -189,7 +197,7 @@ function createHarness(storage, opts) {
     for (const [, fn] of entries) fn(now);
   }
 
-  return { ctx, app: ctx.KeibaApp, E: ctx.KeibaEngine, Data: ctx.KeibaData, doc, getEl, stepRaf, rafQueue };
+  return { ctx, app: ctx.KeibaApp, E: ctx.KeibaEngine, Data: ctx.KeibaData, doc, getEl, stepRaf, rafQueue, S: ctx.KeibaStable, paddocks };
 }
 
 test('ゴール確定フレームで即座に精算・保存され、演出待機中のリロードでも再抽選されない', () => {
@@ -417,4 +425,193 @@ test('写真判定: still:true かつ nose基準配置で5番と6番の鼻先順
   assert.ok(n5 > n6, 'still:true では5番の鼻先(' + n5.toFixed(2) + ')が6番(' + n6.toFixed(2) + ')より前');
   const expectedDiff = (snap.runners[4].dist - snap.runners[5].dist) * 20;
   assert.ok(Math.abs((n5 - n6) - expectedDiff) < 0.01, '鼻先の差が実距離差と一致: ' + (n5 - n6).toFixed(3) + ' vs ' + expectedDiff.toFixed(3));
+});
+
+/* ================================================================== *
+ * Ver 2.0
+ * ================================================================== */
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const saved = (storage) => JSON.parse(storage.getItem(KEY));
+const v2Save = (extra) => ({ [KEY]: Object.assign({ v: 1, rev: 5, bankroll: 20000, peak: 20000, season: 1, raceIndex: 0, raceSeed: 1200, muted: false, seenHelp: true, activeRace: null }, extra) });
+/** 条件に合うできごとが出るレースのシードを探す */
+function seedForEvent(h, ok, base) {
+  for (let seed = 1; seed < 4000; seed++) {
+    const ev = h.S.rollEvent(Object.assign({ season: 1, raceIndex: 0, raceSeed: seed, owned: null }, base));
+    if (ok(h.Data.EVENTS.find((e) => e.id === ev.id))) return seed;
+  }
+  throw new Error('該当するできごとがありません');
+}
+/** 観戦で愛馬の着順が条件を満たす runSeed を探す（実際のレースと同じ出走表を使う） */
+function seedForRank(h, ok, ride) {
+  for (let seed = 1; seed < 600; seed++) {
+    const race = h.app.getRace(); const sim = h.E.createSim(race, { seed, playerIdx: ride ? race.ownedIdx : -1 });
+    if (ok(sim.runToEnd().order.indexOf(race.ownedIdx) + 1)) return seed;
+  }
+  throw new Error('該当する着順がありません');
+}
+
+test('v1→v2移行: 残高・成績・トロフィー・revを保ち、開いただけでは書き込まない', () => {
+  const v1 = {
+    v: 1, rev: 42, bankroll: 34500, peak: 60000, season: 3, raceIndex: 2, raceSeed: 777, muted: true, seenHelp: true, activeRace: null,
+    stats: { races: 14, betRaces: 12, hitRaces: 5, staked: 9000, paid: 12000, best: 4400, bestLabel: '皐月賞 単勝 8.8倍', rides: 4, rideWins: 1, ridePlaces: 2, prize: 5200, bailouts: 1 },
+    seasonStats: { start: 20000, staked: 1000, paid: 3000, prize: 0, hits: 1, wins: 0, bailoutAmount: 0 },
+    trophies: { satsuki: { gold: 1, silver: 2 } }
+  };
+  const storage = createStorage({ [KEY]: v1 }); const h = createHarness(storage); const st = plain(h.app.getState());
+  for (const k of ['rev', 'bankroll', 'peak', 'season', 'raceIndex', 'raceSeed', 'muted', 'seenHelp', 'trophies']) assert.deepEqual(st[k], v1[k], k);
+  for (const k in v1.stats) assert.equal(st.stats[k], v1.stats[k], k);
+  for (const k in v1.seasonStats) assert.equal(st.seasonStats[k], v1.seasonStats[k], k);
+  assert.equal(st.v, 2); assert.equal(st.owned, null); assert.deepEqual(st.hallOfFame, []); assert.deepEqual(st.rivals, []); assert.equal(st.stats.legendWins, 0);
+  assert.deepEqual(saved(storage), v1, '読み込みだけでは保存しない');
+  h.getEl('btn-mute').click();
+  assert.equal(saved(storage).v, 2); assert.equal(saved(storage).rev, 43); assert.equal(saved(storage).bankroll, 34500);
+  assert.equal(plain(createHarness(createStorage({ [KEY]: Object.assign({}, v1, { v: 3 }) })).app.getState()).bankroll, 10000, '未知の版は読まない');
+});
+
+test('v1で発走済みのレースは、v1と同じ出走表のまま再開する', () => {
+  const active = { raceIndex: 0, raceSeed: 1200, runSeed: 9, ride: -1, tickets: [], staked: 0 };
+  const h = createHarness(createStorage(v2Save({ activeRace: active })));
+  const legacy = require('../js/engine.js').generateRace({ raceIndex: 0, seed: 1200 });
+  assert.deepEqual(plain(h.app.getRace()), plain(legacy)); assert.equal(h.app.getState().activeRace.gen, 1);
+});
+
+test('愛馬: 購入・調教・出走が保存され、再読み込みしても二重調教できず出走表も一致する', () => {
+  const storage = createStorage(v2Save()); const h = createHarness(storage);
+  assert.equal(h.app.buyHorse(1), true);
+  let st = plain(h.app.getState());
+  assert.equal(st.bankroll, 17000); assert.equal(st.ownedEntered, true); assert.equal(h.app.getRace().horses.filter((x) => x.owned).length, 1);
+  assert.equal(h.app.buyHorse(2), false, '2頭目は持てない'); assert.equal(h.app.getState().bankroll, 17000);
+  assert.equal(h.app.trainHorse('wood'), true);
+  st = plain(h.app.getState()); assert.deepEqual(saved(storage), st);
+
+  const h2 = createHarness(storage);
+  assert.deepEqual(plain(h2.app.getState()), st); assert.deepEqual(plain(h2.app.getRace()), plain(h.app.getRace()));
+  assert.equal(h2.app.trainHorse('slope'), false); assert.deepEqual(plain(h2.app.getState()), st);
+});
+
+test('愛馬: 出否を切り替えると出走表が変わり、買い目は白紙に戻る。所持金は減らない', () => {
+  const h = createHarness(createStorage(v2Save())); h.app.buyHorse(0);
+  assert.equal(h.app.getState().bankroll, 20000, '預託馬は無料');
+  h.app.togglePick(0); h.app.addTicket(); assert.equal(h.app.ui.tickets.length, 1);
+  assert.equal(h.app.setEntered(false), true);
+  assert.equal(h.app.ui.tickets.length, 0); assert.equal(h.app.getRace().ownedIdx, -1); assert.equal(h.getEl('banner').hidden, false);
+  assert.ok(!h.getEl('entries').innerHTML.includes('★愛馬'));
+  h.app.setEntered(true); assert.ok(h.getEl('entries').innerHTML.includes('★愛馬')); assert.equal(h.app.getState().bankroll, 20000);
+});
+
+test('購入: 馬券1点分を残せない買い物と、買い目に入れた分の二重使いを拒否', () => {
+  const poor = createHarness(createStorage(v2Save({ bankroll: 3000, peak: 10000 })));
+  assert.equal(poor.app.buyHorse(1), false); assert.equal(poor.app.getState().bankroll, 3000); assert.equal(poor.app.buyHorse(0), true);
+  const h = createHarness(createStorage(v2Save({ bankroll: 5500 })));
+  h.app.togglePick(0); h.app.ui.stake = 1000; h.app.addTicket(); assert.equal(h.app.buyHorse(2), false); assert.equal(h.app.getState().owned, null);
+});
+
+test('愛馬: 3着以内で馬主賞金、騎乗時は馬主賞金＋騎乗賞金の半額', () => {
+  for (const ride of [false, true]) for (const slot of [0, 1]) {
+    const storage = createStorage(v2Save()); const h = createHarness(storage); h.app.buyHorse(slot);
+    const runSeed = seedForRank(h, (r) => r <= 3, ride); const race = h.app.getRace(); const ownIdx = race.ownedIdx; const before = h.app.getState();
+    // 騎乗は無操作のまま最後まで走らせる
+    storage.setItem(KEY, JSON.stringify(Object.assign(plain(before), { activeRace: null })));
+    h.ctx.KeibaEngine.randomSeed = () => runSeed;
+    h.app.ui.mode = ride ? 'ride' : 'watch'; h.app.ui.rideIdx = ownIdx; h.app.startRace();
+    const run = h.app.getRun(); run.stage = 'run'; run.sim.runToEnd(); h.stepRaf(16);
+    const rank = run.outcome.res.order.indexOf(ownIdx) + 1; const base = race.info.prize[rank - 1]; const owner = slot === 0 ? base / 2 : base;
+    assert.ok(rank <= 3); const st = plain(h.app.getState());
+    assert.equal(st.bankroll, before.bankroll + owner + (ride ? base / 2 : 0), 'ride=' + ride + ' slot=' + slot);
+    assert.equal(st.stats.ownerPrize, owner); assert.equal(st.stats.prize, ride ? base / 2 : 0);
+    assert.equal(st.owned.record.runs, 1); assert.equal(st.owned.record.prize, owner); assert.equal(st.owned.form[2], rank);
+    assert.equal(st.rivals.some((r) => r.name === st.owned.name), false); assert.equal(saved(storage).raceIndex, 1);
+  }
+});
+
+test('愛馬: 騎乗中断は賞金なしで出走だけが記録され、観戦の中断は同じ出走表・着順で再開する', () => {
+  const make = (mode) => {
+    const storage = createStorage(v2Save({ raceIndex: 2, rivals: [] })); const h = createHarness(storage); h.app.buyHorse(1); h.app.trainHorse('gate');
+    h.app.ui.mode = mode; h.app.ui.rideIdx = h.app.getRace().ownedIdx; h.app.startRace(); return { storage, h };
+  };
+  const a = make('ride'); const cut = createHarness(a.storage); const st = cut.app.getState();
+  assert.equal(cut.app.getPhase(), 'result'); assert.equal(st.bankroll, 17000); assert.equal(st.stats.ownerPrize, 0); assert.equal(st.owned.record.runs, 1); assert.equal(st.stats.legendWins, 0);
+  const b = make('watch'); const again = createHarness(b.storage);
+  assert.deepEqual(plain(again.app.getRace()), plain(b.h.app.getRace()));
+  b.h.app.skipRace(); again.app.skipRace();
+  assert.deepEqual(plain(again.app.getRun().outcome.res.order), plain(b.h.app.getRun().outcome.res.order));
+  assert.equal(again.app.getState().bankroll, b.h.app.getState().bankroll);
+});
+
+test('シーズン終了: 有馬記念のあと愛馬は殿堂入りし、翌季の配合に使える', () => {
+  const storage = createStorage(v2Save()); const first = createHarness(storage); first.app.buyHorse(1);
+  storage.setItem(KEY, JSON.stringify(Object.assign(saved(storage), { raceIndex: 5 })));
+  const h = createHarness(storage); const name = h.app.getState().owned.name; const cash = h.app.getState().bankroll; assert.ok(cash >= 2100);
+  h.app.startRace(); h.app.skipRace();
+  let st = plain(h.app.getState());
+  assert.equal(st.season, 2); assert.equal(st.raceIndex, 0); assert.equal(st.owned, null); assert.equal(st.hallOfFame.length, 1); assert.equal(st.hallOfFame[0].name, name);
+  assert.ok(st.rivals.length <= 1);
+  h.app.nextRace();
+  const sire = h.S.partners(st.season, st.raceSeed)[0]; const before = st.bankroll;
+  assert.equal(h.app.breedHorse(0, 'nobody'), false); assert.equal(h.app.breedHorse(0, sire.id), true);
+  st = plain(h.app.getState()); assert.equal(st.owned.origin, 'bred'); assert.equal(st.bankroll, before - 2000); assert.deepEqual(saved(storage), st);
+});
+
+test('引退: 1戦以上すれば途中でも引退できる', () => {
+  const storage = createStorage(v2Save()); const h = createHarness(storage); h.app.buyHorse(0);
+  assert.equal(h.app.retireHorse(), false); h.app.startRace(); h.app.skipRace(); h.app.nextRace();
+  assert.equal(h.app.retireHorse(), true); assert.equal(h.app.getState().owned, null); assert.equal(saved(storage).hallOfFame.length, 1);
+});
+
+test('できごと: 選択は1回だけ。再読み込みしても選び直し・二重取りできず、購入後に再読み込みしても抽選は変わらない', () => {
+  const probe = createHarness(createStorage(v2Save()));
+  const raceSeed = seedForEvent(probe, (e) => e.id === 'memo'); const storage = createStorage(v2Save({ raceSeed })); const h = createHarness(storage);
+  assert.equal(h.app.getState().eventState.id, 'memo');
+  h.app.buyHorse(0); assert.equal(createHarness(storage).app.getState().eventState.id, 'memo', '馬を買っても引き直しにならない');
+  assert.equal(h.app.chooseEvent(9), false); assert.equal(h.app.chooseEvent(0), true);
+  const st = plain(h.app.getState()); assert.equal(st.bankroll, 19500); assert.equal(st.eventState.resolved, true);
+  const hot = h.app.getRace().horses.find((x) => x.paddock === 'hot'); assert.ok(st.eventState.summary.includes(hot.number + '番' + hot.name));
+  assert.ok(!/0\.00|paddock|delta/i.test(st.eventState.summary));
+  assert.equal(h.app.chooseEvent(1), false);
+  const h2 = createHarness(storage); assert.deepEqual(plain(h2.app.getState().eventState), st.eventState);
+  assert.equal(h2.app.chooseEvent(0), false); assert.equal(h2.app.chooseEvent(1), false); assert.equal(h2.app.getState().bankroll, 19500);
+});
+
+test('複数タブ: 古いタブの厩舎・できごと操作は保存データを変えない', () => {
+  const storage = createStorage(v2Save()); const a = createHarness(storage); const actions = (h) => [
+    () => h.app.buyHorse(0), () => h.app.trainHorse('wood'), () => h.app.setEntered(false), () => h.app.chooseEvent(1), () => h.app.retireHorse(), () => h.app.breedHorse(0, 'hayate')];
+  const tabs = actions(a).map(() => createHarness(storage));
+  a.app.buyHorse(1); const after = storage.getItem(KEY);
+  tabs.forEach((t, i) => {
+    const mem = plain(t.app.getState()); assert.equal(actions(t)[i](), false, '操作' + i);
+    assert.equal(storage.getItem(KEY), after); assert.deepEqual(plain(t.app.getState()), mem); assert.equal(t.getEl('banner').hidden, false);
+  });
+});
+
+test('壊れたv2データ: 不正な愛馬・殿堂・ライバル・できごとだけを捨て、残高は保つ', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const src = createHarness(createStorage(v2Save())); src.app.buyHorse(1); const good = plain(src.app.getState().owned);
+  const load = (x) => plain(createHarness(createStorage(v2Save(Object.assign({ v: 2 }, x)))).app.getState());
+  assert.deepEqual(load({ owned: good }).owned, good);
+  for (const bad of [{ name: evil }, { stats: Object.assign({}, good.stats, { speed: 150 }) }, { skill: 'godmode' }, { fatigue: -5 }, { coat: 'gold' }, { form: [1] }]) {
+    const st = load({ owned: Object.assign({}, good, bad), ownedEntered: true }); assert.equal(st.owned, null, JSON.stringify(bad)); assert.equal(st.ownedEntered, false); assert.equal(st.bankroll, 20000);
+  }
+  const st = load({ rivals: [{ name: evil }, 3], hallOfFame: [null, { name: evil }], eventState: { key: '1:0:1200', id: evil }, trainedRaceKey: evil });
+  assert.deepEqual(st.rivals, []); assert.deepEqual(st.hallOfFame, []); assert.equal(st.trainedRaceKey, ''); assert.ok(!JSON.stringify(st).includes('<img'));
+});
+
+test('パドック: 注目馬は印だけに反映され、閉じる・開き直すと前の描画は必ず破棄される', () => {
+  const storage = createStorage(v2Save()); const h = createHarness(storage); const before = storage.getItem(KEY);
+  h.app.openPaddock(); h.app.openPaddock(); assert.deepEqual(h.paddocks.map((p) => p.destroyed), [true, false]);
+  h.app.toggleMark(3); assert.deepEqual(plain(h.app.ui.marks), [3]); assert.ok(h.getEl('bet-picks').innerHTML.includes('eye-dot'));
+  h.app.toggleMark(3); assert.deepEqual(plain(h.app.ui.marks), []);
+  h.app.closePaddock(); assert.equal(h.paddocks[1].destroyed, true); assert.equal(h.getEl('dlg-paddock').open, false);
+  assert.equal(storage.getItem(KEY), before);
+  h.app.openPaddock(); h.getEl('dlg-paddock').dispatch('close'); assert.equal(h.paddocks[2].destroyed, true, 'Escで閉じても破棄');
+  h.app.startRace(); h.app.openPaddock(); assert.equal(h.paddocks.length, 3, 'レース中は開かない');
+});
+
+test('画面: 新聞の列は9つのまま、index.html に必要なIDと読み込み順が揃っている', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.equal(html.match(/<th scope="col">/g).length, 9); assert.equal(html.match(/class="gauge"/g).length, 2); assert.ok(!/type="module"/.test(html));
+  assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]), ['js/data.js', 'js/stable.js', 'js/engine.js', 'js/audio.js', 'js/renderer.js', 'js/app.js']);
+  const has = new Set([...(html + APP_SRC).matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]));
+  for (const m of APP_SRC.matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(has.has(m[1]), m[1]);
+  const h = createHarness(createStorage(v2Save())); h.app.buyHorse(0);
+  assert.equal(h.getEl('entries').innerHTML.split('</tr>')[0].match(/<td/g).length, 9);
 });

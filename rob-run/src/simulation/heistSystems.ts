@@ -1,11 +1,37 @@
-import type { AABB, EnterableBuildingId, GameEvent, GameSnapshot, HeistNodeSpec, HeistNodeState,
+import { CASINO_STATIONS, SHOP_CATALOG, type CasinoGameKind, type CasinoState } from '../types/contracts';
+import type { AABB, ContainerSlot, LootCategory, LootRarity, WeaponId, LootItem, EnterableBuildingId, GameEvent, GameSnapshot, HeistNodeSpec, HeistNodeState,
   InputState, MapId, NpcState, PlayerState, ToastTone, WeaponRuntimeState } from '../types/contracts';
-import { CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
+import { CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
 import { distance, elevated, forward, hasClearPath, hasLineOfSight, inCone, offset, raycastAABB } from '../engine/physics';
 import { eye } from '../engine/cameraRig';
 import type { PoliceAI } from './policeAI';
 
-export const nodeSpecs = new Map([...HOME_LAYOUT.heistNodes, ...CITY_LAYOUT.heistNodes].map(n => [n.id, n]));
+export function newCasino(): CasinoState {
+  return {
+    activeGame: 'slots', busy: false, playerAction: 'idle', playerActionTimer: 0, lastMessage: '', lastDelta: 0,
+    slotsPhase: 'idle', slotsElapsedSec: 0, slotsBet: 0, slotsLeverPull: 0, slotsWinGlow: 0,
+    slotsReelAngles: [0, 0, 0], slotsReelLocked: [true, true, true], slotsReels: ['🍒', '🍋', '🔔'], slotsSpinId: 0,
+    roulettePhase: 'idle', rouletteElapsedSec: 0, rouletteBet: 0, rouletteBetType: null,
+    rouletteWheelAngle: 0, rouletteBallAngle: 0, rouletteBallRadius: 1, rouletteBallHeight: 0.14,
+    rouletteNumber: null, rouletteColor: null, rouletteSpinId: 0,
+    bjPhase: 'idle', bjActive: false, bjBet: 0, bjDoubled: false, bjStatus: 'idle',
+    bjDealerHoleHidden: true, bjHoleFlipProgress: 0, bjDealerReach: 0, bjDealerVisibleTotal: 0,
+    bjPlayerHand: [], bjDealerHand: [], bjPlayerCardAnim: [], bjDealerCardAnim: [], bjPlayerTotal: 0, bjDealerTotal: 0
+  };
+}
+
+export function enterCasinoStation(s: GameSnapshot, game: CasinoGameKind) {
+  const station = CASINO_STATIONS[game];
+  s.phase = 'casino';
+  s.casino.activeGame = game;
+  s.activeInteraction = null;
+  Object.assign(s.player, {
+    pos: { ...station.playerPos }, yaw: station.playerYaw, pitch: -0.18, vel: { x: 0, y: 0, z: 0 }, grounded: true,
+    isCrouching: false, isAiming: false, isFirstPersonAds: false, moveSpeedRatio: 0
+  });
+}
+
+export const nodeSpecs = new Map([...CASINO_LAYOUT.heistNodes, ...HOME_LAYOUT.heistNodes, ...CITY_LAYOUT.heistNodes].map(n => [n.id, n]));
 
 export function makeNode(spec: HeistNodeSpec): HeistNodeState {
   const { id, pos, type, buildingId, value, label, requiresMask, requiresTool, itemCategory, feeRate } = spec;
@@ -17,7 +43,6 @@ const cameraSpecs = new Map(CITY_LAYOUT.securityCameras.map(c => [c.id, c]));
 const EXCHANGE_CHUNK = 10000;
 const premiumCategories = new Set(['jewelry', 'art', 'electronics', 'bullion']);
 const isFence = (type: HeistNodeSpec['type']) => type === 'fence' || type === 'fence_premium';
-const isLaundry = (type: HeistNodeSpec['type']) => type === 'launder_fast' || type === 'launder_risky';
 const dollars = (amount: number) => '$' + amount.toLocaleString('en-US');
 const breakers: Record<string, EnterableBuildingId> = {
   breaker_bank: 'bank', breaker_jewelry: 'jewelry_store', breaker_gallery: 'art_gallery'
@@ -28,7 +53,7 @@ export function updateRank(stats: GameSnapshot['stats']) {
     [15000, '新人泥棒'], [60000, '街の強盗'], [180000, 'プロ・ハイスター'],
     [500000, '伝説の怪盗'], [Infinity, 'キング・オブ・ルーティベイ']
   ] as const;
-  const [next, title] = ranks.find(([goal]) => stats.totalCleanEarned < goal)!;
+  const [next, title] = ranks.find(([goal]) => stats.totalCashEarned < goal)!;
   stats.rankTitle = title;
   stats.nextRankCash = next === Infinity ? null : next;
 }
@@ -53,10 +78,44 @@ function sellBatch(p: PlayerState, premium: boolean, stats: GameSnapshot['stats'
       break;
     }
   }
+  weighBag(p);
+  p.cash += earned;
+  stats.totalCashEarned += earned;
+  updateRank(stats);
+  return { count, earned };
+}
+
+export function weighBag(p: PlayerState) {
   p.lootValue = p.lootBag.reduce((sum, item) => sum + item.value, 0);
   p.lootWeight = p.lootBag.reduce((sum, item) => sum + item.weight, 0);
-  p.dirtyCash += earned;
-  return { count, earned };
+}
+
+const revealSeconds: Record<LootRarity, number> = {
+  common: 0.55, uncommon: 0.75, rare: 0.95, epic: 1.15, legendary: 1.35
+};
+const extras: Record<LootCategory, string[]> = {
+  consumables: ['商品券', '限定コイン', '高級葉巻'],
+  medical: ['消毒液', '栄養剤', '医療器具'],
+  electronics: ['メモリカード', '小型SSD', '限定チップ'],
+  jewelry: ['銀のピアス', '真珠のブローチ', 'ルビーの指輪'],
+  art: ['図録', '署名入り素描', '限定リトグラフ'],
+  bullion: ['銀貨ロール', '記念金貨', 'プラチナバー']
+};
+const rarities = Object.keys(revealSeconds) as LootRarity[];
+
+function buildSlots(spec: HeistNodeSpec, visit: number): ContainerSlot[] {
+  const category = spec.itemCategory!;
+  const tier = CITY_LAYOUT.enterableBuildings.find(b => b.id === spec.buildingId)!.tier;
+  const rank = Math.min(4, tier - 1 + (spec.type === 'safe' || spec.value >= 12000 ? 2 : spec.value >= 2600 ? 1 : 0));
+  const count = spec.type === 'safe' ? 4 : tier === 1 ? 2 : 3;
+  return Array.from({ length: count }, (_, i) => {
+    const id = spec.id + ':' + visit + ':' + i;
+    const share = i === 0 ? 1 : [0, 0.12, 0.18, 0.24][i];
+    const item = { id, nodeId: spec.id, category, name: i ? extras[category][i-1] : spec.itemName,
+      rarity: rarities[i === 0 ? rank : Math.max(0, rank - count + i)],
+      weight: Math.max(1, Math.round(spec.weight * share)), value: Math.round(spec.value * share) };
+    return { item, slotId: id, revealed: false, taken: false, revealProgress: 0 };
+  });
 }
 
 export function toast(events: GameEvent[], message: string, tone: ToastTone = 'info') {
@@ -67,7 +126,8 @@ export class HeistSystems {
   private wasHeld = false;
   private damagedStores = new Set<string>();
   constructor(private s: GameSnapshot, private boxes: readonly AABB[], private open: Set<string>,
-              private police: PoliceAI, private events: GameEvent[]) {
+              private police: PoliceAI, private events: GameEvent[],
+              readonly containers = new Map<string, ContainerSlot[]>()) {
     for (const b of boxes) {
       if (b.tag === 'glass' && b.dynamicId && open.has(b.dynamicId) && b.buildingId)
         this.damagedStores.add(b.buildingId);
@@ -86,7 +146,7 @@ export class HeistSystems {
     p.isMasked = !p.isMasked;
     this.events.push({ type: 'mask_toggle', isMasked: p.isMasked });
     toast(this.events, p.isMasked ? 'マスク装着！ 目撃者に注意' : 'マスクを外した');
-    if (!p.isMasked) return;
+    if (!p.isMasked || this.s.currentMap !== 'city') return;
     p.isCriminal = true;
     let witnessed = false;
     for (const n of npcs) {
@@ -112,8 +172,7 @@ export class HeistSystems {
     this.s.smokeClouds = smokeClouds.filter(c => c.remainingSec > 1e-8);
     p.shoutCooldown = Math.max(0, p.shoutCooldown - dt);
     p.subduePrompt = null;
-    if (input.suppressorTogglePressed && p.ownedTools.includes('suppressor'))
-      p.suppressorAttached = !p.suppressorAttached;
+    if (this.s.phase === 'looting') return;
     if (!p.inVehicleId && input.smokePressed && p.smokeCount > 0) {
       const dir = forward(p.yaw);
       const wall = raycastAABB(eye(p), dir, 4, this.boxes, this.open);
@@ -122,6 +181,7 @@ export class HeistSystems {
       this.s.smokeClouds.push({ id: 'smoke_' + this.s.elapsedSec, pos, radius: 5.5, maxSec: 12, remainingSec: 12 });
       this.events.push({ type: 'smoke_deployed', pos });
     }
+    if (this.s.currentMap !== 'city') return;
     const shout = !p.inVehicleId && input.shoutPressed && p.shoutCooldown <= 1e-8;
     let affectedCount = 0;
     const head = eye(p);
@@ -203,7 +263,7 @@ export class HeistSystems {
         n.alarmProgress = 0;
         continue;
       }
-      const robbed = nodes.some(node => node.buildingId === n.buildingId && node.status === 'looted');
+      const robbed = nodes.some(node => node.buildingId === n.buildingId && (node.status === 'looted' || this.containers.has(node.id)));
       n.alerted = robbed || this.damagedStores.has(n.buildingId) || (local && p.isMasked &&
         hasLineOfSight(elevated(n.pos, 1.52), head, this.boxes, this.open, 0, this.s.smokeClouds));
       if (n.alerted && !this.s.alarms[n.buildingId]) {
@@ -269,53 +329,107 @@ export class HeistSystems {
         this.events.push({ type: 'breaker_tripped', buildingId, pos, durationSec: 45 });
         return;
       }
-      case 'launder_fast':
-      case 'launder_risky': {
-        const dirtySpent = Math.min(EXCHANGE_CHUNK, p.dirtyCash), feeRate = spec.feeRate ?? 0.15;
-        const cleanGained = Math.floor(dirtySpent * (1 - feeRate));
-        p.dirtyCash -= dirtySpent;
-        p.cleanCash += cleanGained;
-        stats.totalCleanEarned += cleanGained;
-        updateRank(stats);
-        this.events.push({ type: 'laundered', pos, dirtySpent, cleanGained, feeRate });
-        toast(this.events, p.dirtyCash > 0
-          ? '資金洗浄 +' + dollars(cleanGained) + ' (残り闇資金 ' + dollars(p.dirtyCash) + ')'
-          : '全額洗浄完了！ +' + dollars(cleanGained), 'success');
+      case 'home_stash':
+      case 'home_safe':
+      case 'home_bed':
+        this.s.inventoryHomeAccess = true;
+        this.s.phase = 'inventory';
         return;
-      }
+      case 'home_jukebox':
+        p.jukeboxPlaying = !p.jukeboxPlaying;
+        toast(this.events, p.jukeboxPlaying ? 'ジュークボックス再生中' : '再生停止');
+        return;
+      case 'home_bar':
+        p.barBuffRemainingSec = 300;
+        p.stamina = p.maxStamina = 125;
+        toast(this.events, 'スタミナ +25%（5分間）', 'success');
+        return;
+      case 'casino_slots':
+      case 'casino_blackjack':
+      case 'casino_roulette':
+        enterCasinoStation(this.s, spec.type === 'casino_slots' ? 'slots' :
+          spec.type === 'casino_blackjack' ? 'blackjack' : 'roulette');
+        return;
       case 'fence':
       case 'fence_premium': {
         const { count, earned } = sellBatch(p, spec.type === 'fence_premium', stats);
         this.events.push({ type: 'fence_sold', count, earned, pos });
         toast(this.events, p.lootValue > 0
           ? '故買屋に売却 +' + dollars(earned) + ' (残り盗品 ' + dollars(p.lootValue) + ')'
-          : 'すべて売却完了！ 闇資金 +' + dollars(earned), 'success');
+          : 'すべて売却完了！ +' + dollars(earned), 'success');
         return;
       }
     }
-    const { id, itemName: name, value, weight, buildingId } = spec;
-    if (spec.type === 'jewelry_case') this.events.push({ type: 'glass_shatter', pos });
-    if (spec.type === 'safe' && !p.ownedTools.includes('lockpick')) this.police.noise(pos, 26, 10);
-    p.lootBag.push({ nodeId: id, name, value, weight, category: spec.itemCategory! });
-    p.lootValue += value;
-    p.lootWeight += weight;
+    if (!spec.itemCategory) return;
+    let slots = this.containers.get(node.id);
+    if (!slots) {
+      slots = buildSlots(spec, this.s.elapsedSec);
+      this.containers.set(node.id, slots);
+      if (spec.type === 'jewelry_case') this.events.push({ type: 'glass_shatter', pos });
+      if (spec.type === 'safe' && !p.ownedTools.includes('lockpick')) this.police.noise(pos, 26, 10);
+    }
     p.isCriminal = true;
-    if (buildingId) stats.buildingsHit[buildingId] = true;
-    node.status = 'looted';
-    node.progress = 1;
-    this.events.push({ type: 'loot_grabbed', name, value, pos });
-    toast(this.events, name + ' +$' + value.toLocaleString('en-US'), 'success');
+    p.moveSpeedRatio = 0;
+    const activeSlotIndex = slots.findIndex(slot => !slot.revealed);
+    this.s.activeContainer = { nodeId: node.id, label: spec.label, slots, activeSlotIndex, allRevealed: activeSlotIndex < 0 };
+    this.s.phase = 'looting';
+  }
+
+  search(dt: number) {
+    for (const node of this.s.nodes) if (node.status === 'drilling') this.drill(node, dt);
+    const c = this.s.activeContainer;
+    if (!c || c.allRevealed) return;
+    const slot = c.slots[c.activeSlotIndex];
+    slot.revealProgress += dt / revealSeconds[slot.item.rarity];
+    if (slot.revealProgress < 1 - 1e-8) return;
+    slot.revealProgress = 1;
+    slot.revealed = true;
+    this.events.push({ type: 'loot_revealed', pos: { ...nodeSpecs.get(c.nodeId)!.pos }, item: { ...slot.item } });
+    c.activeSlotIndex = c.slots.findIndex(s => !s.revealed);
+    c.allRevealed = c.activeSlotIndex < 0;
+  }
+
+  take(slotId?: string) {
+    const { activeContainer: c, player: p, stats } = this.s;
+    if (!c || this.s.phase !== 'looting') return;
+    const node = this.s.nodes.find(n => n.id === c.nodeId)!;
+    let full = false;
+    for (const slot of c.slots) {
+      if (slot.taken || !slot.revealed || (slotId !== undefined && slot.slotId !== slotId)) continue;
+      const { name, weight, value } = slot.item;
+      if (p.lootWeight + weight > p.maxLootWeight) { full = true; continue; }
+      slot.taken = true;
+      p.lootBag.push({ ...slot.item });
+      weighBag(p);
+      if (node.buildingId) stats.buildingsHit[node.buildingId] = true;
+      this.events.push({ type: 'loot_grabbed', name, value, pos: { ...node.pos } });
+    }
+    if (full) toast(this.events, 'バッグの容量不足！', 'warning');
+    if (c.slots.every(s => s.taken)) {
+      node.status = 'looted';
+      node.progress = 1;
+      this.close();
+    }
+  }
+
+  close() {
+    if (this.s.phase !== 'looting') return;
+    this.s.activeContainer = null;
+    this.s.phase = 'playing';
+    this.wasHeld = false;
   }
 
   private blocked(spec: HeistNodeSpec) {
     const p = this.s.player;
     if (spec.type === 'vault_door' && !p.ownedTools.includes('mini_drill') && !p.ownedTools.includes('quiet_drill'))
       return 'ミニドリルが必要 (隠れ家の闇市場PCで $2,800)';
-    if (spec.requiresMask && !p.isMasked) return isFence(spec.type) || isLaundry(spec.type)
+    if (spec.requiresMask && !p.isMasked) return isFence(spec.type)
       ? '[M] マスクを装着しないと換金できない' : '[M] でマスクを装着';
-    if (spec.weight + p.lootWeight > p.maxLootWeight) return 'バッグの容量不足！ 埠頭で売却しよう';
+    if (this.s.raid.active && !spec.itemCategory) return '襲撃中は使用できません';
+    if (spec.type === 'home_safe' && !p.hasHomeSafe) return 'おうち金庫を購入しよう';
+    if ((spec.type === 'home_bar' || spec.type === 'home_jukebox') && !p.upgrades.includes(spec.type))
+      return '闇市場PCで購入しよう';
     if (isFence(spec.type) && !p.lootBag.length) return '売却できる戦利品がない';
-    if (isLaundry(spec.type) && !p.dirtyCash) return '洗浄する資金がない';
   }
 
   interact(input: InputState, dt: number): MapId | null {
@@ -324,7 +438,7 @@ export class HeistSystems {
     this.wasHeld = input.interactHeld;
     let justJammed = false;
     this.s.activeInteraction = null;
-    if (this.s.currentMap === 'home' && p.inVehicleId && p.pos.z > 6) return 'city';
+    if (this.s.currentMap === 'home' && p.inVehicleId && !this.s.raid.active && p.pos.z > 6) return 'city';
     let best: HeistNodeState | undefined, nearest = Infinity;
     for (const node of nodes) {
       if (node.status === 'drilling') {
@@ -337,7 +451,7 @@ export class HeistSystems {
       if (d > spec.radius || (spec.buildingId && spec.buildingId !== p.activeBuildingId)) continue;
       if (node.type === 'extract_gate') {
         this.s.stats.heistsCompleted++;
-        this.events.push({ type: 'extracted', pos: { ...p.pos }, laundered: 0, lootSold: 0 });
+        this.events.push({ type: 'extracted', pos: { ...p.pos }, cashCarried: p.cash, lootCount: p.lootBag.length });
         return 'home';
       }
       if (d >= nearest || (p.inVehicleId && node.type !== 'depart_city')) continue;
@@ -373,13 +487,15 @@ export class HeistSystems {
     }
     const hasLockpick = p.ownedTools.includes('lockpick');
     let duration = spec.durationSec;
-    if (hasLockpick && spec.type === 'safe') duration = 3;
+    if (spec.type === 'safe') duration = this.containers.has(spec.id) ? 0 : hasLockpick ? 3 : 8;
     if (hasLockpick && spec.type === 'back_door') duration = 3.8;
     if (pressed || (input.interactHeld && duration > 0)) {
       node.status = 'active';
       node.progress = duration ? node.progress + dt / duration : 1;
       if (node.progress >= 1 - 1e-8) {
-        if (node.type === 'depart_city') return 'city';
+        if (node.type === 'depart_city' || node.type === 'exit_casino_city') return 'city';
+        if (node.type === 'home_to_casino' || node.type === 'enter_casino') return 'casino';
+        if (node.type === 'exit_casino_home') return 'home';
         this.collect(node, spec);
         return null;
       }
@@ -389,16 +505,31 @@ export class HeistSystems {
     }
     let hint = duration ? '[E] 長押し ' + duration.toFixed(1) + '秒' : '[E] 使う';
     if (node.type === 'back_door') hint += hasLockpick ? ' (ロックピック)' : ' (素手でピッキング)';
-    if (isFence(node.type) || isLaundry(node.type)) {
-      hint += ' ' + dollars(EXCHANGE_CHUNK) + 'ずつ (残り ' + dollars(isFence(node.type) ? p.lootValue : p.dirtyCash) + ')';
+    if (isFence(node.type)) {
+      hint += ' ' + dollars(EXCHANGE_CHUNK) + 'ずつ (残り ' + dollars(p.lootValue) + ')';
     }
     this.s.activeInteraction = { ...prompt, progress: node.progress, status: node.progress ? 'progress' : 'prompt', hint };
     return null;
   }
 }
 
-const saveKey = 'rob-run.looty-bay.v2';
-export interface SaveData { world: GameSnapshot; weapons: Record<'pistol' | 'smg', WeaponRuntimeState> }
+const saveKey = 'rob-run.looty-bay.v4';
+export interface RaidRuntime {
+  paths: Record<string, { stage: number; cooldown: number }>;
+  carrier: string | null;
+  stolenItem: LootItem | null;
+  escapedCash: number;
+  escaped: boolean;
+  turretDelay: number;
+  wakeHour: number | null;
+}
+export interface SaveData {
+  world: GameSnapshot;
+  bjDealDelay?: number;
+  weapons: Record<Exclude<WeaponId, 'none'>, WeaponRuntimeState>;
+  containers: [string, ContainerSlot[]][];
+  raidRuntime: RaidRuntime;
+}
 
 export function saveGame(data: SaveData | null) {
   try {
@@ -415,31 +546,67 @@ export function readSave(): SaveData | null {
     const data = JSON.parse(localStorage.getItem(saveKey) ?? 'null') as SaveData | null;
     if (!data) return null;
     const { world: s, weapons } = data;
-    if (s.currentMap !== 'home' && s.currentMap !== 'city') return null;
-    const layout = s.currentMap === 'home' ? HOME_LAYOUT : CITY_LAYOUT;
-    // v2 saves predate storefront damage, rear doors and timed exchanges.
-    if (s.brokenGlassIds === undefined) {
-      s.brokenGlassIds = [];
-      for (const spec of layout.heistNodes) {
-        if (spec.type === 'back_door') s.nodes.push(makeNode(spec));
-        if (isFence(spec.type) || isLaundry(spec.type)) {
-          const node = s.nodes.find(n => n.id === spec.id);
-          if (node) Object.assign(node, makeNode(spec));
-        }
-      }
+    const p = s.player;
+    const layout = s.currentMap === 'home' ? HOME_LAYOUT : s.currentMap === 'city' ? CITY_LAYOUT :
+      s.currentMap === 'casino' ? CASINO_LAYOUT : null;
+    if (!layout || !s.time || !s.raid || !s.casino || !data.raidRuntime?.paths ||
+        !Number.isFinite(s.time.hour) || s.time.hour < 0 || s.time.hour >= 24 ||
+        !Number.isInteger(s.time.dayCount) || s.time.dayCount < 1 ||
+        !Number.isFinite(s.elapsedSec) || !Number.isFinite(s.stats.totalCashEarned) ||
+        !s.stats.buildingsHit || !s.alarms || !s.camera || !p.vel ||
+        (s.raid.active && s.currentMap !== 'home') || (s.casino.bjActive && s.currentMap !== 'casino') ||
+        !Array.isArray(s.casino.bjDealerHand) || !Array.isArray(s.casino.bjPlayerHand) ||
+        !Array.isArray(s.casino.slotsReels) || s.casino.slotsReels.length !== 3 ||
+        ![p.pos.x,p.pos.y,p.pos.z,p.cash,p.vaultCash,p.hp,s.raid.barricadeHp].every(Number.isFinite) ||
+        p.cash < 0 || p.vaultCash < 0 || ![0,1,2].includes(p.carTuning.engineTier) ||
+        ![p.ownedTools,p.ownedWeapons,p.ownedBusinesses,p.upgrades,p.lootBag,p.homeStash,
+          s.smokeClouds,s.vehicles,s.npcs,s.nodes,s.cameras,s.brokenGlassIds,data.containers].every(Array.isArray))
+      return null;
+    const validItem = (item: LootItem) => typeof item.id === 'string' && Object.hasOwn(revealSeconds, item.rarity) &&
+      Number.isFinite(item.value) && item.value > 0 && Number.isFinite(item.weight) && item.weight > 0;
+    if (p.ownedWeapons.some(id => !Object.hasOwn(weapons, id)) ||
+        !p.ownedWeapons.includes(p.equippedWeapon) ||
+        p.ownedBusinesses.some(id => !SHOP_CATALOG.some(item => item.category === 'business' && item.id === id)) ||
+        (p.inVehicleId && !s.vehicles.some(v => v.kind === 'getaway' && v.id === p.inVehicleId && v.driver === 'player')) ||
+        s.smokeClouds.some(cloud => !cloud.pos || !Number.isFinite(cloud.remainingSec)) ||
+        s.npcs.some(n => {
+          if (n.role !== 'raider') return false;
+          const path = data.raidRuntime.paths[n.id];
+          return !s.raid.active || !path || !Number.isInteger(path.stage) || path.stage < 0 || path.stage > 7 ||
+            !Number.isFinite(path.cooldown);
+        }) ||
+        ![...p.lootBag, ...p.homeStash].every(validItem) ||
+        data.containers.some(([id, slots]) => !nodeSpecs.get(id)?.itemCategory || !Array.isArray(slots) ||
+          slots.length < 2 || slots.length > 4 || slots.some(slot => !validItem(slot.item) ||
+            slot.item.nodeId !== id || !Number.isFinite(slot.revealProgress))) ||
+        !(['pistol','smg','shotgun','rifle'] as const).every(id => weapons[id]?.id === id &&
+          Number.isFinite(weapons[id].magAmmo) && Number.isFinite(weapons[id].reserveAmmo)) ||
+        p.equippedWeapon === 'none' || !Object.hasOwn(weapons, p.equippedWeapon) ||
+        s.brokenGlassIds.some(id => !layout.enterableBuildings.some(b => b.walls.some(w => w.isGlass && w.glassId === id))) ||
+        (s.currentMap !== 'casino' && !s.vehicles.some(v => v.kind === 'getaway')) ||
+        s.vehicles.some(v => !v.pos || !v.tuning) ||
+        s.npcs.some(n => !n.pos || (n.seatedInVehicleId && !s.vehicles.some(v =>
+          v.id === n.seatedInVehicleId && v.occupantDriverId === n.id))) ||
+        s.nodes.length !== layout.heistNodes.length || !layout.heistNodes.every(spec =>
+          s.nodes.some(n => n.id === spec.id && n.type === spec.type && n.pos)) ||
+        !s.cameras.every(c => cameraSpecs.has(c.id) && c.pos) ||
+        s.cameras.length !== (s.currentMap === 'city' ? cameraSpecs.size : 0)) return null;
+    // Original v4 hands were already dealt. Keep the wager and resume at the player's decision.
+    const old = s.casino;
+    s.casino = { ...newCasino(), ...old };
+    const c = s.casino;
+    if (!old.bjPhase && c.bjActive) {
+      c.activeGame = 'blackjack';
+      c.bjPhase = 'player_turn';
     }
-    if (!Array.isArray(s.brokenGlassIds) || s.brokenGlassIds.some(id =>
-      !layout.enterableBuildings.some(b => b.walls.some(w => w.isGlass && w.glassId === id)))) return null;
-    if (!Number.isFinite(s.player.pos.x) || !Number.isFinite(s.player.pos.z) || !Number.isFinite(s.player.cleanCash) ||
-        !s.stats.buildingsHit || !Number.isFinite(s.stats.totalCleanEarned) ||
-        ![0, 1, 2].includes(s.player.carTuning.engineTier) ||
-        !weapons.smg || !weapons.pistol || !s.vehicles.some(v => v.kind === 'getaway') ||
-        !Array.isArray(s.npcs) || !Array.isArray(s.smokeClouds) || !s.alarms || !s.camera || !Array.isArray(s.player.lootBag) ||
-        s.npcs.some(n => n.seatedInVehicleId && !s.vehicles.some(v =>
-          v.id === n.seatedInVehicleId && v.occupantDriverId === n.id)) ||
-        !s.nodes.every(n => nodeSpecs.has(n.id)) || !s.cameras.every(c => cameraSpecs.has(c.id)) ||
-        s.nodes.length !== layout.heistNodes.length || !layout.heistNodes.every(spec => s.nodes.some(n => n.id === spec.id)) ||
-        s.cameras.length !== (s.currentMap === 'home' ? 0 : cameraSpecs.size)) return null;
+    if (!old.bjPlayerCardAnim) c.bjPlayerCardAnim = c.bjPlayerHand.map(() => 1);
+    if (!old.bjDealerCardAnim) c.bjDealerCardAnim = c.bjDealerHand.map(() => 1);
+    if (!old.bjPhase && c.bjDealerHand.length) {
+      c.bjDealerHoleHidden = c.bjActive;
+      c.bjHoleFlipProgress = c.bjActive ? 0 : 1;
+      c.bjDealerVisibleTotal = c.bjActive ? c.bjDealerHand[0].value : c.bjDealerTotal;
+    }
+    weighBag(p);
     return data;
   } catch { return null; }
 }

@@ -14,15 +14,15 @@ import type {
 } from '../types/contracts';
 
 /* ============================================================================
- * MAP 1: HOME SAFEHOUSE & GARAGE (Preparation Only — No Laundering!)
- * Playable: X in [-22, 22], Z in [-18, 18]
+ * MAP 1: HOME SAFEHOUSE & GARAGE (Shack → Modern House → Coastal Villa!)
+ * Playable: X in [-24, 24], Z in [-20, 22]
  * ============================================================================ */
 
 export const HOME_WORLD_BOUNDS = {
-  minX: -22,
-  maxX: 22,
-  minZ: -18,
-  maxZ: 18
+  minX: -24,
+  maxX: 24,
+  minZ: -20,
+  maxZ: 22
 } as const;
 
 export const HOME_PLAYER_SPAWN = {
@@ -32,9 +32,27 @@ export const HOME_PLAYER_SPAWN = {
 
 export const HOME_CAR_SPAWN = {
   pos: { x: 8, y: 0, z: -2.5 } as Vec3,
-  /** Math.PI faces +Z (South) straight out the open garage bay. */
   yaw: Math.PI
 };
+
+/** Front yard defensive barricade (blocks raiders while barricadeHp > 0; dynamicId: 'home_barricade'). */
+export const HOME_BARRICADE_SPEC = {
+  id: 'home_barricade',
+  minX: -14,
+  maxX: 14,
+  minZ: 4.9,
+  maxZ: 5.5,
+  height: 2.2
+} as const;
+
+export const HOME_RAIDER_SPAWNS: Vec3[] = [
+  { x: -12, y: 0, z: 18 },
+  { x: -6, y: 0, z: 19 },
+  { x: 0, y: 0, z: 19 },
+  { x: 6, y: 0, z: 18.5 },
+  { x: 11, y: 0, z: 18 },
+  { x: -16, y: 0, z: 15 }
+];
 
 const HOME_HOUSE_WALLS: WallSegment[] = [
   // North exterior wall
@@ -47,7 +65,7 @@ const HOME_HOUSE_WALLS: WallSegment[] = [
   { x1: -14, z1: 4, x2: -8, z2: 4, height: 4.4, thickness: 0.5, hasWindow: true },
   { x1: -4, z1: 4, x2: 4, z2: 4, height: 4.4, thickness: 0.5 },
   { x1: 12, z1: 4, x2: 14, z2: 4, height: 4.4, thickness: 0.5 },
-  // Interior wall separating Living Room and Garage (full height, doorway Z in [-5, -1])
+  // Interior wall separating Living Room and Garage (doorway Z in [-5, -1])
   { x1: 2, z1: -10, x2: 2, z2: -5, height: 4.4, thickness: 0.45 },
   { x1: 2, z1: -1, x2: 2, z2: 4, height: 4.4, thickness: 0.45 }
 ];
@@ -60,10 +78,10 @@ const HOME_ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
     tier: 0,
     bounds: { minX: -14, maxX: 14, minZ: -10, maxZ: 4 },
     height: 4.4,
-    floorColor: 0xb99d79,
-    wallColor: 0xefe2cc,
-    accentColor: 0xd46a43,
-    roofColor: 0x6f4a3a,
+    floorColor: 0x8d7253,
+    wallColor: 0xd8c5a8,
+    accentColor: 0xb85c3d,
+    roofColor: 0x5c4234,
     doorCenter: { x: -6, y: 0, z: 4 },
     doorFacing: 'S',
     walls: HOME_HOUSE_WALLS,
@@ -87,7 +105,7 @@ const HOME_HEIST_NODES: HeistNodeSpec[] = [
     buildingId: 'home_house',
     pos: { x: -10, y: 1.0, z: -6.5 },
     radius: 2.8,
-    label: '闇市場ノートPC (装備・武器購入)',
+    label: '闇市場ノートPC (武器・家・金庫・投資)',
     itemName: '闇市場PC',
     value: 0,
     weight: 0,
@@ -101,8 +119,64 @@ const HOME_HEIST_NODES: HeistNodeSpec[] = [
     buildingId: 'home_house',
     pos: { x: 12.2, y: 1.0, z: -6.5 },
     radius: 3.4,
-    label: 'ガレージ整備台 (逃走車アップグレード)',
+    label: 'ガレージ整備台 (逃走車チューニング)',
     itemName: 'ガレージ整備台',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'home_safe_node',
+    type: 'home_safe',
+    buildingId: 'home_house',
+    pos: { x: -12.2, y: 0.85, z: -2.6 },
+    radius: 2.8,
+    label: 'おうち金庫 (お金の安全保管・引き出し)',
+    itemName: 'おうち金庫',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'home_bed',
+    type: 'home_bed',
+    buildingId: 'home_house',
+    pos: { x: -11.2, y: 0.7, z: 0.8 },
+    radius: 2.9,
+    label: 'ベッド (朝まで寝る / 深夜襲撃を待つ)',
+    itemName: 'ベッド',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'home_jukebox_node',
+    type: 'home_jukebox',
+    buildingId: 'home_house',
+    pos: { x: -1.4, y: 1.0, z: -8.6 },
+    radius: 2.6,
+    label: 'ジュークボックス (BGM再生/停止)',
+    itemName: 'ジュークボックス',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'home_bar_node',
+    type: 'home_bar',
+    buildingId: 'home_house',
+    pos: { x: -6.8, y: 1.0, z: -8.6 },
+    radius: 2.6,
+    label: 'プライベートバー (スタミナ+25%バフ)',
+    itemName: 'バー',
     value: 0,
     weight: 0,
     durationSec: 0,
@@ -112,10 +186,23 @@ const HOME_HEIST_NODES: HeistNodeSpec[] = [
   {
     id: 'home_depart',
     type: 'depart_city',
-    pos: { x: 8, y: 0, z: 6.2 },
+    pos: { x: 8, y: 0, z: 7.4 },
     radius: 4.2,
     label: 'Looty Bayへ出撃 (街マップへ)',
     itemName: '街へ出撃',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'home_to_casino',
+    type: 'home_to_casino',
+    pos: { x: -6, y: 0, z: 7.4 },
+    radius: 3.4,
+    label: 'Golden Palm カジノへ行く',
+    itemName: 'カジノへ',
     value: 0,
     weight: 0,
     durationSec: 0,
@@ -128,14 +215,167 @@ export const HOME_LAYOUT = {
   worldBounds: HOME_WORLD_BOUNDS,
   playerSpawn: HOME_PLAYER_SPAWN,
   getawayCarSpawn: HOME_CAR_SPAWN,
-  roads: [{ id: 'home_driveway', minX: 4, maxX: 12, minZ: 4, maxZ: 18, orientation: 'NS' }] as RoadRect[],
+  barricadeSpec: HOME_BARRICADE_SPEC,
+  raiderSpawns: HOME_RAIDER_SPAWNS,
+  roads: [{ id: 'home_driveway', minX: 4, maxX: 12, minZ: 4, maxZ: 22, orientation: 'NS' }] as RoadRect[],
   enterableBuildings: HOME_ENTERABLE_BUILDINGS,
   decorativeBuildings: [] as DecorativeBuildingSpec[],
   heistNodes: HOME_HEIST_NODES
 } as const;
 
 /* ============================================================================
- * MAP 2: LOOTY BAY CITY (Expanded 420m × 360m Open World)
+ * MAP 2: GOLDEN PALM CASINO (Dedicated 3rd Map — Gambling Hall!)
+ * Playable: X in [-24, 24], Z in [-20, 20]
+ * ============================================================================ */
+
+export const CASINO_WORLD_BOUNDS = {
+  minX: -24,
+  maxX: 24,
+  minZ: -20,
+  maxZ: 20
+} as const;
+
+export const CASINO_PLAYER_SPAWN = {
+  pos: { x: 0, y: 0, z: 12 } as Vec3,
+  yaw: 0
+};
+
+const CASINO_WALLS: WallSegment[] = [
+  { x1: -20, z1: -16, x2: 20, z2: -16, height: 6.8, thickness: 0.6 },
+  { x1: -20, z1: -16, x2: -20, z2: 16, height: 6.8, thickness: 0.6 },
+  { x1: 20, z1: -16, x2: 20, z2: 16, height: 6.8, thickness: 0.6 },
+  // South entrance X in [-3.5, 3.5]
+  { x1: -20, z1: 16, x2: -3.5, z2: 16, height: 6.8, thickness: 0.6, isGlass: true, glassId: 'glass_casino_0' },
+  { x1: 3.5, z1: 16, x2: 20, z2: 16, height: 6.8, thickness: 0.6, isGlass: true, glassId: 'glass_casino_1' }
+];
+
+const CASINO_BUILDINGS: EnterableBuildingSpec[] = [
+  {
+    id: 'casino_hall',
+    name: 'Golden Palm Casino',
+    displaySign: 'GOLDEN PALM CASINO',
+    tier: 0,
+    bounds: { minX: -20, maxX: 20, minZ: -16, maxZ: 16 },
+    height: 6.8,
+    floorColor: 0x3b1219,
+    wallColor: 0x241620,
+    accentColor: 0xf5b942,
+    roofColor: 0x160f14,
+    doorCenter: { x: 0, y: 0, z: 16 },
+    doorFacing: 'S',
+    walls: CASINO_WALLS,
+    interiorProps: [
+      { kind: 'rug', pos: { x: 0, y: 0.02, z: 2 }, size: { x: 26, y: 0.04, z: 18 }, color: 0x6f111c, solid: false },
+      { kind: 'slot_bank', pos: { x: -13.5, y: 1.0, z: -2 }, size: { x: 1.8, y: 2.0, z: 9.0 }, color: 0x2b1d2e, solid: true },
+      { kind: 'bj_table', pos: { x: 0, y: 0.5, z: -6.5 }, size: { x: 4.8, y: 1.0, z: 2.4 }, color: 0x156b43, solid: true },
+      { kind: 'roulette_table', pos: { x: 12.5, y: 0.5, z: -2 }, size: { x: 3.2, y: 1.0, z: 6.2 }, color: 0x115e3b, solid: true },
+      { kind: 'bar_counter', pos: { x: 0, y: 0.58, z: -13.5 }, size: { x: 12.0, y: 1.16, z: 1.4 }, color: 0x4b2c20, solid: true },
+      { kind: 'pillar', pos: { x: -9, y: 3.4, z: 8 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: 9, y: 3.4, z: 8 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: -9, y: 3.4, z: -9 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: 9, y: 3.4, z: -9 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true }
+    ]
+  }
+];
+
+const CASINO_NODES: HeistNodeSpec[] = [
+  {
+    id: 'casino_slots',
+    type: 'casino_slots',
+    buildingId: 'casino_hall',
+    pos: { x: -11.2, y: 1.0, z: -2 },
+    radius: 3.4,
+    label: 'スロットマシン (最大25倍!)',
+    itemName: 'スロット',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_blackjack',
+    type: 'casino_blackjack',
+    buildingId: 'casino_hall',
+    pos: { x: 0, y: 1.0, z: -4.2 },
+    radius: 3.4,
+    label: 'ブラックジャック 21',
+    itemName: 'ブラックジャック',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_roulette',
+    type: 'casino_roulette',
+    buildingId: 'casino_hall',
+    pos: { x: 9.8, y: 1.0, z: -2 },
+    radius: 3.4,
+    label: 'ハイローラールーレット (最大14倍!)',
+    itemName: 'ルーレット',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_exit_city',
+    type: 'exit_casino_city',
+    buildingId: 'casino_hall',
+    pos: { x: -2.4, y: 0, z: 14.5 },
+    radius: 2.8,
+    label: 'Looty Bay 街マップへ戻る',
+    itemName: '街へ戻る',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_exit_home',
+    type: 'exit_casino_home',
+    buildingId: 'casino_hall',
+    pos: { x: 2.4, y: 0, z: 14.5 },
+    radius: 2.8,
+    label: 'おうちへ帰る',
+    itemName: 'おうちへ',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  }
+];
+
+const CASINO_NPCS: NpcSpawnSpec[] = [
+  { id: 'dealer_bj', role: 'dealer', buildingId: 'casino_hall', pos: { x: 0, y: 0, z: -8.6 }, yaw: Math.PI },
+  { id: 'dealer_roulette', role: 'dealer', buildingId: 'casino_hall', pos: { x: 15.0, y: 0, z: -2 }, yaw: Math.PI / 2 },
+  { id: 'dealer_bar', role: 'dealer', buildingId: 'casino_hall', pos: { x: 0, y: 0, z: -14.9 }, yaw: Math.PI },
+  { id: 'guest_1', role: 'civilian', buildingId: 'casino_hall', pos: { x: -6, y: 0, z: 4 }, yaw: -1.1 },
+  { id: 'guest_2', role: 'civilian', buildingId: 'casino_hall', pos: { x: 5.5, y: 0, z: 3 }, yaw: 1.2 },
+  { id: 'guest_3', role: 'civilian', buildingId: 'casino_hall', pos: { x: -10.5, y: 0, z: -4.2 }, yaw: Math.PI / 2 },
+  { id: 'guest_4', role: 'civilian', buildingId: 'casino_hall', pos: { x: -10.5, y: 0, z: 1.5 }, yaw: Math.PI / 2 },
+  { id: 'guest_5', role: 'civilian', buildingId: 'casino_hall', pos: { x: 9.2, y: 0, z: -4.5 }, yaw: -Math.PI / 2 },
+  { id: 'guest_6', role: 'civilian', buildingId: 'casino_hall', pos: { x: 4.5, y: 0, z: -11 }, yaw: 0 },
+  { id: 'guest_7', role: 'civilian', buildingId: 'casino_hall', pos: { x: -4.5, y: 0, z: -11 }, yaw: 0 }
+];
+
+export const CASINO_LAYOUT = {
+  worldBounds: CASINO_WORLD_BOUNDS,
+  playerSpawn: CASINO_PLAYER_SPAWN,
+  roads: [] as RoadRect[],
+  enterableBuildings: CASINO_BUILDINGS,
+  decorativeBuildings: [] as DecorativeBuildingSpec[],
+  heistNodes: CASINO_NODES,
+  npcSpawns: CASINO_NPCS
+} as const;
+
+/* ============================================================================
+ * MAP 3: LOOTY BAY CITY (Bustling 420m × 360m Open World)
  * Playable: X in [-210, 210], Z in [-185, 175]
  * ============================================================================ */
 
@@ -148,13 +388,17 @@ export const WORLD_BOUNDS = {
 
 export const PLAYER_SPAWN = {
   pos: { x: -174, y: 0, z: 23.5 } as Vec3,
-  /** -Math.PI / 2 faces +X (East) straight down Midtown St. */
   yaw: -Math.PI / 2
 };
 
 export const GETAWAY_CAR_SPAWN = {
   pos: { x: -178, y: 0, z: 20 } as Vec3,
   yaw: -Math.PI / 2
+};
+
+export const CASINO_PLAZA_RETURN = {
+  pos: { x: 0, y: 0, z: 123 } as Vec3,
+  yaw: 0
 };
 
 export const POLICE_PRECINCT_SPAWNS: Array<{ pos: Vec3; yaw: number }> = [
@@ -168,16 +412,28 @@ export const INITIAL_PATROL_CRUISERS: Array<{ id: string; pos: Vec3; yaw: number
   { id: 'police_car_1', pos: { x: -140, y: 0, z: -70 }, yaw: -Math.PI / 2, startWaypoint: 'wp_u_2' },
   { id: 'police_car_2', pos: { x: 50, y: 0, z: -161 }, yaw: Math.PI / 2, startWaypoint: 'wp_n_2' },
   { id: 'police_car_3', pos: { x: 140, y: 0, z: 20 }, yaw: Math.PI, startWaypoint: 'wp_c_4' },
-  { id: 'police_car_4', pos: { x: -50, y: 0, z: 113 }, yaw: -Math.PI / 2, startWaypoint: 'wp_c_3' }
+  { id: 'police_car_4', pos: { x: -50, y: 0, z: 113 }, yaw: -Math.PI / 2, startWaypoint: 'wp_c_3' },
+  { id: 'police_car_5', pos: { x: -50, y: 0, z: -70 }, yaw: 0, startWaypoint: 'wp_n_2' }
+];
+
+export const INITIAL_CIVILIAN_CARS: Array<{ id: string; pos: Vec3; yaw: number; startWaypoint: string; colorHex: number }> = [
+  { id: 'civ_car_1', pos: { x: -100, y: 0, z: 20 }, yaw: -Math.PI / 2, startWaypoint: 'wp_m_2', colorHex: 0x2563eb },
+  { id: 'civ_car_2', pos: { x: 10, y: 0, z: 20 }, yaw: Math.PI / 2, startWaypoint: 'wp_m_2', colorHex: 0x10b981 },
+  { id: 'civ_car_3', pos: { x: 95, y: 0, z: -70 }, yaw: -Math.PI / 2, startWaypoint: 'wp_u_4', colorHex: 0xf59e0b },
+  { id: 'civ_car_4', pos: { x: -100, y: 0, z: -70 }, yaw: Math.PI / 2, startWaypoint: 'wp_u_1', colorHex: 0xe2e8f0 },
+  { id: 'civ_car_5', pos: { x: 50, y: 0, z: 65 }, yaw: 0, startWaypoint: 'wp_m_3', colorHex: 0xec4899 },
+  { id: 'civ_car_6', pos: { x: -140, y: 0, z: 65 }, yaw: Math.PI, startWaypoint: 'wp_c_1', colorHex: 0x6366f1 },
+  { id: 'civ_car_7', pos: { x: 140, y: 0, z: -115 }, yaw: 0, startWaypoint: 'wp_n_4', colorHex: 0x14b8a6 },
+  { id: 'civ_car_8', pos: { x: -95, y: 0, z: 113 }, yaw: -Math.PI / 2, startWaypoint: 'wp_c_2', colorHex: 0xf97316 },
+  { id: 'civ_car_9', pos: { x: 95, y: 0, z: 113 }, yaw: Math.PI / 2, startWaypoint: 'wp_c_3', colorHex: 0x64748b },
+  { id: 'civ_car_10', pos: { x: -100, y: 0, z: -161 }, yaw: -Math.PI / 2, startWaypoint: 'wp_n_2', colorHex: 0xfacc15 }
 ];
 
 export const ROAD_RECTS: RoadRect[] = [
-  // North-South Avenues (14m wide)
   { id: 'west_blvd', minX: -147, maxX: -133, minZ: -168, maxZ: 120, orientation: 'NS' },
   { id: 'market_st', minX: -57, maxX: -43, minZ: -168, maxZ: 120, orientation: 'NS' },
   { id: 'bayview_ave', minX: 43, maxX: 57, minZ: -168, maxZ: 120, orientation: 'NS' },
   { id: 'harbor_dr', minX: 133, maxX: 147, minZ: -168, maxZ: 120, orientation: 'NS' },
-  // East-West Boulevards (14m wide)
   { id: 'north_hwy', minX: -195, maxX: 195, minZ: -168, maxZ: -154, orientation: 'EW' },
   { id: 'uptown_ave', minX: -195, maxX: 195, minZ: -77, maxZ: -63, orientation: 'EW' },
   { id: 'midtown_st', minX: -195, maxX: 195, minZ: 13, maxZ: 27, orientation: 'EW' },
@@ -185,28 +441,27 @@ export const ROAD_RECTS: RoadRect[] = [
 ];
 
 export const ROAD_WAYPOINTS: WaypointNode[] = [
-  // Row N: z = -161
   { id: 'wp_n_w', x: -186, z: -161, neighbors: ['wp_n_1'] },
   { id: 'wp_n_1', x: -140, z: -161, neighbors: ['wp_n_w', 'wp_n_2', 'wp_u_1'] },
   { id: 'wp_n_2', x: -50, z: -161, neighbors: ['wp_n_1', 'wp_n_3', 'wp_u_2'] },
   { id: 'wp_n_3', x: 50, z: -161, neighbors: ['wp_n_2', 'wp_n_4', 'wp_u_3'] },
   { id: 'wp_n_4', x: 140, z: -161, neighbors: ['wp_n_3', 'wp_n_e', 'wp_u_4'] },
   { id: 'wp_n_e', x: 186, z: -161, neighbors: ['wp_n_4'] },
-  // Row U: z = -70
+
   { id: 'wp_u_w', x: -186, z: -70, neighbors: ['wp_u_1'] },
   { id: 'wp_u_1', x: -140, z: -70, neighbors: ['wp_u_w', 'wp_n_1', 'wp_u_2', 'wp_m_1'] },
   { id: 'wp_u_2', x: -50, z: -70, neighbors: ['wp_u_1', 'wp_n_2', 'wp_u_3', 'wp_m_2'] },
   { id: 'wp_u_3', x: 50, z: -70, neighbors: ['wp_u_2', 'wp_n_3', 'wp_u_4', 'wp_m_3'] },
   { id: 'wp_u_4', x: 140, z: -70, neighbors: ['wp_u_3', 'wp_n_4', 'wp_u_e', 'wp_m_4'] },
   { id: 'wp_u_e', x: 186, z: -70, neighbors: ['wp_u_4'] },
-  // Row M: z = 20
+
   { id: 'wp_m_w', x: -186, z: 20, neighbors: ['wp_m_1'] },
   { id: 'wp_m_1', x: -140, z: 20, neighbors: ['wp_m_w', 'wp_u_1', 'wp_m_2', 'wp_c_1'] },
   { id: 'wp_m_2', x: -50, z: 20, neighbors: ['wp_m_1', 'wp_u_2', 'wp_m_3', 'wp_c_2'] },
   { id: 'wp_m_3', x: 50, z: 20, neighbors: ['wp_m_2', 'wp_u_3', 'wp_m_4', 'wp_c_3'] },
   { id: 'wp_m_4', x: 140, z: 20, neighbors: ['wp_m_3', 'wp_u_4', 'wp_m_e', 'wp_c_4'] },
   { id: 'wp_m_e', x: 186, z: 20, neighbors: ['wp_m_4'] },
-  // Row C: z = 113
+
   { id: 'wp_c_w', x: -186, z: 113, neighbors: ['wp_c_1'] },
   { id: 'wp_c_1', x: -140, z: 113, neighbors: ['wp_c_w', 'wp_m_1', 'wp_c_2'] },
   { id: 'wp_c_2', x: -50, z: 113, neighbors: ['wp_c_1', 'wp_m_2', 'wp_c_3'] },
@@ -215,93 +470,147 @@ export const ROAD_WAYPOINTS: WaypointNode[] = [
   { id: 'wp_c_e', x: 186, z: 113, neighbors: ['wp_c_4'] }
 ];
 
-/* Enterable City Buildings — ALL interior partition walls are FULL CEILING HEIGHT! */
+/** Connected 32-node sidewalk graph so pedestrians & foot police roam randomly across the entire city! */
+export const SIDEWALK_WAYPOINTS: WaypointNode[] = [
+  // Row 0: z = -146 (South of North Hwy)
+  { id: 'sw_0_0', x: -152, z: -146, neighbors: ['sw_0_1', 'sw_1_0'] },
+  { id: 'sw_0_1', x: -124, z: -146, neighbors: ['sw_0_0', 'sw_0_2', 'sw_1_1'] },
+  { id: 'sw_0_2', x: -64, z: -146, neighbors: ['sw_0_1', 'sw_0_3', 'sw_1_2'] },
+  { id: 'sw_0_3', x: -36, z: -146, neighbors: ['sw_0_2', 'sw_0_4', 'sw_1_3'] },
+  { id: 'sw_0_4', x: 36, z: -146, neighbors: ['sw_0_3', 'sw_0_5', 'sw_1_4'] },
+  { id: 'sw_0_5', x: 64, z: -146, neighbors: ['sw_0_4', 'sw_0_6', 'sw_1_5'] },
+  { id: 'sw_0_6', x: 126, z: -146, neighbors: ['sw_0_5', 'sw_0_7', 'sw_1_6'] },
+  { id: 'sw_0_7', x: 152, z: -146, neighbors: ['sw_0_6', 'sw_1_7'] },
+
+  // Row 1: z = -84 (North of Uptown Ave)
+  { id: 'sw_1_0', x: -152, z: -84, neighbors: ['sw_0_0', 'sw_1_1', 'sw_2_0'] },
+  { id: 'sw_1_1', x: -124, z: -84, neighbors: ['sw_1_0', 'sw_0_1', 'sw_1_2', 'sw_2_1'] },
+  { id: 'sw_1_2', x: -64, z: -84, neighbors: ['sw_1_1', 'sw_0_2', 'sw_1_3', 'sw_2_2'] },
+  { id: 'sw_1_3', x: -36, z: -84, neighbors: ['sw_1_2', 'sw_0_3', 'sw_1_4', 'sw_2_3'] },
+  { id: 'sw_1_4', x: 36, z: -84, neighbors: ['sw_1_3', 'sw_0_4', 'sw_1_5', 'sw_2_4'] },
+  { id: 'sw_1_5', x: 64, z: -84, neighbors: ['sw_1_4', 'sw_0_5', 'sw_1_6', 'sw_2_5'] },
+  { id: 'sw_1_6', x: 126, z: -84, neighbors: ['sw_1_5', 'sw_0_6', 'sw_1_7', 'sw_2_6'] },
+  { id: 'sw_1_7', x: 152, z: -84, neighbors: ['sw_1_6', 'sw_0_7', 'sw_2_7'] },
+
+  // Row 2: z = -56 (South of Uptown Ave)
+  { id: 'sw_2_0', x: -152, z: -56, neighbors: ['sw_1_0', 'sw_2_1', 'sw_3_0'] },
+  { id: 'sw_2_1', x: -124, z: -56, neighbors: ['sw_2_0', 'sw_1_1', 'sw_2_2', 'sw_3_1'] },
+  { id: 'sw_2_2', x: -64, z: -56, neighbors: ['sw_2_1', 'sw_1_2', 'sw_2_3', 'sw_3_2'] },
+  { id: 'sw_2_3', x: -36, z: -56, neighbors: ['sw_2_2', 'sw_1_3', 'sw_2_4', 'sw_3_3'] },
+  { id: 'sw_2_4', x: 36, z: -56, neighbors: ['sw_2_3', 'sw_1_4', 'sw_2_5', 'sw_3_4'] },
+  { id: 'sw_2_5', x: 64, z: -56, neighbors: ['sw_2_4', 'sw_1_5', 'sw_2_6', 'sw_3_5'] },
+  { id: 'sw_2_6', x: 126, z: -56, neighbors: ['sw_2_5', 'sw_1_6', 'sw_2_7', 'sw_3_6'] },
+  { id: 'sw_2_7', x: 152, z: -56, neighbors: ['sw_2_6', 'sw_1_7', 'sw_3_7'] },
+
+  // Row 3: z = 6 (North of Midtown St)
+  { id: 'sw_3_0', x: -152, z: 6, neighbors: ['sw_2_0', 'sw_3_1', 'sw_4_0'] },
+  { id: 'sw_3_1', x: -124, z: 6, neighbors: ['sw_3_0', 'sw_2_1', 'sw_3_2', 'sw_4_1'] },
+  { id: 'sw_3_2', x: -64, z: 6, neighbors: ['sw_3_1', 'sw_2_2', 'sw_3_3', 'sw_4_2'] },
+  { id: 'sw_3_3', x: -36, z: 6, neighbors: ['sw_3_2', 'sw_2_3', 'sw_3_4', 'sw_4_3'] },
+  { id: 'sw_3_4', x: 36, z: 6, neighbors: ['sw_3_3', 'sw_2_4', 'sw_3_5', 'sw_4_4'] },
+  { id: 'sw_3_5', x: 64, z: 6, neighbors: ['sw_3_4', 'sw_2_5', 'sw_3_6', 'sw_4_5'] },
+  { id: 'sw_3_6', x: 126, z: 6, neighbors: ['sw_3_5', 'sw_2_6', 'sw_3_7', 'sw_4_6'] },
+  { id: 'sw_3_7', x: 152, z: 6, neighbors: ['sw_3_6', 'sw_2_7', 'sw_4_7'] },
+
+  // Row 4: z = 34 (South of Midtown St)
+  { id: 'sw_4_0', x: -152, z: 34, neighbors: ['sw_3_0', 'sw_4_1', 'sw_5_0'] },
+  { id: 'sw_4_1', x: -124, z: 34, neighbors: ['sw_4_0', 'sw_3_1', 'sw_4_2', 'sw_5_1'] },
+  { id: 'sw_4_2', x: -64, z: 34, neighbors: ['sw_4_1', 'sw_3_2', 'sw_4_3', 'sw_5_2'] },
+  { id: 'sw_4_3', x: -36, z: 34, neighbors: ['sw_4_2', 'sw_3_3', 'sw_4_4', 'sw_5_3'] },
+  { id: 'sw_4_4', x: 36, z: 34, neighbors: ['sw_4_3', 'sw_3_4', 'sw_4_5', 'sw_5_4'] },
+  { id: 'sw_4_5', x: 64, z: 34, neighbors: ['sw_4_4', 'sw_3_5', 'sw_4_6', 'sw_5_5'] },
+  { id: 'sw_4_6', x: 126, z: 34, neighbors: ['sw_4_5', 'sw_3_6', 'sw_4_7', 'sw_5_6'] },
+  { id: 'sw_4_7', x: 152, z: 34, neighbors: ['sw_4_6', 'sw_3_7', 'sw_5_7'] },
+
+  // Row 5: z = 99 (North of Coastal Blvd)
+  { id: 'sw_5_0', x: -152, z: 99, neighbors: ['sw_4_0', 'sw_5_1', 'sw_6_0'] },
+  { id: 'sw_5_1', x: -124, z: 99, neighbors: ['sw_5_0', 'sw_4_1', 'sw_5_2', 'sw_6_1'] },
+  { id: 'sw_5_2', x: -64, z: 99, neighbors: ['sw_5_1', 'sw_4_2', 'sw_5_3', 'sw_6_2'] },
+  { id: 'sw_5_3', x: -36, z: 99, neighbors: ['sw_5_2', 'sw_4_3', 'sw_5_4', 'sw_6_3'] },
+  { id: 'sw_5_4', x: 36, z: 99, neighbors: ['sw_5_3', 'sw_4_4', 'sw_5_5', 'sw_6_4'] },
+  { id: 'sw_5_5', x: 64, z: 99, neighbors: ['sw_5_4', 'sw_4_5', 'sw_5_6', 'sw_6_5'] },
+  { id: 'sw_5_6', x: 126, z: 99, neighbors: ['sw_5_5', 'sw_4_6', 'sw_5_7', 'sw_6_6'] },
+  { id: 'sw_5_7', x: 152, z: 99, neighbors: ['sw_5_6', 'sw_4_7', 'sw_6_7'] },
+
+  // Row 6: z = 126 (Beachfront boardwalk south of Coastal Blvd)
+  { id: 'sw_6_0', x: -152, z: 126, neighbors: ['sw_5_0', 'sw_6_1'] },
+  { id: 'sw_6_1', x: -124, z: 126, neighbors: ['sw_6_0', 'sw_5_1', 'sw_6_2'] },
+  { id: 'sw_6_2', x: -64, z: 126, neighbors: ['sw_6_1', 'sw_5_2', 'sw_6_3'] },
+  { id: 'sw_6_3', x: -36, z: 126, neighbors: ['sw_6_2', 'sw_5_3', 'sw_6_4'] },
+  { id: 'sw_6_4', x: 36, z: 126, neighbors: ['sw_6_3', 'sw_5_4', 'sw_6_5'] },
+  { id: 'sw_6_5', x: 64, z: 126, neighbors: ['sw_6_4', 'sw_5_5', 'sw_6_6'] },
+  { id: 'sw_6_6', x: 126, z: 126, neighbors: ['sw_6_5', 'sw_5_6', 'sw_6_7'] },
+  { id: 'sw_6_7', x: 152, z: 126, neighbors: ['sw_6_6', 'sw_5_7'] }
+];
+
+/* Enterable City Buildings */
 
 const CORNER_STORE_WALLS: WallSegment[] = [
-  // North wall split around back door X in [-103.3, -100.7]
   { x1: -112, z1: 44, x2: -103.3, z2: 44, height: 4.8, thickness: 0.5 },
   { x1: -100.7, z1: 44, x2: -90, z2: 44, height: 4.8, thickness: 0.5 },
   { x1: -112, z1: 44, x2: -112, z2: 62, height: 4.8, thickness: 0.5 },
   { x1: -90, z1: 44, x2: -90, z2: 62, height: 4.8, thickness: 0.5, hasWindow: true },
-  // South wall split around doorway X in [-103, -99]
   { x1: -112, z1: 62, x2: -103, z2: 62, height: 4.8, thickness: 0.5, isGlass: true, glassId: 'glass_corner_store_0' },
   { x1: -99, z1: 62, x2: -90, z2: 62, height: 4.8, thickness: 0.5, isGlass: true, glassId: 'glass_corner_store_1' }
 ];
 
 const PHARMACY_WALLS: WallSegment[] = [
-  // North wall split around back door X in [-108.3, -105.7]
   { x1: -112, z1: -46, x2: -108.3, z2: -46, height: 5.0, thickness: 0.5 },
   { x1: -105.7, z1: -46, x2: -88, z2: -46, height: 5.0, thickness: 0.5 },
   { x1: -112, z1: -46, x2: -112, z2: -26, height: 5.0, thickness: 0.5, hasWindow: true },
   { x1: -88, z1: -46, x2: -88, z2: -26, height: 5.0, thickness: 0.5, hasWindow: true },
-  // South wall split around doorway X in [-102, -98]
   { x1: -112, z1: -26, x2: -102, z2: -26, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_pharmacy_0' },
   { x1: -98, z1: -26, x2: -88, z2: -26, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_pharmacy_1' },
-  // Full-height back dispensary wall at Z = -37, doorway X in [-102, -98]
   { x1: -112, z1: -37, x2: -102, z2: -37, height: 5.0, thickness: 0.45 },
   { x1: -98, z1: -37, x2: -88, z2: -37, height: 5.0, thickness: 0.45 }
 ];
 
 const PAWN_SHOP_WALLS: WallSegment[] = [
-  // North wall split around back door X in [-15.3, -12.7]
   { x1: -30, z1: 44, x2: -15.3, z2: 44, height: 5.0, thickness: 0.5 },
   { x1: -12.7, z1: 44, x2: -6, z2: 44, height: 5.0, thickness: 0.5 },
   { x1: -30, z1: 44, x2: -30, z2: 64, height: 5.0, thickness: 0.5, hasWindow: true },
   { x1: -6, z1: 44, x2: -6, z2: 64, height: 5.0, thickness: 0.5, hasWindow: true },
-  // South wall split around doorway X in [-20, -16]
   { x1: -30, z1: 64, x2: -20, z2: 64, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_pawn_shop_0' },
   { x1: -16, z1: 64, x2: -6, z2: 64, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_pawn_shop_1' },
-  // Full-height back office wall at Z = 51, doorway X in [-20, -16]
   { x1: -30, z1: 51, x2: -20, z2: 51, height: 5.0, thickness: 0.45 },
   { x1: -16, z1: 51, x2: -6, z2: 51, height: 5.0, thickness: 0.45 }
 ];
 
 const JEWELRY_STORE_WALLS: WallSegment[] = [
-  // North wall split around back door X in [80.7, 83.3]
   { x1: 76, z1: 44, x2: 80.7, z2: 44, height: 5.2, thickness: 0.5 },
   { x1: 83.3, z1: 44, x2: 102, z2: 44, height: 5.2, thickness: 0.5 },
   { x1: 76, z1: 44, x2: 76, z2: 64, height: 5.2, thickness: 0.5, hasWindow: true },
   { x1: 102, z1: 44, x2: 102, z2: 64, height: 5.2, thickness: 0.5, hasWindow: true },
-  // South wall split around doorway X in [87, 91]
   { x1: 76, z1: 64, x2: 87, z2: 64, height: 5.2, thickness: 0.5, isGlass: true, glassId: 'glass_jewelry_store_0' },
   { x1: 91, z1: 64, x2: 102, z2: 64, height: 5.2, thickness: 0.5, isGlass: true, glassId: 'glass_jewelry_store_1' },
-  // FULL-HEIGHT interior back-room wall at Z = 50.5 (clips camera LOS completely!)
   { x1: 76, z1: 50.5, x2: 86, z2: 50.5, height: 5.2, thickness: 0.48 },
   { x1: 92, z1: 50.5, x2: 102, z2: 50.5, height: 5.2, thickness: 0.48 }
 ];
 
 const ART_GALLERY_WALLS: WallSegment[] = [
-  // North wall split around back door X in [77.7, 80.3]
   { x1: 74, z1: -48, x2: 77.7, z2: -48, height: 6.2, thickness: 0.55 },
   { x1: 80.3, z1: -48, x2: 106, z2: -48, height: 6.2, thickness: 0.55 },
   { x1: 74, z1: -48, x2: 74, z2: -22, height: 6.2, thickness: 0.55, hasWindow: true },
   { x1: 106, z1: -48, x2: 106, z2: -22, height: 6.2, thickness: 0.55, hasWindow: true },
-  // South wall split around grand entrance X in [87.5, 92.5]
   { x1: 74, z1: -22, x2: 87.5, z2: -22, height: 6.2, thickness: 0.55, isGlass: true, glassId: 'glass_art_gallery_0' },
   { x1: 92.5, z1: -22, x2: 106, z2: -22, height: 6.2, thickness: 0.55, isGlass: true, glassId: 'glass_art_gallery_1' },
-  // Full-height museum hall partition at Z = -35 with West [78..83] and East [97..102] archways
   { x1: 74, z1: -35, x2: 78, z2: -35, height: 6.2, thickness: 0.5 },
   { x1: 83, z1: -35, x2: 97, z2: -35, height: 6.2, thickness: 0.5 },
   { x1: 102, z1: -35, x2: 106, z2: -35, height: 6.2, thickness: 0.5 }
 ];
 
 const BANK_WALLS: WallSegment[] = [
-  // Outer North wall split around rear service back door X in [16.7, 19.3]
   { x1: -24, z1: -138, x2: 16.7, z2: -138, height: 7.2, thickness: 0.65 },
   { x1: 19.3, z1: -138, x2: 24, z2: -138, height: 7.2, thickness: 0.65 },
   { x1: -24, z1: -138, x2: -24, z2: -98, height: 7.2, thickness: 0.65, hasWindow: true },
   { x1: 24, z1: -138, x2: 24, z2: -98, height: 7.2, thickness: 0.65, hasWindow: true },
-  // South grand entrance X in [-3, 3]
   { x1: -24, z1: -98, x2: -3, z2: -98, height: 7.2, thickness: 0.65, isGlass: true, glassId: 'glass_bank_0' },
   { x1: 3, z1: -98, x2: 24, z2: -98, height: 7.2, thickness: 0.65, isGlass: true, glassId: 'glass_bank_1' },
-  // FULL-HEIGHT interior security partition at Z = -118 (hallway X in [-2.8, 2.8])
   { x1: -24, z1: -118, x2: -2.8, z2: -118, height: 7.2, thickness: 0.55 },
   { x1: 2.8, z1: -118, x2: 24, z2: -118, height: 7.2, thickness: 0.55 },
-  // FULL-HEIGHT Vault outer walls enclosing X in [-12, 12], Z in [-136, -122]
   { x1: -12, z1: -136, x2: 12, z2: -136, height: 7.2, thickness: 0.65 },
   { x1: -12, z1: -136, x2: -12, z2: -122, height: 7.2, thickness: 0.65 },
   { x1: 12, z1: -136, x2: 12, z2: -122, height: 7.2, thickness: 0.65 },
-  // Vault South wall split around vault door X in [-2.4, 2.4]
   { x1: -12, z1: -122, x2: -2.4, z2: -122, height: 7.2, thickness: 0.65 },
   { x1: 2.4, z1: -122, x2: 12, z2: -122, height: 7.2, thickness: 0.65 }
 ];
@@ -310,16 +619,16 @@ const LAUNDROMAT_WALLS: WallSegment[] = [
   { x1: -30, z1: -46, x2: -10, z2: -46, height: 4.6, thickness: 0.45 },
   { x1: -30, z1: -46, x2: -30, z2: -28, height: 4.6, thickness: 0.45, hasWindow: true },
   { x1: -10, z1: -46, x2: -10, z2: -28, height: 4.6, thickness: 0.45, hasWindow: true },
-  // South doorway X in [-22, -18]
   { x1: -30, z1: -28, x2: -22, z2: -28, height: 4.6, thickness: 0.45, isGlass: true, glassId: 'glass_laundromat_0' },
   { x1: -18, z1: -28, x2: -10, z2: -28, height: 4.6, thickness: 0.45, isGlass: true, glassId: 'glass_laundromat_1' }
 ];
 
 const SHELL_OFFICE_WALLS: WallSegment[] = [
-  { x1: 160, z1: 44, x2: 182, z2: 44, height: 5.0, thickness: 0.5 },
+  // North wall split around back door X in [168.7, 171.3]
+  { x1: 160, z1: 44, x2: 168.7, z2: 44, height: 5.0, thickness: 0.5 },
+  { x1: 171.3, z1: 44, x2: 182, z2: 44, height: 5.0, thickness: 0.5 },
   { x1: 182, z1: 44, x2: 182, z2: 62, height: 5.0, thickness: 0.5, hasWindow: true },
   { x1: 160, z1: 62, x2: 182, z2: 62, height: 5.0, thickness: 0.5, hasWindow: true },
-  // West doorway Z in [51, 55]
   { x1: 160, z1: 44, x2: 160, z2: 51, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_shell_office_0' },
   { x1: 160, z1: 55, x2: 160, z2: 62, height: 5.0, thickness: 0.5, isGlass: true, glassId: 'glass_shell_office_1' }
 ];
@@ -468,9 +777,9 @@ export const ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
   },
   {
     id: 'laundromat',
-    name: 'Suds & Spin (資金洗浄 15%)',
+    name: 'Suds & Spin コインランドリー (★)',
     displaySign: 'LAUNDROMAT',
-    tier: 0,
+    tier: 1,
     bounds: { minX: -30, maxX: -10, minZ: -46, maxZ: -28 },
     height: 4.6,
     floorColor: 0xdbeafe,
@@ -488,9 +797,9 @@ export const ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
   },
   {
     id: 'shell_office',
-    name: 'Harbor Shell Corp (資金洗浄 5%)',
-    displaySign: 'SHELL CORP',
-    tier: 0,
+    name: 'Harbor Corporate Office (★★〜★★★ 企業オフィス)',
+    displaySign: 'HARBOR CORP',
+    tier: 2,
     bounds: { minX: 160, maxX: 182, minZ: 44, maxZ: 62 },
     height: 5.0,
     floorColor: 0x334155,
@@ -500,799 +809,133 @@ export const ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
     doorCenter: { x: 160, y: 0, z: 53 },
     doorFacing: 'W',
     walls: SHELL_OFFICE_WALLS,
+    backDoor: { id: 'backdoor_shell_office', center: { x: 170, y: 1.3, z: 44 }, width: 2.6, height: 2.6, thickness: 0.5, facing: 'N' },
     interiorProps: [
       { kind: 'desk', pos: { x: 175.5, y: 0.45, z: 53 }, size: { x: 1.8, y: 0.9, z: 3.8 }, color: 0x1e293b, solid: true },
-      { kind: 'pillar', pos: { x: 168, y: 2.5, z: 48 }, size: { x: 0.8, y: 5.0, z: 0.8 }, color: 0x64748b, solid: true },
-      { kind: 'pillar', pos: { x: 168, y: 2.5, z: 58 }, size: { x: 0.8, y: 5.0, z: 0.8 }, color: 0x64748b, solid: true }
+      { kind: 'display_pedestal', pos: { x: 169, y: 0.5, z: 58 }, size: { x: 2.2, y: 1.0, z: 1.4 }, color: 0x27272a, solid: true },
+      { kind: 'pillar', pos: { x: 168, y: 2.5, z: 48 }, size: { x: 0.8, y: 5.0, z: 0.8 }, color: 0x64748b, solid: true }
     ]
   }
 ];
 
 export const DECORATIVE_BUILDINGS: DecorativeBuildingSpec[] = [
-  {
-    id: 'police_precinct',
-    name: 'Looty Bay Police HQ',
-    sign: 'POLICE',
-    bounds: { minX: 160, maxX: 194, minZ: -138, maxZ: -98 },
-    height: 10.0,
-    wallColor: 0xd4dbe3,
-    accentColor: 0x1d4ed8,
-    roofColor: 0x334155,
-    isPolicePrecinct: true
-  },
-  {
-    id: 'palm_towers',
-    name: 'Palm Towers',
-    sign: 'PALM TOWERS',
-    bounds: { minX: -190, maxX: -158, minZ: -138, maxZ: -98 },
-    height: 16.0,
-    wallColor: 0xe9cfa9,
-    accentColor: 0xc26c51,
-    roofColor: 0x7c4d3e
-  },
-  {
-    id: 'west_apts',
-    name: 'Westside Apartments',
-    sign: 'WESTSIDE',
-    bounds: { minX: -190, maxX: -158, minZ: -48, maxZ: -20 },
-    height: 11.5,
-    wallColor: 0xebd7bc,
-    accentColor: 0xe07a5f,
-    roofColor: 0x6b4f44
-  },
-  {
-    id: 'west_diner',
-    name: 'Sunset Diner',
-    sign: 'SUNSET DINER',
-    bounds: { minX: -190, maxX: -158, minZ: 44, maxZ: 72 },
-    height: 5.8,
-    wallColor: 0xf5e9d3,
-    accentColor: 0xd94848,
-    roofColor: 0x475569
-  },
-  {
-    id: 'mid_office_nw',
-    name: 'Pacific Commerce',
-    sign: 'PACIFIC',
-    bounds: { minX: -118, maxX: -72, minZ: -136, maxZ: -100 },
-    height: 13.0,
-    wallColor: 0xcad3de,
-    accentColor: 0x2563eb,
-    roofColor: 0x334155
-  },
-  {
-    id: 'mid_shops_s',
-    name: 'Midtown Strip',
-    sign: 'SHOPS',
-    bounds: { minX: -114, maxX: -72, minZ: 76, maxZ: 94 },
-    height: 6.0,
-    wallColor: 0xf1e5cf,
-    accentColor: 0xd97706,
-    roofColor: 0x475569
-  },
-  {
-    id: 'alley_shops_c',
-    name: 'Central Arcade',
-    sign: 'ARCADE',
-    bounds: { minX: 6, maxX: 32, minZ: 44, maxZ: 64 },
-    height: 7.2,
-    wallColor: 0xdcd4c8,
-    accentColor: 0xbe123c,
-    roofColor: 0x374151
-  },
-  {
-    id: 'uptown_plaza_c',
-    name: 'Uptown Plaza',
-    sign: 'PLAZA',
-    bounds: { minX: 4, maxX: 32, minZ: -48, maxZ: -24 },
-    height: 12.5,
-    wallColor: 0xe6dfd3,
-    accentColor: 0x0d9488,
-    roofColor: 0x334155
-  },
-  {
-    id: 'harbor_hotel',
-    name: 'Oceanview Resort',
-    sign: 'OCEANVIEW',
-    bounds: { minX: 160, maxX: 190, minZ: -48, maxZ: -16 },
-    height: 17.5,
-    wallColor: 0xf2e8d9,
-    accentColor: 0x0ea5a4,
-    roofColor: 0x475569
-  },
-  {
-    id: 'north_east_condo',
-    name: 'Bay Condos',
-    sign: 'BAY CONDOS',
-    bounds: { minX: 74, maxX: 118, minZ: -136, maxZ: -100 },
-    height: 12.0,
-    wallColor: 0xe5d3be,
-    accentColor: 0xb45309,
-    roofColor: 0x57534e
-  },
-  {
-    id: 'east_auto',
-    name: 'Harbor Auto',
-    sign: 'HARBOR AUTO',
-    bounds: { minX: 76, maxX: 118, minZ: 76, maxZ: 94 },
-    height: 6.2,
-    wallColor: 0xcfd6dc,
-    accentColor: 0xe07a24,
-    roofColor: 0x3f4b56
-  },
-  {
-    id: 'dock_warehouse',
-    name: 'Dock Warehouse',
-    sign: 'PIER STORAGE',
-    bounds: { minX: 158, maxX: 192, minZ: 132, maxZ: 148 },
-    height: 5.5,
-    wallColor: 0xb7bcc2,
-    accentColor: 0x2f855a,
-    roofColor: 0x374151
-  }
+  // Original core landmarks
+  { id: 'police_precinct', name: 'Looty Bay Police HQ', sign: 'POLICE', bounds: { minX: 160, maxX: 194, minZ: -138, maxZ: -98 }, height: 10.0, wallColor: 0xd4dbe3, accentColor: 0x1d4ed8, roofColor: 0x334155, isPolicePrecinct: true },
+  { id: 'casino_landmark', name: 'Golden Palm Casino', sign: 'GOLDEN PALM CASINO', bounds: { minX: -22, maxX: 22, minZ: 132, maxZ: 148 }, height: 14.5, wallColor: 0x241724, accentColor: 0xf5b942, roofColor: 0x140d14, isCasinoFacade: true },
+  { id: 'palm_towers', name: 'Palm Towers', sign: 'PALM TOWERS', bounds: { minX: -190, maxX: -158, minZ: -138, maxZ: -98 }, height: 16.0, wallColor: 0xe9cfa9, accentColor: 0xc26c51, roofColor: 0x7c4d3e },
+  { id: 'west_apts', name: 'Westside Apartments', sign: 'WESTSIDE', bounds: { minX: -190, maxX: -158, minZ: -48, maxZ: -20 }, height: 11.5, wallColor: 0xebd7bc, accentColor: 0xe07a5f, roofColor: 0x6b4f44 },
+  { id: 'west_diner', name: 'Sunset Diner', sign: 'SUNSET DINER', bounds: { minX: -190, maxX: -158, minZ: 44, maxZ: 72 }, height: 5.8, wallColor: 0xf5e9d3, accentColor: 0xd94848, roofColor: 0x475569 },
+  { id: 'mid_office_nw', name: 'Pacific Commerce', sign: 'PACIFIC', bounds: { minX: -118, maxX: -72, minZ: -136, maxZ: -100 }, height: 13.0, wallColor: 0xcad3de, accentColor: 0x2563eb, roofColor: 0x334155 },
+  { id: 'mid_shops_s', name: 'Midtown Strip', sign: 'SHOPS', bounds: { minX: -114, maxX: -72, minZ: 76, maxZ: 94 }, height: 6.0, wallColor: 0xf1e5cf, accentColor: 0xd97706, roofColor: 0x475569 },
+  { id: 'alley_shops_c', name: 'Central Arcade', sign: 'ARCADE', bounds: { minX: 6, maxX: 32, minZ: 44, maxZ: 64 }, height: 7.2, wallColor: 0xdcd4c8, accentColor: 0xbe123c, roofColor: 0x374151 },
+  { id: 'uptown_plaza_c', name: 'Uptown Plaza', sign: 'PLAZA', bounds: { minX: 4, maxX: 32, minZ: -48, maxZ: -24 }, height: 12.5, wallColor: 0xe6dfd3, accentColor: 0x0d9488, roofColor: 0x334155 },
+  { id: 'harbor_hotel', name: 'Oceanview Resort', sign: 'OCEANVIEW', bounds: { minX: 160, maxX: 190, minZ: -48, maxZ: -16 }, height: 17.5, wallColor: 0xf2e8d9, accentColor: 0x0ea5a4, roofColor: 0x475569 },
+  { id: 'north_east_condo', name: 'Bay Condos', sign: 'BAY CONDOS', bounds: { minX: 74, maxX: 118, minZ: -136, maxZ: -100 }, height: 12.0, wallColor: 0xe5d3be, accentColor: 0xb45309, roofColor: 0x57534e },
+  { id: 'east_auto', name: 'Harbor Auto', sign: 'HARBOR AUTO', bounds: { minX: 76, maxX: 118, minZ: 76, maxZ: 94 }, height: 6.2, wallColor: 0xcfd6dc, accentColor: 0xe07a24, roofColor: 0x3f4b56 },
+  { id: 'dock_warehouse', name: 'Dock Warehouse', sign: 'PIER STORAGE', bounds: { minX: 158, maxX: 192, minZ: 132, maxZ: 148 }, height: 5.5, wallColor: 0xb7bcc2, accentColor: 0x2f855a, roofColor: 0x374151 },
+
+  // Dense Urban Fill Buildings (zero overlap with roads/sidewalks/doorways!)
+  { id: 'west_mid_cafe', name: 'Coral Cafe', sign: 'CORAL CAFE', bounds: { minX: -190, maxX: -158, minZ: -14, maxZ: 4 }, height: 6.4, wallColor: 0xf5e0d3, accentColor: 0xf43f5e, roofColor: 0x475569 },
+  { id: 'west_south_condo', name: 'Laguna Suites', sign: 'LAGUNA', bounds: { minX: -190, maxX: -158, minZ: 78, maxZ: 98 }, height: 13.5, wallColor: 0xeadac4, accentColor: 0x0284c7, roofColor: 0x334155 },
+  { id: 'nw_bodega', name: 'Uptown Deli', sign: 'DELI', bounds: { minX: -116, maxX: -84, minZ: -14, maxZ: 2 }, height: 5.6, wallColor: 0xefe3ce, accentColor: 0x16a34a, roofColor: 0x52525b },
+  { id: 'mid_clinic', name: 'Bayview Tower', sign: 'BAYVIEW', bounds: { minX: -80, maxX: -66, minZ: -44, maxZ: -12 }, height: 14.2, wallColor: 0xdbe3ea, accentColor: 0x0ea5e9, roofColor: 0x334155 },
+  { id: 'mid_market_b', name: 'Bayside Records', sign: 'RECORDS', bounds: { minX: -82, maxX: -66, minZ: 46, maxZ: 68 }, height: 7.4, wallColor: 0xe6d4df, accentColor: 0x9333ea, roofColor: 0x3f3f46 },
+  { id: 'midtown_cinema', name: 'Starlight Cinema', sign: 'CINEMA', bounds: { minX: -30, maxX: 30, minZ: -14, maxZ: 2 }, height: 9.2, wallColor: 0x2d2438, accentColor: 0xf59e0b, roofColor: 0x1f2937 },
+  { id: 'south_arcade_annex', name: 'Retro Mall', sign: 'MALL', bounds: { minX: -30, maxX: -2, minZ: 76, maxZ: 94 }, height: 8.4, wallColor: 0xe7e1d8, accentColor: 0xec4899, roofColor: 0x475569 },
+  { id: 'downtown_bistro', name: 'Bistro 99', sign: 'BISTRO 99', bounds: { minX: 6, maxX: 32, minZ: 80, maxZ: 94 }, height: 6.2, wallColor: 0xf4e8d2, accentColor: 0xea580c, roofColor: 0x57534e },
+  { id: 'gallery_bistro', name: 'Soho Coffee', sign: 'COFFEE', bounds: { minX: 74, maxX: 118, minZ: -14, maxZ: 2 }, height: 6.8, wallColor: 0xede2d4, accentColor: 0x854d0e, roofColor: 0x44403c },
+  { id: 'east_boutique', name: 'Sol Boutique', sign: 'BOUTIQUE', bounds: { minX: 108, maxX: 124, minZ: 44, maxZ: 68 }, height: 7.6, wallColor: 0xf5eae3, accentColor: 0xdb2777, roofColor: 0x475569 },
+  { id: 'east_tower_n', name: 'Marina Tower', sign: 'MARINA', bounds: { minX: 160, maxX: 192, minZ: -10, maxZ: 6 }, height: 15.0, wallColor: 0xd9e4eb, accentColor: 0x06b6d4, roofColor: 0x1e293b },
+  { id: 'harbor_lofts', name: 'Harbor Lofts', sign: 'LOFTS', bounds: { minX: 160, maxX: 192, minZ: 74, maxZ: 96 }, height: 10.5, wallColor: 0xd5cec6, accentColor: 0x4f46e5, roofColor: 0x334155 },
+  { id: 'west_beach_lounge', name: 'Palm Lounge', sign: 'LOUNGE', bounds: { minX: -120, maxX: -72, minZ: 132, maxZ: 146 }, height: 6.0, wallColor: 0xf3e4cc, accentColor: 0x14b8a6, roofColor: 0x57534e },
+  { id: 'east_beach_club', name: 'Tiki Club', sign: 'TIKI CLUB', bounds: { minX: 68, maxX: 104, minZ: 132, maxZ: 146 }, height: 5.8, wallColor: 0xe6d2b5, accentColor: 0xf97316, roofColor: 0x713f12 }
 ];
 
 export const HEIST_NODES: HeistNodeSpec[] = [
-  // Corner Store (Tangible Goods)
-  {
-    id: 'store_goods_1',
-    type: 'goods_shelf',
-    buildingId: 'corner_store',
-    pos: { x: -95.5, y: 1.15, z: 54.5 },
-    radius: 2.6,
-    label: '高級酒コーナー',
-    itemName: '高級ウイスキー箱',
-    itemCategory: 'consumables',
-    value: 1100,
-    weight: 6,
-    durationSec: 1.8,
-    requiresMask: true,
-    alarmRisk: 0.2
-  },
-  {
-    id: 'store_goods_2',
-    type: 'goods_shelf',
-    buildingId: 'corner_store',
-    pos: { x: -95.5, y: 1.15, z: 50.2 },
-    radius: 2.6,
-    label: 'カウンター棚',
-    itemName: '輸入タバコカートン',
-    itemCategory: 'consumables',
-    value: 1000,
-    weight: 5,
-    durationSec: 1.8,
-    requiresMask: true,
-    alarmRisk: 0.2
-  },
-  {
-    id: 'store_safe',
-    type: 'safe',
-    buildingId: 'corner_store',
-    pos: { x: -109, y: 1.0, z: 47.5 },
-    radius: 2.6,
-    label: 'バックヤード金庫',
-    itemName: '切手＆金券フォルダ',
-    itemCategory: 'consumables',
-    value: 3200,
-    weight: 8,
-    durationSec: 8.0,
-    requiresTool: 'lockpick',
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
+  // Corner Store
+  { id: 'store_goods_1', type: 'goods_shelf', buildingId: 'corner_store', pos: { x: -95.5, y: 1.15, z: 54.5 }, radius: 2.6, label: '高級酒コーナー', itemName: '高級ウイスキー箱', itemCategory: 'consumables', value: 1400, weight: 6, durationSec: 0, requiresMask: true, alarmRisk: 0.2 },
+  { id: 'store_goods_2', type: 'goods_shelf', buildingId: 'corner_store', pos: { x: -95.5, y: 1.15, z: 50.2 }, radius: 2.6, label: 'カウンター棚', itemName: '輸入タバコカートン', itemCategory: 'consumables', value: 1200, weight: 5, durationSec: 0, requiresMask: true, alarmRisk: 0.2 },
+  { id: 'store_safe', type: 'safe', buildingId: 'corner_store', pos: { x: -109, y: 1.0, z: 47.5 }, radius: 2.6, label: 'バックヤード金庫', itemName: '切手＆金券フォルダ', itemCategory: 'consumables', value: 3600, weight: 8, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.35 },
   // Pharmacy
-  {
-    id: 'pharm_goods_1',
-    type: 'goods_shelf',
-    buildingId: 'pharmacy',
-    pos: { x: -106, y: 1.1, z: -31.5 },
-    radius: 2.6,
-    label: 'コスメ展示棚',
-    itemName: '高級コスメセット',
-    itemCategory: 'medical',
-    value: 1800,
-    weight: 6,
-    durationSec: 1.7,
-    requiresMask: true,
-    alarmRisk: 0.25
-  },
-  {
-    id: 'pharm_goods_2',
-    type: 'goods_shelf',
-    buildingId: 'pharmacy',
-    pos: { x: -94, y: 1.1, z: -31.5 },
-    radius: 2.6,
-    label: '調剤棚',
-    itemName: '希少鎮痛剤パック',
-    itemCategory: 'medical',
-    value: 2400,
-    weight: 6,
-    durationSec: 1.8,
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
-  {
-    id: 'pharm_safe',
-    type: 'safe',
-    buildingId: 'pharmacy',
-    pos: { x: -100, y: 1.05, z: -41.5 },
-    radius: 2.7,
-    label: '薬品保管庫',
-    itemName: '規制医療キット',
-    itemCategory: 'medical',
-    value: 4800,
-    weight: 9,
-    durationSec: 8.0,
-    requiresTool: 'lockpick',
-    requiresMask: true,
-    alarmRisk: 0.45
-  },
-  // Pawn Shop (Electronics)
-  {
-    id: 'pawn_case_1',
-    type: 'jewelry_case',
-    buildingId: 'pawn_shop',
-    pos: { x: -24, y: 1.1, z: 57 },
-    radius: 2.6,
-    label: 'PCショーケース',
-    itemName: '最新ゲーミングPC',
-    itemCategory: 'electronics',
-    value: 2800,
-    weight: 8,
-    durationSec: 1.6,
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
-  {
-    id: 'pawn_case_2',
-    type: 'jewelry_case',
-    buildingId: 'pawn_shop',
-    pos: { x: -18, y: 1.1, z: 55.5 },
-    radius: 2.6,
-    label: 'カメラ展示台',
-    itemName: 'ヴィンテージカメラ',
-    itemCategory: 'electronics',
-    value: 2600,
-    weight: 6,
-    durationSec: 1.5,
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
-  {
-    id: 'pawn_case_3',
-    type: 'jewelry_case',
-    buildingId: 'pawn_shop',
-    pos: { x: -12, y: 1.1, z: 57 },
-    radius: 2.6,
-    label: '音響ケース',
-    itemName: '高級オーディオ機器',
-    itemCategory: 'electronics',
-    value: 2500,
-    weight: 7,
-    durationSec: 1.5,
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
-  {
-    id: 'pawn_safe',
-    type: 'safe',
-    buildingId: 'pawn_shop',
-    pos: { x: -24.5, y: 1.05, z: 47.5 },
-    radius: 2.7,
-    label: '質屋の耐火金庫',
-    itemName: '暗号ハードウォレット',
-    itemCategory: 'electronics',
-    value: 6200,
-    weight: 5,
-    durationSec: 8.0,
-    requiresTool: 'lockpick',
-    requiresMask: true,
-    alarmRisk: 0.5
-  },
+  { id: 'pharm_goods_1', type: 'goods_shelf', buildingId: 'pharmacy', pos: { x: -106, y: 1.1, z: -31.5 }, radius: 2.6, label: 'コスメ展示棚', itemName: '高級コスメセット', itemCategory: 'medical', value: 2100, weight: 6, durationSec: 0, requiresMask: true, alarmRisk: 0.25 },
+  { id: 'pharm_goods_2', type: 'goods_shelf', buildingId: 'pharmacy', pos: { x: -94, y: 1.1, z: -31.5 }, radius: 2.6, label: '調剤棚', itemName: '希少鎮痛剤パック', itemCategory: 'medical', value: 2800, weight: 6, durationSec: 0, requiresMask: true, alarmRisk: 0.35 },
+  { id: 'pharm_safe', type: 'safe', buildingId: 'pharmacy', pos: { x: -100, y: 1.05, z: -41.5 }, radius: 2.7, label: '薬品保管庫', itemName: '規制医療キット', itemCategory: 'medical', value: 5200, weight: 9, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.45 },
+  // Pawn Shop
+  { id: 'pawn_case_1', type: 'jewelry_case', buildingId: 'pawn_shop', pos: { x: -24, y: 1.1, z: 57 }, radius: 2.6, label: 'PCショーケース', itemName: '最新ゲーミングPC', itemCategory: 'electronics', value: 3200, weight: 8, durationSec: 0, requiresMask: true, alarmRisk: 0.35 },
+  { id: 'pawn_case_2', type: 'jewelry_case', buildingId: 'pawn_shop', pos: { x: -18, y: 1.1, z: 55.5 }, radius: 2.6, label: 'カメラ展示台', itemName: 'ヴィンテージカメラ', itemCategory: 'electronics', value: 2900, weight: 6, durationSec: 0, requiresMask: true, alarmRisk: 0.35 },
+  { id: 'pawn_case_3', type: 'jewelry_case', buildingId: 'pawn_shop', pos: { x: -12, y: 1.1, z: 57 }, radius: 2.6, label: '音響ケース', itemName: '高級オーディオ機器', itemCategory: 'electronics', value: 2800, weight: 7, durationSec: 0, requiresMask: true, alarmRisk: 0.35 },
+  { id: 'pawn_safe', type: 'safe', buildingId: 'pawn_shop', pos: { x: -24.5, y: 1.05, z: 47.5 }, radius: 2.7, label: '質屋の耐火金庫', itemName: '暗号ハードウォレット', itemCategory: 'electronics', value: 6800, weight: 5, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.5 },
+  // Laundromat coin safe
+  { id: 'laundromat_safe', type: 'safe', buildingId: 'laundromat', pos: { x: -20, y: 1.0, z: -36 }, radius: 2.8, label: '両替機＆売上金庫', itemName: '硬貨パック箱', itemCategory: 'consumables', value: 2400, weight: 10, durationSec: 6.5, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.3 },
+  // Corporate Office (former shell_office)
+  { id: 'shell_case_1', type: 'register_valuables', buildingId: 'shell_office', pos: { x: 169, y: 1.1, z: 58 }, radius: 2.8, label: '機密サンプル台', itemName: '試作半導体モジュール', itemCategory: 'electronics', value: 5200, weight: 7, durationSec: 0, requiresMask: true, alarmRisk: 0.45 },
+  { id: 'shell_safe', type: 'safe', buildingId: 'shell_office', pos: { x: 175.5, y: 1.05, z: 53 }, radius: 3.1, label: '役員室金庫', itemName: '企業機密ドライブ＆金貨', itemCategory: 'bullion', value: 9800, weight: 9, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.55 },
   // Jewelry Store
-  {
-    id: 'breaker_jewelry',
-    type: 'breaker_box',
-    pos: { x: 75.2, y: 1.3, z: 52 },
-    radius: 2.6,
-    label: '宝石店ブレーカー (カメラ停止45秒)',
-    itemName: 'ブレーカー',
-    value: 0,
-    weight: 0,
-    durationSec: 2.0,
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'jewel_case_1',
-    type: 'jewelry_case',
-    buildingId: 'jewelry_store',
-    pos: { x: 83, y: 1.1, z: 57.2 },
-    radius: 2.6,
-    label: 'ショーケース #1',
-    itemName: 'ダイヤのネックレス',
-    itemCategory: 'jewelry',
-    value: 3200,
-    weight: 5,
-    durationSec: 1.5,
-    requiresMask: true,
-    alarmRisk: 0.4
-  },
-  {
-    id: 'jewel_case_2',
-    type: 'jewelry_case',
-    buildingId: 'jewelry_store',
-    pos: { x: 89, y: 1.1, z: 55.2 },
-    radius: 2.6,
-    label: '中央ショーケース',
-    itemName: 'プラチナ腕時計',
-    itemCategory: 'jewelry',
-    value: 3600,
-    weight: 5,
-    durationSec: 1.5,
-    requiresMask: true,
-    alarmRisk: 0.45
-  },
-  {
-    id: 'jewel_case_3',
-    type: 'jewelry_case',
-    buildingId: 'jewelry_store',
-    pos: { x: 95, y: 1.1, z: 57.2 },
-    radius: 2.6,
-    label: 'ショーケース #3',
-    itemName: 'エメラルドリング',
-    itemCategory: 'jewelry',
-    value: 3200,
-    weight: 4,
-    durationSec: 1.5,
-    requiresMask: true,
-    alarmRisk: 0.4
-  },
-  {
-    id: 'jewel_safe',
-    type: 'safe',
-    buildingId: 'jewelry_store',
-    pos: { x: 89, y: 1.0, z: 46.5 },
-    radius: 2.8,
-    label: '宝飾店奥金庫',
-    itemName: '未加工ダイヤ原石袋',
-    itemCategory: 'jewelry',
-    value: 7500,
-    weight: 10,
-    durationSec: 8.0,
-    requiresTool: 'lockpick',
-    requiresMask: true,
-    alarmRisk: 0.55
-  },
+  { id: 'breaker_jewelry', type: 'breaker_box', pos: { x: 75.2, y: 1.3, z: 52 }, radius: 2.6, label: '宝石店ブレーカー (カメラ停止45秒)', itemName: 'ブレーカー', value: 0, weight: 0, durationSec: 2.0, requiresMask: false, alarmRisk: 0 },
+  { id: 'jewel_case_1', type: 'jewelry_case', buildingId: 'jewelry_store', pos: { x: 83, y: 1.1, z: 57.2 }, radius: 2.6, label: 'ショーケース #1', itemName: 'ダイヤのネックレス', itemCategory: 'jewelry', value: 3600, weight: 5, durationSec: 0, requiresMask: true, alarmRisk: 0.4 },
+  { id: 'jewel_case_2', type: 'jewelry_case', buildingId: 'jewelry_store', pos: { x: 89, y: 1.1, z: 55.2 }, radius: 2.6, label: '中央ショーケース', itemName: 'プラチナ腕時計', itemCategory: 'jewelry', value: 4100, weight: 5, durationSec: 0, requiresMask: true, alarmRisk: 0.45 },
+  { id: 'jewel_case_3', type: 'jewelry_case', buildingId: 'jewelry_store', pos: { x: 95, y: 1.1, z: 57.2 }, radius: 2.6, label: 'ショーケース #3', itemName: 'エメラルドリング', itemCategory: 'jewelry', value: 3600, weight: 4, durationSec: 0, requiresMask: true, alarmRisk: 0.4 },
+  { id: 'jewel_safe', type: 'safe', buildingId: 'jewelry_store', pos: { x: 89, y: 1.0, z: 46.5 }, radius: 2.8, label: '宝飾店奥金庫', itemName: '未加工ダイヤ原石袋', itemCategory: 'jewelry', value: 8200, weight: 10, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.55 },
   // Art Gallery
-  {
-    id: 'breaker_gallery',
-    type: 'breaker_box',
-    pos: { x: 106.8, y: 1.3, z: -36 },
-    radius: 2.6,
-    label: '美術館ブレーカー (カメラ停止45秒)',
-    itemName: 'ブレーカー',
-    value: 0,
-    weight: 0,
-    durationSec: 2.0,
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'art_piece_1',
-    type: 'art_piece',
-    buildingId: 'art_gallery',
-    pos: { x: 83, y: 1.25, z: -29 },
-    radius: 2.8,
-    label: '絵画展示台',
-    itemName: '名画「夕暮れの湾」',
-    itemCategory: 'art',
-    value: 8500,
-    weight: 12,
-    durationSec: 2.2,
-    requiresMask: true,
-    alarmRisk: 0.5
-  },
-  {
-    id: 'art_piece_2',
-    type: 'art_piece',
-    buildingId: 'art_gallery',
-    pos: { x: 90, y: 1.25, z: -29 },
-    radius: 2.8,
-    label: '彫刻台座',
-    itemName: '古代ブロンズ像',
-    itemCategory: 'art',
-    value: 7800,
-    weight: 16,
-    durationSec: 2.3,
-    requiresMask: true,
-    alarmRisk: 0.5
-  },
-  {
-    id: 'art_piece_3',
-    type: 'art_piece',
-    buildingId: 'art_gallery',
-    pos: { x: 97, y: 1.25, z: -29 },
-    radius: 2.8,
-    label: '版画ケース',
-    itemName: '現代アート限定版画',
-    itemCategory: 'art',
-    value: 6400,
-    weight: 9,
-    durationSec: 2.0,
-    requiresMask: true,
-    alarmRisk: 0.45
-  },
-  {
-    id: 'gallery_safe',
-    type: 'safe',
-    buildingId: 'art_gallery',
-    pos: { x: 90, y: 1.0, z: -45.5 },
-    radius: 2.9,
-    label: '館長室の保管庫',
-    itemName: '館長室の秘蔵宝石',
-    itemCategory: 'art',
-    value: 12000,
-    weight: 10,
-    durationSec: 8.0,
-    requiresTool: 'lockpick',
-    requiresMask: true,
-    alarmRisk: 0.65
-  },
+  { id: 'breaker_gallery', type: 'breaker_box', pos: { x: 106.8, y: 1.3, z: -36 }, radius: 2.6, label: '美術館ブレーカー (カメラ停止45秒)', itemName: 'ブレーカー', value: 0, weight: 0, durationSec: 2.0, requiresMask: false, alarmRisk: 0 },
+  { id: 'art_piece_1', type: 'art_piece', buildingId: 'art_gallery', pos: { x: 83, y: 1.25, z: -29 }, radius: 2.8, label: '絵画展示台', itemName: '名画「夕暮れの湾」', itemCategory: 'art', value: 9200, weight: 12, durationSec: 0, requiresMask: true, alarmRisk: 0.5 },
+  { id: 'art_piece_2', type: 'art_piece', buildingId: 'art_gallery', pos: { x: 90, y: 1.25, z: -29 }, radius: 2.8, label: '彫刻台座', itemName: '古代ブロンズ像', itemCategory: 'art', value: 8600, weight: 16, durationSec: 0, requiresMask: true, alarmRisk: 0.5 },
+  { id: 'art_piece_3', type: 'art_piece', buildingId: 'art_gallery', pos: { x: 97, y: 1.25, z: -29 }, radius: 2.8, label: '版画ケース', itemName: '現代アート限定版画', itemCategory: 'art', value: 7200, weight: 9, durationSec: 0, requiresMask: true, alarmRisk: 0.45 },
+  { id: 'gallery_safe', type: 'safe', buildingId: 'art_gallery', pos: { x: 90, y: 1.0, z: -45.5 }, radius: 2.9, label: '館長室の保管庫', itemName: '館長室の秘蔵宝石', itemCategory: 'art', value: 13500, weight: 10, durationSec: 8.0, requiresTool: 'lockpick', requiresMask: true, alarmRisk: 0.65 },
   // Bank
-  {
-    id: 'breaker_bank',
-    type: 'breaker_box',
-    pos: { x: -24.8, y: 1.3, z: -112 },
-    radius: 2.8,
-    label: '中央銀行ブレーカー (カメラ停止45秒)',
-    itemName: 'ブレーカー',
-    value: 0,
-    weight: 0,
-    durationSec: 2.2,
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'bank_teller_1',
-    type: 'register_valuables',
-    buildingId: 'bank',
-    pos: { x: -11, y: 1.25, z: -108 },
-    radius: 2.9,
-    label: '貸金庫トレイ (西)',
-    itemName: '貸金庫の金貨セット',
-    itemCategory: 'bullion',
-    value: 3400,
-    weight: 9,
-    durationSec: 2.0,
-    requiresMask: true,
-    alarmRisk: 0.5
-  },
-  {
-    id: 'bank_teller_2',
-    type: 'register_valuables',
-    buildingId: 'bank',
-    pos: { x: 11, y: 1.25, z: -108 },
-    radius: 2.9,
-    label: '貸金庫トレイ (東)',
-    itemName: '無記名債券ファイル',
-    itemCategory: 'bullion',
-    value: 3400,
-    weight: 6,
-    durationSec: 2.0,
-    requiresMask: true,
-    alarmRisk: 0.5
-  },
-  {
-    id: 'bank_vault_door',
-    type: 'vault_door',
-    buildingId: 'bank',
-    pos: { x: 0, y: 1.7, z: -122 },
-    radius: 3.6,
-    label: '中央銀行 大金庫扉',
-    itemName: '大金庫扉',
-    value: 0,
-    weight: 0,
-    durationSec: 12.0,
-    requiresTool: 'mini_drill',
-    requiresMask: true,
-    alarmRisk: 1.0
-  },
-  {
-    id: 'bank_gold_1',
-    type: 'gold_stack',
-    buildingId: 'bank',
-    pos: { x: -6.5, y: 1.0, z: -131 },
-    radius: 3.0,
-    label: '金塊パレット (西)',
-    itemName: '純金インゴット箱 (西)',
-    itemCategory: 'bullion',
-    value: 16500,
-    weight: 28,
-    durationSec: 2.6,
-    requiresMask: true,
-    alarmRisk: 0.4
-  },
-  {
-    id: 'bank_gold_2',
-    type: 'gold_stack',
-    buildingId: 'bank',
-    pos: { x: 6.5, y: 1.0, z: -131 },
-    radius: 3.0,
-    label: '金塊パレット (東)',
-    itemName: '純金インゴット箱 (東)',
-    itemCategory: 'bullion',
-    value: 16500,
-    weight: 28,
-    durationSec: 2.6,
-    requiresMask: true,
-    alarmRisk: 0.4
-  },
-  {
-    id: 'bank_bullion',
-    type: 'bullion_case',
-    buildingId: 'bank',
-    pos: { x: 0, y: 1.0, z: -133 },
-    radius: 3.0,
-    label: '機密ケース台',
-    itemName: '機密プラチナ＆ダイヤ箱',
-    itemCategory: 'bullion',
-    value: 14000,
-    weight: 20,
-    durationSec: 2.4,
-    requiresMask: true,
-    alarmRisk: 0.35
-  },
-  // Locked Silent Back Doors (accessible from rear alleys and inside)
-  {
-    id: 'backdoor_corner_store',
-    type: 'back_door',
-    pos: { x: -102, y: 1.3, z: 44 },
-    radius: 2.8,
-    label: 'コンビニ 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'backdoor_pharmacy',
-    type: 'back_door',
-    pos: { x: -107, y: 1.3, z: -46 },
-    radius: 2.8,
-    label: '薬局 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'backdoor_pawn_shop',
-    type: 'back_door',
-    pos: { x: -14, y: 1.3, z: 44 },
-    radius: 2.8,
-    label: '電器・質屋 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'backdoor_jewelry_store',
-    type: 'back_door',
-    pos: { x: 82, y: 1.3, z: 44 },
-    radius: 2.8,
-    label: '宝石店 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'backdoor_art_gallery',
-    type: 'back_door',
-    pos: { x: 79, y: 1.3, z: -48 },
-    radius: 2.8,
-    label: '美術館 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'backdoor_bank',
-    type: 'back_door',
-    pos: { x: 18, y: 1.3, z: -138 },
-    radius: 2.8,
-    label: '中央銀行 裏口 (ピッキング侵入)',
-    itemName: '裏口',
-    value: 0,
-    weight: 0,
-    durationSec: 9.0,
-    requiresTool: 'lockpick',
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  // City-Only Laundering Locations (NOT at Home! Mask required, $10,000 per batch!)
-  {
-    id: 'launder_coin',
-    type: 'launder_fast',
-    buildingId: 'laundromat',
-    pos: { x: -20, y: 1.0, z: -36 },
-    radius: 3.2,
-    label: 'コインランドリー資金洗浄 (手数料15% / $10,000ずつ)',
-    itemName: '資金洗浄',
-    value: 0,
-    weight: 0,
-    durationSec: 3.4,
-    requiresMask: true,
-    alarmRisk: 0,
-    feeRate: 0.15
-  },
-  {
-    id: 'launder_shell',
-    type: 'launder_risky',
-    buildingId: 'shell_office',
-    pos: { x: 175.5, y: 1.0, z: 53 },
-    radius: 3.4,
-    label: 'フロント企業資金洗浄 (手数料5% / $10,000ずつ)',
-    itemName: '大口洗浄',
-    value: 0,
-    weight: 0,
-    durationSec: 4.4,
-    requiresMask: true,
-    alarmRisk: 0.2,
-    feeRate: 0.05
-  },
-  // Fences (Buy Stolen Goods -> Dirty Cash, Mask required, $10,000 per batch!)
-  {
-    id: 'fence_van',
-    type: 'fence',
-    pos: { x: 128, y: 0, z: 134 },
-    radius: 5.0,
-    label: '埠頭の故買屋バン ($ / 全盗品100% / $10,000ずつ)',
-    itemName: '故買屋',
-    value: 0,
-    weight: 0,
-    durationSec: 3.2,
-    requiresMask: true,
-    alarmRisk: 0
-  },
-  {
-    id: 'fence_alley',
-    type: 'fence_premium',
-    pos: { x: 18, y: 0, z: 74 },
-    radius: 4.5,
-    label: '路地裏の闇鑑定商 ($+ / 宝石・美術・電子+15% / $10,000ずつ)',
-    itemName: '闇鑑定商',
-    value: 0,
-    weight: 0,
-    durationSec: 3.2,
-    requiresMask: true,
-    alarmRisk: 0
-  },
-  // Highway Return Gates (Back to Home Map — No Auto-Laundering!)
-  {
-    id: 'extract_west',
-    type: 'extract_gate',
-    pos: { x: -192, y: 0, z: 20 },
-    radius: 8.5,
-    label: '西ハイウェイ帰還ゲート (おうちへ帰る)',
-    itemName: '帰還ゲート',
-    value: 0,
-    weight: 0,
-    durationSec: 0,
-    requiresMask: false,
-    alarmRisk: 0
-  },
-  {
-    id: 'extract_north',
-    type: 'extract_gate',
-    pos: { x: 0, y: 0, z: -168 },
-    radius: 8.5,
-    label: '北ハイウェイ帰還ゲート (おうちへ帰る)',
-    itemName: '帰還ゲート',
-    value: 0,
-    weight: 0,
-    durationSec: 0,
-    requiresMask: false,
-    alarmRisk: 0
-  }
+  { id: 'breaker_bank', type: 'breaker_box', pos: { x: -24.8, y: 1.3, z: -112 }, radius: 2.8, label: '中央銀行ブレーカー (カメラ停止45秒)', itemName: 'ブレーカー', value: 0, weight: 0, durationSec: 2.2, requiresMask: false, alarmRisk: 0 },
+  { id: 'bank_teller_1', type: 'register_valuables', buildingId: 'bank', pos: { x: -11, y: 1.25, z: -108 }, radius: 2.9, label: '貸金庫トレイ (西)', itemName: '貸金庫の金貨セット', itemCategory: 'bullion', value: 3800, weight: 9, durationSec: 0, requiresMask: true, alarmRisk: 0.5 },
+  { id: 'bank_teller_2', type: 'register_valuables', buildingId: 'bank', pos: { x: 11, y: 1.25, z: -108 }, radius: 2.9, label: '貸金庫トレイ (東)', itemName: '無記名債券ファイル', itemCategory: 'bullion', value: 3800, weight: 6, durationSec: 0, requiresMask: true, alarmRisk: 0.5 },
+  { id: 'bank_vault_door', type: 'vault_door', buildingId: 'bank', pos: { x: 0, y: 1.7, z: -122 }, radius: 3.6, label: '中央銀行 大金庫扉', itemName: '大金庫扉', value: 0, weight: 0, durationSec: 12.0, requiresTool: 'mini_drill', requiresMask: true, alarmRisk: 1.0 },
+  { id: 'bank_gold_1', type: 'gold_stack', buildingId: 'bank', pos: { x: -6.5, y: 1.0, z: -131 }, radius: 3.0, label: '金塊パレット (西)', itemName: '純金インゴット箱 (西)', itemCategory: 'bullion', value: 17500, weight: 28, durationSec: 0, requiresMask: true, alarmRisk: 0.4 },
+  { id: 'bank_gold_2', type: 'gold_stack', buildingId: 'bank', pos: { x: 6.5, y: 1.0, z: -131 }, radius: 3.0, label: '金塊パレット (東)', itemName: '純金インゴット箱 (東)', itemCategory: 'bullion', value: 17500, weight: 28, durationSec: 0, requiresMask: true, alarmRisk: 0.4 },
+  { id: 'bank_bullion', type: 'bullion_case', buildingId: 'bank', pos: { x: 0, y: 1.0, z: -133 }, radius: 3.0, label: '機密ケース台', itemName: '機密プラチナ＆ダイヤ箱', itemCategory: 'bullion', value: 15000, weight: 20, durationSec: 0, requiresMask: true, alarmRisk: 0.35 },
+  // Locked Silent Back Doors (7 venues)
+  { id: 'backdoor_corner_store', type: 'back_door', pos: { x: -102, y: 1.3, z: 44 }, radius: 2.8, label: 'コンビニ 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_pharmacy', type: 'back_door', pos: { x: -107, y: 1.3, z: -46 }, radius: 2.8, label: '薬局 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_pawn_shop', type: 'back_door', pos: { x: -14, y: 1.3, z: 44 }, radius: 2.8, label: '電器・質屋 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_jewelry_store', type: 'back_door', pos: { x: 82, y: 1.3, z: 44 }, radius: 2.8, label: '宝石店 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_art_gallery', type: 'back_door', pos: { x: 79, y: 1.3, z: -48 }, radius: 2.8, label: '美術館 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_bank', type: 'back_door', pos: { x: 18, y: 1.3, z: -138 }, radius: 2.8, label: '中央銀行 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  { id: 'backdoor_shell_office', type: 'back_door', pos: { x: 170, y: 1.3, z: 44 }, radius: 2.8, label: '企業オフィス 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
+  // Casino Portal on Waterfront Plaza
+  { id: 'enter_casino', type: 'enter_casino', pos: { x: 0, y: 0, z: 128 }, radius: 5.0, label: 'GOLDEN PALM カジノへ入る', itemName: 'カジノ', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  // Fences (Unified Cash payout in $10,000 chunks, mask required!)
+  { id: 'fence_van', type: 'fence', pos: { x: 128, y: 0, z: 134 }, radius: 5.0, label: '埠頭の故買屋バン ($ / 全盗品100% / $10,000ずつ)', itemName: '故買屋', value: 0, weight: 0, durationSec: 3.2, requiresMask: true, alarmRisk: 0 },
+  { id: 'fence_alley', type: 'fence_premium', pos: { x: 18, y: 0, z: 74 }, radius: 4.5, label: '路地裏の闇鑑定商 ($+ / 宝石・美術・電子+15% / $10,000ずつ)', itemName: '闇鑑定商', value: 0, weight: 0, durationSec: 3.2, requiresMask: true, alarmRisk: 0 },
+  // Highway Return Gates (Back to Home Map)
+  { id: 'extract_west', type: 'extract_gate', pos: { x: -192, y: 0, z: 20 }, radius: 8.5, label: '西ハイウェイ帰還ゲート (おうちへ帰る)', itemName: '帰還ゲート', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  { id: 'extract_north', type: 'extract_gate', pos: { x: 0, y: 0, z: -168 }, radius: 8.5, label: '北ハイウェイ帰還ゲート (おうちへ帰る)', itemName: '帰還ゲート', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 }
 ];
 
 export const SECURITY_CAMERAS: SecurityCameraSpec[] = [
-  {
-    id: 'cam_pharmacy',
-    buildingId: 'pharmacy',
-    pos: { x: -90, y: 3.4, z: -27.5 },
-    baseYaw: Math.PI * 0.25,
-    sweepHalfAngle: 0.45,
-    sweepSpeed: 0.65,
-    range: 13.0,
-    fovHalfAngle: 0.4
-  },
-  {
-    id: 'cam_pawn',
-    buildingId: 'pawn_shop',
-    pos: { x: -8, y: 3.4, z: 62.5 },
-    baseYaw: Math.PI * 0.22,
-    sweepHalfAngle: 0.48,
-    sweepSpeed: 0.72,
-    range: 14.0,
-    fovHalfAngle: 0.4
-  },
-  {
-    id: 'cam_jewelry',
-    buildingId: 'jewelry_store',
-    pos: { x: 100.5, y: 3.5, z: 52.0 },
-    baseYaw: Math.PI * 0.78, // inside showroom, strictly South of Z=50.5 full-height wall
-    sweepHalfAngle: 0.52,
-    sweepSpeed: 0.75,
-    range: 15.0,
-    fovHalfAngle: 0.42
-  },
-  {
-    id: 'cam_gallery_1',
-    buildingId: 'art_gallery',
-    pos: { x: 76, y: 4.2, z: -23.5 },
-    baseYaw: -Math.PI * 0.25,
-    sweepHalfAngle: 0.5,
-    sweepSpeed: 0.68,
-    range: 16.5,
-    fovHalfAngle: 0.42
-  },
-  {
-    id: 'cam_gallery_2',
-    buildingId: 'art_gallery',
-    pos: { x: 104, y: 4.2, z: -46.5 },
-    baseYaw: Math.PI * 0.75,
-    sweepHalfAngle: 0.5,
-    sweepSpeed: 0.72,
-    range: 16.0,
-    fovHalfAngle: 0.42
-  },
-  {
-    id: 'cam_bank_lobby',
-    buildingId: 'bank',
-    pos: { x: 22.0, y: 4.6, z: -100.0 },
-    baseYaw: Math.PI * 0.26,
-    sweepHalfAngle: 0.58,
-    sweepSpeed: 0.7,
-    range: 20.0,
-    fovHalfAngle: 0.44
-  },
-  {
-    id: 'cam_bank_vault',
-    buildingId: 'bank',
-    pos: { x: -21.0, y: 4.2, z: -119.8 },
-    baseYaw: -Math.PI * 0.42, // strictly North of Z=-118 full-height security wall
-    sweepHalfAngle: 0.42,
-    sweepSpeed: 0.78,
-    range: 17.5,
-    fovHalfAngle: 0.38
-  }
+  { id: 'cam_pharmacy', buildingId: 'pharmacy', pos: { x: -90, y: 3.4, z: -27.5 }, baseYaw: Math.PI * 0.25, sweepHalfAngle: 0.45, sweepSpeed: 0.65, range: 13.0, fovHalfAngle: 0.4 },
+  { id: 'cam_pawn', buildingId: 'pawn_shop', pos: { x: -8, y: 3.4, z: 62.5 }, baseYaw: Math.PI * 0.22, sweepHalfAngle: 0.48, sweepSpeed: 0.72, range: 14.0, fovHalfAngle: 0.4 },
+  { id: 'cam_shell', buildingId: 'shell_office', pos: { x: 180.5, y: 3.5, z: 45.5 }, baseYaw: Math.PI * 0.72, sweepHalfAngle: 0.46, sweepSpeed: 0.68, range: 14.0, fovHalfAngle: 0.4 },
+  { id: 'cam_jewelry', buildingId: 'jewelry_store', pos: { x: 100.5, y: 3.5, z: 52.0 }, baseYaw: Math.PI * 0.78, sweepHalfAngle: 0.52, sweepSpeed: 0.75, range: 15.0, fovHalfAngle: 0.42 },
+  { id: 'cam_gallery_1', buildingId: 'art_gallery', pos: { x: 76, y: 4.2, z: -23.5 }, baseYaw: -Math.PI * 0.25, sweepHalfAngle: 0.5, sweepSpeed: 0.68, range: 16.5, fovHalfAngle: 0.42 },
+  { id: 'cam_gallery_2', buildingId: 'art_gallery', pos: { x: 104, y: 4.2, z: -46.5 }, baseYaw: Math.PI * 0.75, sweepHalfAngle: 0.5, sweepSpeed: 0.72, range: 16.0, fovHalfAngle: 0.42 },
+  { id: 'cam_bank_lobby', buildingId: 'bank', pos: { x: 22.0, y: 4.6, z: -100.0 }, baseYaw: Math.PI * 0.26, sweepHalfAngle: 0.58, sweepSpeed: 0.7, range: 20.0, fovHalfAngle: 0.44 },
+  { id: 'cam_bank_vault', buildingId: 'bank', pos: { x: -21.0, y: 4.2, z: -119.8 }, baseYaw: -Math.PI * 0.42, sweepHalfAngle: 0.42, sweepSpeed: 0.78, range: 17.5, fovHalfAngle: 0.38 }
 ];
 
+// Generate 36 bustling randomly-roaming civilians across the sidewalk network!
+const CIVILIAN_SPAWNS: NpcSpawnSpec[] = Array.from({ length: 36 }, (_, idx) => {
+  const sw = SIDEWALK_WAYPOINTS[(idx * 3 + Math.floor(idx / 7)) % SIDEWALK_WAYPOINTS.length];
+  return {
+    id: `civ_${idx + 1}`,
+    role: 'civilian',
+    pos: { x: sw.x + ((idx % 3) - 1) * 1.4, y: 0, z: sw.z + ((Math.floor(idx / 3) % 3) - 1) * 1.2 },
+    yaw: (idx * 1.1) % (Math.PI * 2)
+  };
+});
+
 export const NPC_SPAWNS: NpcSpawnSpec[] = [
-  // Clerks (9 across 6 heist buildings — Bank clerks positioned close enough for [Q] shout or sweep!)
+  // 10 Clerks across all heist buildings
   { id: 'clerk_store_1', role: 'clerk', buildingId: 'corner_store', pos: { x: -93.5, y: 0, z: 52.5 }, yaw: Math.PI / 2 },
   { id: 'clerk_pharm_1', role: 'clerk', buildingId: 'pharmacy', pos: { x: -100, y: 0, z: -43.2 }, yaw: Math.PI },
   { id: 'clerk_pawn_1', role: 'clerk', buildingId: 'pawn_shop', pos: { x: -16, y: 0, z: 54 }, yaw: Math.PI },
+  { id: 'clerk_shell_1', role: 'clerk', buildingId: 'shell_office', pos: { x: 173.2, y: 0, z: 53 }, yaw: Math.PI / 2 },
   { id: 'clerk_jewel_1', role: 'clerk', buildingId: 'jewelry_store', pos: { x: 85, y: 0, z: 53.5 }, yaw: Math.PI },
   { id: 'clerk_jewel_2', role: 'clerk', buildingId: 'jewelry_store', pos: { x: 93, y: 0, z: 53.5 }, yaw: Math.PI },
   { id: 'clerk_gallery_1', role: 'clerk', buildingId: 'art_gallery', pos: { x: 86.5, y: 0, z: -26.5 }, yaw: Math.PI },
@@ -1300,97 +943,29 @@ export const NPC_SPAWNS: NpcSpawnSpec[] = [
   { id: 'clerk_bank_1', role: 'clerk', buildingId: 'bank', pos: { x: -7.5, y: 0, z: -110.5 }, yaw: Math.PI },
   { id: 'clerk_bank_2', role: 'clerk', buildingId: 'bank', pos: { x: 7.5, y: 0, z: -110.5 }, yaw: Math.PI },
 
-  // Seated Cruiser Officers (1 per initial cruiser — exit & re-enter vehicles dynamically!)
+  // 5 Seated Cruiser Officers
   { id: 'cop_driver_1', role: 'police', pos: { x: -140, y: 0, z: -70 }, yaw: -Math.PI / 2, assignedVehicleId: 'police_car_1' },
   { id: 'cop_driver_2', role: 'police', pos: { x: 50, y: 0, z: -161 }, yaw: Math.PI / 2, assignedVehicleId: 'police_car_2' },
   { id: 'cop_driver_3', role: 'police', pos: { x: 140, y: 0, z: 20 }, yaw: Math.PI, assignedVehicleId: 'police_car_3' },
   { id: 'cop_driver_4', role: 'police', pos: { x: -50, y: 0, z: 113 }, yaw: -Math.PI / 2, assignedVehicleId: 'police_car_4' },
+  { id: 'cop_driver_5', role: 'police', pos: { x: -50, y: 0, z: -70 }, yaw: 0, assignedVehicleId: 'police_car_5' },
 
-  // 10 Roaming Foot Patrol Police Officers (wide multi-block routes across the 420×360m city!)
-  {
-    id: 'cop_foot_nw',
-    role: 'police',
-    pos: { x: -130, y: 0, z: -82 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: -130, z: -82 }, { x: -62, z: -82 }, { x: -62, z: -148 }, { x: -130, z: -148 }]
-  },
-  {
-    id: 'cop_foot_bank_plaza',
-    role: 'police',
-    pos: { x: -32, y: 0, z: -84 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: -32, z: -84 }, { x: 32, z: -84 }, { x: 32, z: -92 }, { x: -32, z: -92 }]
-  },
-  {
-    id: 'cop_foot_ne',
-    role: 'police',
-    pos: { x: 64, y: 0, z: -84 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: 64, z: -84 }, { x: 126, z: -84 }, { x: 126, z: -146 }, { x: 64, z: -146 }]
-  },
-  {
-    id: 'cop_foot_west_mid',
-    role: 'police',
-    pos: { x: -124, y: 0, z: -56 },
-    yaw: Math.PI,
-    patrolRoute: [{ x: -124, z: -56 }, { x: -64, z: -56 }, { x: -64, z: 4 }, { x: -124, z: 4 }]
-  },
-  {
-    id: 'cop_foot_center_mid',
-    role: 'police',
-    pos: { x: -36, y: 0, z: 4 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: -36, z: 4 }, { x: 36, z: 4 }, { x: 36, z: -56 }, { x: -36, z: -56 }]
-  },
-  {
-    id: 'cop_foot_gallery',
-    role: 'police',
-    pos: { x: 64, y: 0, z: -12 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: 64, z: -12 }, { x: 122, z: -12 }, { x: 122, z: -56 }, { x: 64, z: -56 }]
-  },
-  {
-    id: 'cop_foot_store',
-    role: 'police',
-    pos: { x: -124, y: 0, z: 36 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: -124, z: 36 }, { x: -64, z: 36 }, { x: -64, z: 98 }, { x: -124, z: 98 }]
-  },
-  {
-    id: 'cop_foot_pawn',
-    role: 'police',
-    pos: { x: -36, y: 0, z: 98 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: -36, z: 98 }, { x: 36, z: 98 }, { x: 36, z: 36 }, { x: -36, z: 36 }]
-  },
-  {
-    id: 'cop_foot_jewelry',
-    role: 'police',
-    pos: { x: 64, y: 0, z: 36 },
-    yaw: -Math.PI / 2,
-    patrolRoute: [{ x: 64, z: 36 }, { x: 124, z: 36 }, { x: 124, z: 98 }, { x: 64, z: 98 }]
-  },
-  {
-    id: 'cop_foot_docks',
-    role: 'police',
-    pos: { x: 152, y: 0, z: 98 },
-    yaw: Math.PI / 2,
-    patrolRoute: [{ x: 152, z: 98 }, { x: 152, z: 36 }, { x: 192, z: 36 }, { x: 192, z: 98 }]
-  },
+  // 12 Roaming Foot Patrol Police Officers (wander randomly across SIDEWALK_WAYPOINTS!)
+  { id: 'cop_foot_nw', role: 'police', pos: { x: -124, y: 0, z: -84 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_bank_plaza', role: 'police', pos: { x: -36, y: 0, z: -84 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_ne', role: 'police', pos: { x: 64, y: 0, z: -84 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_west_mid', role: 'police', pos: { x: -124, y: 0, z: -56 }, yaw: Math.PI },
+  { id: 'cop_foot_center_mid', role: 'police', pos: { x: -36, y: 0, z: 6 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_gallery', role: 'police', pos: { x: 64, y: 0, z: -56 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_store', role: 'police', pos: { x: -124, y: 0, z: 34 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_pawn', role: 'police', pos: { x: -36, y: 0, z: 99 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_jewelry', role: 'police', pos: { x: 64, y: 0, z: 34 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_docks', role: 'police', pos: { x: 152, y: 0, z: 99 }, yaw: Math.PI / 2 },
+  { id: 'cop_foot_casino', role: 'police', pos: { x: -36, y: 0, z: 126 }, yaw: -Math.PI / 2 },
+  { id: 'cop_foot_east_hwy', role: 'police', pos: { x: 126, y: 0, z: -146 }, yaw: Math.PI },
 
-  // 12 Roaming Civilians across neighborhoods
-  { id: 'civ_1', role: 'civilian', pos: { x: -102, y: 0, z: 68 }, yaw: -Math.PI / 2, patrolRoute: [{ x: -120, z: 68 }, { x: -72, z: 68 }] },
-  { id: 'civ_2', role: 'civilian', pos: { x: -100, y: 0, z: -18 }, yaw: Math.PI / 2, patrolRoute: [{ x: -120, z: -18 }, { x: -72, z: -18 }] },
-  { id: 'civ_3', role: 'civilian', pos: { x: -18, y: 0, z: 72 }, yaw: -Math.PI / 2, patrolRoute: [{ x: -36, z: 72 }, { x: 4, z: 72 }] },
-  { id: 'civ_4', role: 'civilian', pos: { x: 88, y: 0, z: 70 }, yaw: Math.PI / 2, patrolRoute: [{ x: 68, z: 70 }, { x: 122, z: 70 }] },
-  { id: 'civ_5', role: 'civilian', pos: { x: 90, y: 0, z: -16 }, yaw: -Math.PI / 2, patrolRoute: [{ x: 68, z: -16 }, { x: 122, z: -16 }] },
-  { id: 'civ_6', role: 'civilian', pos: { x: -20, y: 0, z: -20 }, yaw: Math.PI / 2, patrolRoute: [{ x: -36, z: -20 }, { x: 4, z: -20 }] },
-  { id: 'civ_7', role: 'civilian', pos: { x: -152, y: 0, z: -12 }, yaw: 0, patrolRoute: [{ x: -152, z: -56 }, { x: -152, z: 36 }] },
-  { id: 'civ_8', role: 'civilian', pos: { x: -152, y: 0, z: 80 }, yaw: Math.PI, patrolRoute: [{ x: -152, z: 40 }, { x: -152, z: 100 }] },
-  { id: 'civ_9', role: 'civilian', pos: { x: -8, y: 0, z: -88 }, yaw: -Math.PI / 2, patrolRoute: [{ x: -30, z: -88 }, { x: 30, z: -88 }] },
-  { id: 'civ_10', role: 'civilian', pos: { x: 152, y: 0, z: -10 }, yaw: 0, patrolRoute: [{ x: 152, z: -56 }, { x: 152, z: 32 }] },
-  { id: 'civ_11', role: 'civilian', pos: { x: -80, y: 0, z: 128 }, yaw: -Math.PI / 2, patrolRoute: [{ x: -120, z: 128 }, { x: 20, z: 128 }] },
-  { id: 'civ_12', role: 'civilian', pos: { x: 80, y: 0, z: 128 }, yaw: Math.PI / 2, patrolRoute: [{ x: 40, z: 128 }, { x: 118, z: 128 }] }
+  // 36 Random-Roaming Civilians
+  ...CIVILIAN_SPAWNS
 ];
 
 function wallSegmentToAABB(seg: WallSegment, buildingId: string): AABB {
@@ -1409,8 +984,14 @@ function wallSegmentToAABB(seg: WallSegment, buildingId: string): AABB {
   };
 }
 
+function getLayoutForMap(map: MapId) {
+  if (map === 'home') return HOME_LAYOUT;
+  if (map === 'casino') return CASINO_LAYOUT;
+  return CITY_LAYOUT;
+}
+
 export function buildStaticColliders(map: MapId = 'city'): AABB[] {
-  const layout = map === 'home' ? HOME_LAYOUT : CITY_LAYOUT;
+  const layout = getLayoutForMap(map);
   const colliders: AABB[] = [];
 
   for (const b of layout.enterableBuildings) {
@@ -1436,7 +1017,6 @@ export function buildStaticColliders(map: MapId = 'city'): AABB[] {
         minX: vd.center.x - vd.width * 0.5,
         maxX: vd.center.x + vd.width * 0.5,
         minY: 0,
-        // Full ceiling height so LOS cannot sneak over the closed vault door frame
         maxY: b.height,
         minZ: vd.center.z - vd.thickness * 0.5,
         maxZ: vd.center.z + vd.thickness * 0.5,
@@ -1474,6 +1054,20 @@ export function buildStaticColliders(map: MapId = 'city'): AABB[] {
     });
   }
 
+  if (map === 'home') {
+    const bar = HOME_BARRICADE_SPEC;
+    colliders.push({
+      minX: bar.minX,
+      maxX: bar.maxX,
+      minY: 0,
+      maxY: bar.height,
+      minZ: bar.minZ,
+      maxZ: bar.maxZ,
+      tag: 'barricade',
+      dynamicId: bar.id
+    });
+  }
+
   const wb = layout.worldBounds;
   const t = 4;
   colliders.push(
@@ -1487,7 +1081,7 @@ export function buildStaticColliders(map: MapId = 'city'): AABB[] {
 }
 
 export function getBuildingAt(x: number, z: number, map: MapId = 'city'): EnterableBuildingId | null {
-  const list = map === 'home' ? HOME_LAYOUT.enterableBuildings : CITY_LAYOUT.enterableBuildings;
+  const list = getLayoutForMap(map).enterableBuildings;
   for (const b of list) {
     if (x >= b.bounds.minX && x <= b.bounds.maxX && z >= b.bounds.minZ && z <= b.bounds.maxZ) {
       return b.id;
@@ -1497,7 +1091,7 @@ export function getBuildingAt(x: number, z: number, map: MapId = 'city'): Entera
 }
 
 export function getBuildingWallSegments(buildingId: EnterableBuildingId, map: MapId = 'city'): WallSegment[] {
-  const list = map === 'home' ? HOME_LAYOUT.enterableBuildings : CITY_LAYOUT.enterableBuildings;
+  const list = getLayoutForMap(map).enterableBuildings;
   const found = list.find(b => b.id === buildingId);
   return found ? found.walls : [];
 }
@@ -1506,10 +1100,13 @@ export const CITY_LAYOUT = {
   worldBounds: WORLD_BOUNDS,
   playerSpawn: PLAYER_SPAWN,
   getawayCarSpawn: GETAWAY_CAR_SPAWN,
+  casinoPlazaReturn: CASINO_PLAZA_RETURN,
   policePrecinctSpawns: POLICE_PRECINCT_SPAWNS,
   initialPatrolCruisers: INITIAL_PATROL_CRUISERS,
+  initialCivilianCars: INITIAL_CIVILIAN_CARS,
   roads: ROAD_RECTS,
   roadWaypoints: ROAD_WAYPOINTS,
+  sidewalkWaypoints: SIDEWALK_WAYPOINTS,
   enterableBuildings: ENTERABLE_BUILDINGS,
   decorativeBuildings: DECORATIVE_BUILDINGS,
   heistNodes: HEIST_NODES,

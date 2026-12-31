@@ -10,6 +10,7 @@
     "build:rob": "node scripts/build-site.mjs rob-run",
     "serve": "node scripts/serve.mjs",
     "thumbs": "node scripts/capture-thumbs.mjs",
-    "verify": "node scripts/verify-portal.mjs"
+    "verify": "node scripts/verify-portal.mjs",
+    "publish": "node scripts/publish.mjs"
   }
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS, type PlayingCard, type RouletteBetType } from '../types/contracts';
 
 /* ------------------------------------------------------------------ */
 /* Small deterministic helpers                                         */
@@ -874,8 +875,364 @@ function drawSign(ctx: CanvasRenderingContext2D, cw: number, ch: number, text: s
 }
 
 /* ------------------------------------------------------------------ */
+/* Golden Palm gaming tables: printed surfaces                         */
+/* ------------------------------------------------------------------ */
+
+export const RED_NUMBERS: ReadonlySet<number> = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+const POCKET_RED = '#c8172c';
+const POCKET_BLACK = '#121116';
+const POCKET_GREEN = '#0c9a55';
+const pocketColor = (n: number): string => (n === 0 ? POCKET_GREEN : RED_NUMBERS.has(n) ? POCKET_RED : POCKET_BLACK);
+
+/** Radii of the roulette rotor in metres; the texture and the brass frets are cut from the same numbers. */
+export const ROTOR = { rim: 0.76, digits: 0.682, ring: 0.605, pocket: 0.462 } as const;
+
+/** Half-moon blackjack felt: printed area in metres and where its hot spots sit, in table space (x east, z south of the table centre). */
+export const BJ_FELT = { radius: 2.24, top: -1.14, bet: { x: 0.55, z: 0.8, r: 0.19 }, double: { x: 0.92, z: 0.72 } } as const;
+
+/** Roulette layout, metres: u runs right for a player facing the table, v runs away from them. */
+export const ROULETTE_FELT = { w: 3.0, d: 2.1 } as const;
+export const ROULETTE_ZONES: Record<RouletteBetType, { u0: number; u1: number; v0: number; v1: number; label: string }> = {
+  green: { u0: 0.08, u1: 0.5, v0: 0.1, v1: 2.0, label: '0' },
+  low12: { u0: 0.5, u1: 1.306, v0: 0.72, v1: 1.3, label: '1-12' },
+  mid12: { u0: 1.306, u1: 2.112, v0: 0.72, v1: 1.3, label: '13-24' },
+  high12: { u0: 2.112, u1: 2.918, v0: 0.72, v1: 1.3, label: '25-36' },
+  red: { u0: 0.5, u1: 1.1045, v0: 0.1, v1: 0.72, label: 'RED' },
+  black: { u0: 1.1045, u1: 1.709, v0: 0.1, v1: 0.72, label: 'BLACK' },
+  even: { u0: 1.709, u1: 2.3135, v0: 0.1, v1: 0.72, label: 'EVEN' },
+  odd: { u0: 2.3135, u1: 2.918, v0: 0.1, v1: 0.72, label: 'ODD' }
+};
+/** Centre of a single number's box on the layout. */
+export function rouletteCell(n: number): { u: number; v: number } {
+  if (n === 0) return { u: 0.29, v: 1.62 };
+  return { u: 0.5 + (Math.floor((n - 1) / 3) + 0.5) * (2.418 / 12), v: 1.3 + (((n - 1) % 3) + 0.5) * (0.7 / 3) };
+}
+
+function feltGround(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: Rng): void {
+  ctx.fillStyle = '#0d7048';
+  ctx.fillRect(0, 0, w, h);
+  speckle(ctx, w, h, rnd, 9000, 0.1);
+}
+
+function drawRotor(ctx: CanvasRenderingContext2D, w: number): void {
+  const c = w / 2;
+  const px = c / ROTOR.rim;
+  const step = (Math.PI * 2) / EUROPEAN_ROULETTE_WHEEL.length;
+  ctx.fillStyle = '#4a2413';
+  ctx.fillRect(0, 0, w, w);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Pocket `i` is centred on `i * step`; canvas angles run clockwise exactly like the wheel seen from above
+  EUROPEAN_ROULETTE_WHEEL.forEach((n, i) => {
+    const a = i * step;
+    const wedge = (r: number, fill: string): void => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(c, c);
+      ctx.arc(c, c, r * px, a - step / 2 - 0.002, a + step / 2 + 0.002);
+      ctx.closePath();
+      ctx.fill();
+    };
+    wedge(ROTOR.rim, pocketColor(n));
+    wedge(ROTOR.ring, n === 0 ? '#0a7d45' : RED_NUMBERS.has(n) ? '#a01022' : '#0a090c');
+  });
+  ctx.strokeStyle = '#efc766';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < EUROPEAN_ROULETTE_WHEEL.length; i++) {
+    const a = (i + 0.5) * step;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * ROTOR.pocket * px, c + Math.sin(a) * ROTOR.pocket * px);
+    ctx.lineTo(c + Math.cos(a) * c, c + Math.sin(a) * c);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 6;
+  for (const r of [ROTOR.rim - 0.005, ROTOR.ring, ROTOR.pocket]) {
+    ctx.beginPath();
+    ctx.arc(c, c, r * px, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 60px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+  EUROPEAN_ROULETTE_WHEEL.forEach((n, i) => {
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate(i * step);
+    ctx.translate(ROTOR.digits * px, 0);
+    ctx.rotate(Math.PI / 2);
+    ctx.fillText(String(n), 0, 3);
+    ctx.restore();
+  });
+}
+
+function drawRouletteFelt(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: Rng): void {
+  feltGround(ctx, w, h, rnd);
+  const px = w / ROULETTE_FELT.w;
+  const box = (u0: number, u1: number, v0: number, v1: number, fill: string | null, label: string, size: number): void => {
+    const y = h - v1 * px;
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(u0 * px, y, (u1 - u0) * px, (v1 - v0) * px);
+    }
+    ctx.strokeRect(u0 * px, y, (u1 - u0) * px, (v1 - v0) * px);
+    ctx.font = `800 ${size}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, ((u0 + u1) / 2) * px, y + ((v1 - v0) / 2) * px + size * 0.05);
+  };
+  ctx.strokeStyle = '#fff3cf';
+  ctx.lineWidth = 6;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let n = 1; n <= 36; n++) {
+    const { u, v } = rouletteCell(n);
+    box(u - 0.10075, u + 0.10075, v - 0.1167, v + 0.1167, pocketColor(n), String(n), 74);
+  }
+  for (const [type, z] of Object.entries(ROULETTE_ZONES)) {
+    const fill = type === 'red' ? POCKET_RED : type === 'black' ? POCKET_BLACK : type === 'green' ? POCKET_GREEN : null;
+    box(z.u0, z.u1, z.v0, z.v1, fill, z.label, type === 'green' ? 190 : type.endsWith('12') ? 128 : 112);
+  }
+}
+
+function drawBlackjackFelt(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: Rng): void {
+  feltGround(ctx, w, h, rnd);
+  const px = w / (BJ_FELT.radius * 2);
+  const X = (x: number): number => (x + BJ_FELT.radius) * px;
+  const Z = (z: number): number => (z - BJ_FELT.top) * px;
+  const gold = '#ffd978';
+  ctx.strokeStyle = gold;
+  ctx.fillStyle = gold;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 92px Georgia, "Times New Roman", serif';
+  ctx.fillText('BLACKJACK PAYS 3 TO 2', X(0.1), Z(-0.33));
+  ctx.font = '700 50px Georgia, "Times New Roman", serif';
+  ctx.fillText('DEALER MUST STAND ON 17', X(0.1), Z(-0.12));
+  const ring = (x: number, z: number, r: number, line: number): void => {
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    ctx.arc(X(x), Z(z), r * px, 0, Math.PI * 2);
+    ctx.stroke();
+  };
+  const { bet, double } = BJ_FELT;
+  ring(bet.x, bet.z, bet.r, 10);
+  ring(bet.x, bet.z, bet.r - 0.035, 3);
+  ctx.setLineDash([16, 12]);
+  ring(double.x, double.z, 0.13, 4);
+  // Card outlines for the empty places either side of the player
+  ctx.lineWidth = 4;
+  for (const [x, z, r] of [[-1.45, 0.02, 0.62], [-1.12, 0.36, 0.42], [1.5, 0.02, -0.62]] as const) {
+    ctx.save();
+    ctx.translate(X(x), Z(z));
+    ctx.rotate(r);
+    ctx.strokeRect(-0.125 * px, -0.178 * px, 0.25 * px, 0.356 * px);
+    ctx.restore();
+  }
+  ctx.setLineDash([]);
+}
+
+/** Centre-pip columns and rows for the spot cards, in card units (0..1 from the middle). */
+const PIPS: Record<string, Array<[number, number]>> = (() => {
+  const L = -0.5;
+  const R = 0.5;
+  const four: Array<[number, number]> = [[L, -1], [R, -1], [L, 1], [R, 1]];
+  const six: Array<[number, number]> = [...four, [L, 0], [R, 0]];
+  const eight: Array<[number, number]> = [...four, [L, -0.34], [R, -0.34], [L, 0.34], [R, 0.34]];
+  return {
+    2: [[0, -1], [0, 1]], 3: [[0, -1], [0, 0], [0, 1]], 4: four, 5: [...four, [0, 0]], 6: six, 7: [...six, [0, -0.5]],
+    8: [...six, [0, -0.5], [0, 0.5]], 9: [...eight, [0, 0]], 10: [...eight, [0, -0.67], [0, 0.67]]
+  };
+})();
+
+function drawCardFace(ctx: CanvasRenderingContext2D, w: number, h: number, card: PlayingCard): void {
+  ctx.fillStyle = '#fffdf6';
+  ctx.fillRect(0, 0, w, h);
+  const red = card.suit === '♥' || card.suit === '♦';
+  const ink = red ? '#cf1126' : '#101116';
+  // The variation selector keeps suits as text glyphs instead of colour emoji
+  const suit = `${card.suit}\ufe0e`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const glyph = (text: string, x: number, y: number, size: number, flip = false, family = 'Georgia, "Times New Roman", serif'): void => {
+    ctx.save();
+    ctx.translate(x, y);
+    if (flip) ctx.rotate(Math.PI);
+    ctx.font = `700 ${size}px ${family}`;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  };
+  const pips = PIPS[card.rank];
+  const mid = w * 0.56;
+  if (pips) {
+    ctx.fillStyle = ink;
+    for (const [x, y] of pips) glyph(suit, mid + x * w * 0.4, h / 2 + y * h * 0.33, 84, y > 0);
+  } else if (card.rank === 'A') {
+    ctx.fillStyle = ink;
+    glyph(suit, w / 2 + 14, h / 2 + 14, 270);
+  } else {
+    // Court cards: gilt panel, crown and a monogram
+    const g = ctx.createLinearGradient(0, h * 0.14, w, h * 0.86);
+    g.addColorStop(0, red ? '#fbe0c4' : '#dfe6f4');
+    g.addColorStop(1, red ? '#f3b7a0' : '#aebcdc');
+    ctx.fillStyle = g;
+    ctx.fillRect(w * 0.29, h * 0.12, w * 0.55, h * 0.76);
+    ctx.strokeStyle = '#c9952c';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(w * 0.29, h * 0.12, w * 0.55, h * 0.76);
+    ctx.fillStyle = '#d9a336';
+    ctx.beginPath();
+    const cx = w * 0.565;
+    const cy = h * 0.3;
+    ctx.moveTo(cx - 54, cy + 26);
+    for (const [x, y] of [[-62, -30], [-30, 0], [0, -46], [30, 0], [62, -30], [54, 26]]) ctx.lineTo(cx + x, cy + y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = ink;
+    glyph(card.rank, cx, h * 0.55, 170);
+    glyph(suit, cx, h * 0.77, 80);
+  }
+  // Jumbo indices: they must read from over the shoulder
+  ctx.fillStyle = ink;
+  const wide = card.rank.length > 1;
+  for (const flip of [false, true]) {
+    const x = flip ? w - 42 : 42;
+    const y = (v: number): number => (flip ? h - v : v);
+    glyph(card.rank, x + (wide ? (flip ? -6 : 6) : 0), y(56), wide ? 76 : 96, flip, '"Arial Narrow", "Helvetica Neue", Arial, sans-serif');
+    glyph(suit, x, y(134), 76, flip);
+  }
+}
+
+function drawCardBack(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.fillStyle = '#fffdf6';
+  ctx.fillRect(0, 0, w, h);
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, '#8e1230');
+  g.addColorStop(1, '#4e0718');
+  ctx.fillStyle = g;
+  ctx.fillRect(16, 16, w - 32, h - 32);
+  const foil = ctx.createLinearGradient(0, 0, w, h);
+  for (const [at, c] of [[0, '#ffe9a6'], [0.35, '#d99e2f'], [0.55, '#fff2c0'], [1, '#c98a22']] as const) foil.addColorStop(at, c);
+  ctx.strokeStyle = foil;
+  ctx.fillStyle = foil;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(30, 30, w - 60, h - 60);
+  ctx.clip();
+  ctx.lineWidth = 2.5;
+  for (let i = -h; i < w + h; i += 30) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + h, h);
+    ctx.moveTo(i, h);
+    ctx.lineTo(i + h, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.lineWidth = 6;
+  ctx.strokeRect(29, 29, w - 58, h - 58);
+  // Palm medallion
+  ctx.fillStyle = '#5c0a1e';
+  ctx.beginPath();
+  ctx.ellipse(w / 2, h / 2, 100, 134, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = foil;
+  ctx.lineWidth = 11;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(w / 2 - 6, h / 2 + 46);
+  ctx.quadraticCurveTo(w / 2 + 12, h / 2, w / 2, h / 2 - 34);
+  ctx.stroke();
+  ctx.lineWidth = 9;
+  for (const [dx, dy] of [[-62, -14], [-50, -56], [-16, -78], [22, -76], [54, -52], [62, -10]]) {
+    ctx.beginPath();
+    ctx.moveTo(w / 2, h / 2 - 34);
+    ctx.quadraticCurveTo(w / 2 + dx * 0.6, h / 2 - 46 + dy * 0.5, w / 2 + dx, h / 2 - 24 + dy * 0.6);
+    ctx.stroke();
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 25px Georgia, serif';
+  ctx.fillText('GOLDEN', w / 2, h / 2 + 70);
+  ctx.fillText('PALM', w / 2, h / 2 + 97);
+}
+
+/**
+ * The strip wrapped round a slot drum. Stop `k` fills the k-th tenth counted from the bottom of the
+ * canvas, i.e. texture v in [k/10, (k+1)/10]; `drumGeometry` in cityBuilder maps that to drum angle k * 2PI/10.
+ */
+function drawReelStrip(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const cell = h / SLOT_DRUM_STOPS;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let k = 0; k < SLOT_DRUM_STOPS; k++) {
+    const symbol = SLOT_SYMBOLS[k % SLOT_SYMBOLS.length];
+    const y = h - (k + 0.5) * cell;
+    ctx.fillStyle = k % 2 ? '#fffaf0' : '#fff3dc';
+    ctx.fillRect(0, y - cell / 2, w, cell + 1);
+    ctx.fillStyle = 'rgba(176,120,30,0.55)';
+    ctx.fillRect(0, y - cell / 2 - 2, w, 4);
+    if (symbol === '7️⃣') {
+      // The keycap emoji is a blue tile; a reel wants the classic flaming seven
+      ctx.font = 'italic 900 228px "Arial Black", Impact, sans-serif';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 20;
+      ctx.strokeStyle = '#ffc83a';
+      ctx.strokeText('7', w / 2 - 8, y + 8);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#5a0612';
+      ctx.strokeText('7', w / 2 - 8, y + 8);
+      ctx.fillStyle = '#e0112b';
+      ctx.fillText('7', w / 2 - 8, y + 8);
+    } else {
+      ctx.fillStyle = '#1a1014';
+      ctx.font = '192px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+      // Emoji ascents differ per platform: centre the inked box, not the baseline
+      const m = ctx.measureText(symbol);
+      ctx.fillText(symbol, w / 2 + (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2, y + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+    }
+  }
+  ctx.fillStyle = 'rgba(150,100,30,0.35)';
+  ctx.fillRect(0, 0, 6, h);
+  ctx.fillRect(w - 6, 0, 6, h);
+}
+
+function drawSlotMarquee(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const g = ctx.createRadialGradient(w / 2, h * 0.6, 20, w / 2, h * 0.6, w * 0.62);
+  g.addColorStop(0, '#e0182f');
+  g.addColorStop(0.55, '#8c0c22');
+  g.addColorStop(1, '#3a0410');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(w / 2, h * 0.98);
+  ctx.fillStyle = 'rgba(255,190,70,0.16)';
+  for (let i = 0; i < 18; i++) {
+    const a = Math.PI + (i / 18) * Math.PI;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, w, a, a + Math.PI / 36);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  const word = (text: string, y: number, font: string, line: number, fill: string): void => {
+    ctx.font = font;
+    ctx.lineWidth = line;
+    ctx.strokeStyle = '#4a0612';
+    ctx.strokeText(text, w / 2, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, w / 2, y);
+  };
+  word('777', h * 0.46, 'italic 900 268px "Arial Black", Impact, sans-serif', 30, '#ffd23c');
+  word('GOLDEN PALM', h * 0.83, '800 92px Georgia, "Times New Roman", serif', 14, '#fff1c4');
+}
+
+/* ------------------------------------------------------------------ */
 /* Shared cache                                                        */
 /* ------------------------------------------------------------------ */
+
+type GlowMaterial = THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | THREE.PointsMaterial;
 
 /** Owns every texture and shared material; `dispose()` releases them all. */
 export class MaterialLibrary {
@@ -884,6 +1241,35 @@ export class MaterialLibrary {
   private readonly surfaces = new Map<SurfaceKind, SurfaceSet>();
   /** Prefiltered sky; set before building the world so shiny materials can weight it individually. */
   environment: THREE.Texture | null = null;
+  /** Lights that respond to the hour: value by day and by night. */
+  private readonly glows: Array<{ mat: GlowMaterial; day: number; night: number }> = [];
+  private night = 0;
+
+  /** Registers a lamp, sign or lit window whose strength follows the clock. Emissive strength, or opacity for unlit cards. */
+  nightGlow<T extends GlowMaterial>(mat: T, day: number, night: number): T {
+    const old = this.glows.find((g) => g.mat === mat);
+    if (old) Object.assign(old, { day, night });
+    else this.glows.push({ mat, day, night });
+    this.applyGlow(mat, day + (night - day) * this.night);
+    return mat;
+  }
+
+  private applyGlow(mat: GlowMaterial, v: number): void {
+    if ('emissiveIntensity' in mat) mat.emissiveIntensity = v;
+    else {
+      mat.opacity = v;
+      // Additive cards cost fill rate even when black
+      mat.visible = v > 0.004;
+    }
+  }
+
+  /** 0 = broad daylight, 1 = the city runs on neon. */
+  setNight(level: number): void {
+    if (Math.abs(level - this.night) < 0.002 && level !== 0 && level !== 1) return;
+    if (level === this.night) return;
+    this.night = level;
+    for (const g of this.glows) this.applyGlow(g.mat, g.day + (g.night - g.day) * level);
+  }
 
   texture(key: string, create: () => THREE.Texture): THREE.Texture {
     let tex = this.textures.get(key);
@@ -948,8 +1334,34 @@ export class MaterialLibrary {
   emissive(color: number, intensity = 1.5): THREE.MeshStandardMaterial {
     return this.material(
       `emissive:${color}:${intensity}`,
-      () => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.5 })
+      () => this.nightGlow(new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.5 }), intensity, intensity * 1.35)
     );
+  }
+
+  /** Dark glass by day, a lamp-lit room by night. */
+  roomWindow(color: number, night: number): THREE.MeshStandardMaterial {
+    return this.material(`room:${color}:${night}`, () =>
+      this.nightGlow(
+        new THREE.MeshStandardMaterial({ color: 0x27404e, emissive: color, roughness: 0.12, metalness: 0.4, envMap: this.environment, envMapIntensity: 0.9 }),
+        0.02,
+        night
+      )
+    );
+  }
+
+  /** Neon tube: a saturated line by day, well past the bloom threshold at night. */
+  neon(color: number, night = 3.2, day = 0.9): THREE.MeshStandardMaterial {
+    return this.material(`neon:${color}:${night}:${day}`, () =>
+      this.nightGlow(new THREE.MeshStandardMaterial({ color, emissive: color, roughness: 0.4 }), day, night)
+    );
+  }
+
+  /** Additive pool of lamplight on the ground; invisible by day. */
+  streetPool(color: number, night: number): THREE.MeshBasicMaterial {
+    return this.material(`street-pool:${color}:${night}`, () => {
+      const mat = this.lightPool(color, 0.001).clone();
+      return this.nightGlow(mat, 0, night);
+    });
   }
 
   /** Vertex-coloured material used by all PartBuilder meshes. */
@@ -1149,6 +1561,15 @@ export class MaterialLibrary {
     });
   }
 
+  /** Lacquer for traffic: white-modelled body panels multiplied by the car's own colour. */
+  trafficPaint(color: number): THREE.MeshPhysicalMaterial {
+    return this.material(`traffic-paint:${color}`, () => {
+      const mat = this.carPaint(0.28, 0.35).clone();
+      mat.color.setHex(color);
+      return mat;
+    });
+  }
+
   /** Vertex-coloured bright metal for rims, bumpers, handles and exhaust tips. */
   chrome(roughness = 0.14): THREE.MeshStandardMaterial {
     return this.material(
@@ -1186,6 +1607,94 @@ export class MaterialLibrary {
         emissive: 0x7a4a00,
         emissiveIntensity: 0.35
       });
+    });
+  }
+
+  /** Numbered face of the roulette rotor. Pocket `i` of `EUROPEAN_ROULETTE_WHEEL` is centred on angle `i * 2PI/37`, clockwise from +X. */
+  rouletteRotor(): THREE.MeshStandardMaterial {
+    return this.printed('roulette-rotor', 1024, 1024, drawRotor, 0.22);
+  }
+
+  rouletteFelt(): THREE.MeshStandardMaterial {
+    return this.printed('roulette-felt', 1536, 1075, drawRouletteFelt, 0.16);
+  }
+
+  blackjackFelt(): THREE.MeshStandardMaterial {
+    return this.printed('blackjack-felt', 2048, 1024, drawBlackjackFelt, 0.12);
+  }
+
+  slotReel(): THREE.MeshStandardMaterial {
+    return this.printed('slot-reel', 340, 2560, drawReelStrip, 0.42);
+  }
+
+  slotMarquee(): THREE.MeshStandardMaterial {
+    return this.printed('slot-marquee', 1024, 560, drawSlotMarquee, 1.1);
+  }
+
+  cardFace(card: PlayingCard): THREE.MeshStandardMaterial {
+    return this.printed(`card:${card.rank}${card.suit}`, 320, 454, (ctx, w, h) => drawCardFace(ctx, w, h, card), 0.2);
+  }
+
+  cardBack(): THREE.MeshStandardMaterial {
+    return this.printed('card-back', 320, 454, drawCardBack, 0.16);
+  }
+
+  /** Printed surface lit a little from within, so it stays legible in a dim hall. */
+  private printed(key: string, w: number, h: number, draw: DrawFn, glow: number): THREE.MeshStandardMaterial {
+    const mat = this.canvas(key, w, h, draw, glow);
+    mat.roughness = 0.5;
+    return mat;
+  }
+
+  /** Woven casino carpet: crimson ground, gold lattice, palm-fan medallions. Tiles every 3.2 m. */
+  casinoCarpet(): THREE.MeshStandardMaterial {
+    return this.material('casino-carpet', () => {
+      const map = this.texture('casino-carpet', () => {
+        const tex = makeCanvasTexture(512, 512, 77, (ctx, w, h, rnd) => {
+          ctx.fillStyle = '#6d0f1d';
+          ctx.fillRect(0, 0, w, h);
+          const medallion = (x: number, y: number, r: number): void => {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.fillStyle = '#430813';
+            ctx.beginPath();
+            ctx.arc(0, 0, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.lineWidth = 5;
+            ctx.strokeStyle = '#d8a13a';
+            ctx.stroke();
+            for (let i = 0; i < 12; i++) {
+              ctx.rotate(Math.PI / 6);
+              ctx.fillStyle = i % 2 ? '#e2ad45' : '#a21f2f';
+              ctx.beginPath();
+              ctx.ellipse(0, -r * 0.55, r * 0.12, r * 0.36, 0, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.fillStyle = '#f2c661';
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 0.15, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          };
+          ctx.strokeStyle = '#c08a2c';
+          ctx.lineWidth = 7;
+          for (const o of [-w, 0, w]) for (const d of [1, -1]) {
+            ctx.beginPath();
+            ctx.moveTo(o + (d > 0 ? 0 : w), 0);
+            ctx.lineTo(o + (d > 0 ? w : 0), h);
+            ctx.stroke();
+          }
+          for (const [x, y] of [[0, h / 2], [w, h / 2], [w / 2, 0], [w / 2, h]]) medallion(x, y, 92);
+          medallion(w / 2, h / 2, 62);
+          for (const [x, y] of [[0, 0], [w, 0], [0, h], [w, h]]) medallion(x, y, 62);
+          speckle(ctx, w, h, rnd, 9000, 0.12);
+        });
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = ANISOTROPY;
+        tex.repeat.set(1 / 3.2, 1 / 3.2);
+        return tex;
+      });
+      return new THREE.MeshStandardMaterial({ map, roughness: 0.96 });
     });
   }
 
@@ -1228,13 +1737,8 @@ export class MaterialLibrary {
       });
       // Neon faces are pushed past the bloom threshold; painted boards stay just below it
       const strength = style.emissive ?? 0.55;
-      return new THREE.MeshStandardMaterial({
-        map,
-        emissiveMap: map,
-        emissive: 0xffffff,
-        emissiveIntensity: style.glow ? strength * 0.78 : strength * 0.8,
-        roughness: 0.42
-      });
+      const mat = new THREE.MeshStandardMaterial({ map, emissiveMap: map, emissive: 0xffffff, roughness: 0.42 });
+      return this.nightGlow(mat, strength * (style.glow ? 0.78 : 0.8), strength * (style.glow ? 1.7 : 1.05));
     });
   }
 
@@ -1272,6 +1776,7 @@ export class MaterialLibrary {
     noiseCache = null;
     this.materials.clear();
     this.textures.clear();
+    this.glows.length = 0;
   }
 }
 
@@ -1578,6 +2083,59 @@ export function buildSmg(): THREE.BufferGeometry {
   pb.box(0xff4a30, 0, 0.136, -0.121, 0.0022, 0.0022, 0.001);
   pb.box(0x24282d, 0, 0.05, 0.15, 0.026, 0.026, 0.2);
   pb.box(0x181b1f, 0, 0.015, 0.25, 0.03, 0.13, 0.024);
+  return pb.build();
+}
+
+/** Pump-action: long tube magazine under the barrel, walnut furniture. */
+export function buildShotgun(): THREE.BufferGeometry {
+  const pb = new PartBuilder();
+  const rx = Math.PI / 2;
+  pb.box(0x26292e, 0, 0.055, -0.08, 0.046, 0.074, 0.25);
+  pb.box(0x4a4f57, 0.0235, 0.066, -0.1, 0.002, 0.028, 0.085);
+  pb.cyl(0x1c1f23, 0, 0.07, -0.48, 0.0145, 0.0145, 0.58, 12, { rx });
+  pb.cyl(0x24272c, 0, 0.034, -0.41, 0.0165, 0.0165, 0.44, 12, { rx });
+  pb.cyl(0x0a0b0c, 0, 0.07, -0.771, 0.011, 0.011, 0.004, 10, { rx });
+  pb.box(0x1a1d21, 0, 0.05, -0.62, 0.02, 0.06, 0.018);
+  // Ribbed pump
+  pb.cyl(0x6d4326, 0, 0.034, -0.36, 0.028, 0.028, 0.17, 12, { rx });
+  for (let i = 0; i < 6; i++) pb.cyl(0x4b2c17, 0, 0.034, -0.295 - i * 0.026, 0.0292, 0.0292, 0.007, 12, { rx });
+  pb.sphere(0xf2d06a, 0, 0.09, -0.755, 0.0055);
+  pb.box(0x1a1d21, 0, 0.096, -0.02, 0.012, 0.012, 0.05);
+  pb.box(0x15181c, 0, -0.006, -0.045, 0.012, 0.01, 0.08);
+  pb.box(0x6d4326, 0, -0.03, 0.03, 0.036, 0.105, 0.052, { rx: -0.42 });
+  pb.box(0x744829, 0, 0.018, 0.17, 0.036, 0.072, 0.25, { rx: 0.2 });
+  pb.box(0x17191c, 0, -0.012, 0.3, 0.038, 0.115, 0.022, { rx: 0.1 });
+  return pb.build();
+}
+
+/** Carbine with a railed handguard, curved magazine and an open holographic sight. */
+export function buildRifle(): THREE.BufferGeometry {
+  const pb = new PartBuilder();
+  const rx = Math.PI / 2;
+  pb.box(0x2a2e33, 0, 0.062, -0.09, 0.046, 0.062, 0.27);
+  pb.box(0x202327, 0, 0.022, -0.06, 0.04, 0.036, 0.19);
+  pb.box(0x34383f, 0, 0.062, -0.35, 0.05, 0.056, 0.27);
+  for (let i = 0; i < 6; i++) for (const s of [-1, 1]) pb.box(0x111316, s * 0.0255, 0.062, -0.25 - i * 0.04, 0.002, 0.024, 0.022);
+  pb.cyl(0x15171a, 0, 0.062, -0.56, 0.0105, 0.0105, 0.17, 10, { rx });
+  pb.cyl(0x24272b, 0, 0.062, -0.655, 0.0165, 0.0165, 0.055, 10, { rx });
+  pb.box(0x1b1e22, 0, 0.099, -0.2, 0.02, 0.01, 0.52);
+  // Magazine in two raked segments reads as a curve
+  pb.box(0x17191d, 0, -0.045, -0.135, 0.027, 0.12, 0.062, { rx: 0.12 });
+  pb.box(0x17191d, 0, -0.135, -0.158, 0.027, 0.095, 0.06, { rx: 0.34 });
+  pb.box(0x1b1e22, 0, -0.045, 0.018, 0.034, 0.12, 0.046, { rx: -0.3 });
+  pb.box(0x15181c, 0, -0.005, -0.045, 0.011, 0.01, 0.07);
+  pb.box(0x1b1e22, 0, 0.0, -0.36, 0.028, 0.075, 0.03, { rx: 0.1 });
+  // Buffer tube and stock
+  pb.cyl(0x1f2226, 0, 0.055, 0.12, 0.016, 0.016, 0.16, 10, { rx });
+  pb.box(0x26292e, 0, 0.032, 0.21, 0.034, 0.075, 0.12);
+  pb.box(0x15171a, 0, 0.012, 0.277, 0.036, 0.13, 0.016);
+  // Holo sight: thin hood, clear window, a red dot
+  pb.box(0x15181c, 0, 0.11, -0.1, 0.044, 0.014, 0.07);
+  for (const s of [-1, 1]) pb.box(0x15181c, s * 0.0215, 0.137, -0.115, 0.0035, 0.046, 0.03);
+  pb.box(0x15181c, 0, 0.1605, -0.115, 0.0465, 0.0035, 0.03);
+  pb.box(0xff4a30, 0, 0.138, -0.116, 0.0022, 0.0022, 0.001);
+  // Front post on the gas block
+  pb.box(0x15181c, 0, 0.09, -0.475, 0.014, 0.03, 0.014);
   return pb.build();
 }
 

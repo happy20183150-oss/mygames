@@ -1,5 +1,5 @@
 /**
- * ROB RUN: Looty Bay Heist 3D (v2.0) — Shared Single Source of Truth Contracts
+ * ROB RUN: Looty Bay Heist 3D (v4.0) — Shared Single Source of Truth Contracts
  *
  * COORDINATE & YAW CONVENTION (Three.js right-handed Y-up standard):
  * - +Y is up. Ground level is y = 0.
@@ -7,13 +7,9 @@
  * - Forward vector: `(-Math.sin(yaw), 0, -Math.cos(yaw))`
  * - Right vector:   `( Math.cos(yaw), 0, -Math.sin(yaw))`
  * - Positive `yaw` rotates counter-clockwise when viewed from +Y (Westward from North).
- *   Example: yaw =  Math.PI / 2 faces -X (West)
- *            yaw = -Math.PI / 2 faces +X (East)
- *            yaw =  Math.PI     faces +Z (South)
- * - In Three.js meshes built facing `-Z` locally, set `mesh.rotation.y = yaw`.
  */
 
-export type MapId = 'home' | 'city';
+export type MapId = 'home' | 'city' | 'casino';
 
 export interface Vec2 {
   x: number;
@@ -26,7 +22,15 @@ export interface Vec3 {
   z: number;
 }
 
-export type ColliderTag = 'wall' | 'building' | 'prop' | 'vault_door' | 'boundary' | 'glass' | 'back_door';
+export type ColliderTag =
+  | 'wall'
+  | 'building'
+  | 'prop'
+  | 'vault_door'
+  | 'boundary'
+  | 'glass'
+  | 'back_door'
+  | 'barricade';
 
 export interface AABB {
   minX: number;
@@ -37,7 +41,7 @@ export interface AABB {
   maxZ: number;
   tag: ColliderTag;
   buildingId?: string;
-  /** If set, physics filters this collider out when the matching heist node is opened/looted. */
+  /** If set, physics filters this collider out when the matching id is in `open`. */
   dynamicId?: string;
 }
 
@@ -68,7 +72,11 @@ export type InteriorPropKind =
   | 'washer'
   | 'pedestal_art'
   | 'rug'
-  | 'corkboard';
+  | 'corkboard'
+  | 'slot_bank'
+  | 'bj_table'
+  | 'roulette_table'
+  | 'bar_counter';
 
 export interface InteriorPropSpec {
   kind: InteriorPropKind;
@@ -80,6 +88,7 @@ export interface InteriorPropSpec {
 
 export type EnterableBuildingId =
   | 'home_house'
+  | 'casino_hall'
   | 'corner_store'
   | 'pharmacy'
   | 'pawn_shop'
@@ -135,6 +144,7 @@ export interface DecorativeBuildingSpec {
   accentColor: number;
   roofColor: number;
   isPolicePrecinct?: boolean;
+  isCasinoFacade?: boolean;
 }
 
 export interface RoadRect {
@@ -154,6 +164,7 @@ export interface WaypointNode {
 }
 
 export type LootCategory = 'consumables' | 'medical' | 'electronics' | 'jewelry' | 'art' | 'bullion';
+export type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
 export type HeistNodeType =
   | 'goods_shelf'
@@ -169,10 +180,20 @@ export type HeistNodeType =
   | 'laptop'
   | 'garage_bench'
   | 'depart_city'
+  | 'home_safe'
+  | 'home_stash'
+  | 'home_bed'
+  | 'home_bar'
+  | 'home_jukebox'
+  | 'home_to_casino'
+  | 'enter_casino'
+  | 'exit_casino_city'
+  | 'exit_casino_home'
+  | 'casino_slots'
+  | 'casino_blackjack'
+  | 'casino_roulette'
   | 'fence'
   | 'fence_premium'
-  | 'launder_fast'
-  | 'launder_risky'
   | 'extract_gate';
 
 export interface HeistNodeSpec {
@@ -190,7 +211,6 @@ export interface HeistNodeSpec {
   requiresTool?: ToolId;
   requiresMask: boolean;
   alarmRisk: number;
-  /** Laundering fee ratio (e.g. 0.15 = 15%, 0.05 = 5%). */
   feeRate?: number;
 }
 
@@ -198,7 +218,6 @@ export interface SecurityCameraSpec {
   id: string;
   buildingId: EnterableBuildingId;
   pos: Vec3;
-  /** Center yaw using the shared Three.js yaw convention (0 = -Z). */
   baseYaw: number;
   sweepHalfAngle: number;
   sweepSpeed: number;
@@ -206,7 +225,7 @@ export interface SecurityCameraSpec {
   fovHalfAngle: number;
 }
 
-export type NpcRole = 'clerk' | 'civilian' | 'police';
+export type NpcRole = 'clerk' | 'civilian' | 'police' | 'raider' | 'dealer';
 
 export interface NpcSpawnSpec {
   id: string;
@@ -218,14 +237,20 @@ export interface NpcSpawnSpec {
   assignedVehicleId?: string;
 }
 
-export type WeaponId = 'none' | 'pistol' | 'smg';
+export type WeaponId = 'none' | 'pistol' | 'smg' | 'shotgun' | 'rifle';
+
 export type ToolId =
   | 'lockpick'
   | 'mini_drill'
   | 'quiet_drill'
   | 'suppressor'
   | 'zip_ties'
-  | 'smoke_grenade';
+  | 'smoke_grenade'
+  | 'medkit'
+  | 'ammo_pack';
+
+export type BusinessId = 'biz_diner' | 'biz_auto' | 'biz_hotel' | 'biz_yacht';
+
 export type UpgradeId =
   | 'bag_mk2'
   | 'bag_mk3'
@@ -233,9 +258,32 @@ export type UpgradeId =
   | 'car_engine_1'
   | 'car_engine_2'
   | 'car_chassis'
-  | 'car_tires';
+  | 'car_tires'
+  | 'car_super'
+  | 'home_safe'
+  | 'home_safe_mk2'
+  | 'house_tier_1'
+  | 'house_tier_2'
+  | 'barricade_wood'
+  | 'barricade_steel'
+  | 'auto_turret'
+  | 'alarm_sensor'
+  | 'home_arcade'
+  | 'home_jukebox'
+  | 'home_bar'
+  | 'home_gold_statue'
+  | BusinessId;
 
-export type ShopCategory = 'tool' | 'weapon' | 'stealth' | 'upgrade' | 'vehicle';
+export type ShopCategory =
+  | 'weapon'
+  | 'stealth'
+  | 'tool'
+  | 'upgrade'
+  | 'vehicle'
+  | 'home'
+  | 'defense'
+  | 'lifestyle'
+  | 'business';
 
 export interface ShopItemSpec {
   id: ToolId | WeaponId | UpgradeId;
@@ -266,19 +314,33 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     description: '高速連射。エイム中に [V]/[B] で一人称ADS視点に切替可能！',
     price: 4800
   },
-  // Stealth Gear
+  {
+    id: 'shotgun',
+    category: 'weapon',
+    name: 'タクティカル・ショットガン',
+    description: '近距離5発散弾で高威力！ ガラス破砕や深夜襲撃の防衛戦で無双。',
+    price: 7500
+  },
+  {
+    id: 'rifle',
+    category: 'weapon',
+    name: 'アサルトライフル',
+    description: '30発・高精度・長射程。一人称ADS対応で警察や襲撃隊にも正面対応！',
+    price: 14000
+  },
+  // Stealth & Consumables
   {
     id: 'suppressor',
     category: 'stealth',
     name: 'サプレッサー (消音器)',
-    description: '銃声の騒音範囲を 48m → 7m に激減。[X] で着脱でき、通報されずにカメラ破壊や制圧が可能。',
+    description: '銃声の騒音範囲を 48m → 7m に激減。[X] で着脱。',
     price: 1500
   },
   {
     id: 'zip_ties',
     category: 'stealth',
     name: '結束バンド ×4 補充',
-    description: '威嚇した店員・目撃者を [T] で無音拘束。警報を永久に防ぐ（最大6本、初期2本所持）。',
+    description: '威嚇した店員・目撃者を [T] で無音拘束（最大6本、初期2本）。',
     price: 600,
     repeatable: true,
     maxCharges: 6
@@ -287,17 +349,34 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     id: 'smoke_grenade',
     category: 'stealth',
     name: 'スモークグレネード ×2 補充',
-    description: '[G] で煙幕投擲。警官＆監視カメラの視線を12秒間遮断する（最大3個）。',
+    description: '[G] で煙幕投擲。警官＆カメラの視線を12秒遮断（最大3個）。',
     price: 1100,
     repeatable: true,
     maxCharges: 3
   },
-  // Heist Tools
+  {
+    id: 'medkit',
+    category: 'stealth',
+    name: '救急キット (HP+60)',
+    description: '[H] またはインベントリから即座に HP を 60 回復（最大3個所持）。',
+    price: 900,
+    repeatable: true,
+    maxCharges: 3
+  },
+  {
+    id: 'ammo_pack',
+    category: 'stealth',
+    name: '弾薬クレート補充',
+    description: '所持しているすべての銃の予備弾薬を満タンに補充。',
+    price: 500,
+    repeatable: true
+  },
+  // Tools & Gear
   {
     id: 'lockpick',
     category: 'tool',
     name: 'ロックピックセット',
-    description: '金庫破りが2.5倍速＆静音化。店舗・宝石店・美術館で大活躍。',
+    description: '金庫破り・裏口解錠が高速化＆静音化。',
     price: 900
   },
   {
@@ -315,7 +394,6 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     price: 5500,
     requires: ['mini_drill']
   },
-  // Gear Upgrades
   {
     id: 'bag_mk2',
     category: 'upgrade',
@@ -327,14 +405,14 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     id: 'bag_mk3',
     category: 'upgrade',
     name: '強盗用特大バッグ',
-    description: '盗品の積載容量を 150 に拡張。美術品や金塊ケースをまとめて運搬！',
+    description: '盗品の積載容量を 150 に拡張。美術品や金塊ケースも楽々運搬！',
     price: 6500
   },
   {
     id: 'armor_vest',
     category: 'upgrade',
     name: 'ケブラー防弾ベスト',
-    description: 'アーマー値を即座に 100 まで回復・補充する消耗品。',
+    description: 'アーマー値を即座に 100 まで回復・補充。',
     price: 1800,
     repeatable: true
   },
@@ -343,14 +421,14 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     id: 'car_engine_1',
     category: 'vehicle',
     name: 'スポーツエンジン換装',
-    description: '最高速 18.5 → 23.5 m/s、ブースト強化。パトカーと渡り合える足回りに！',
+    description: '最高速 18.5 → 23.5 m/s、ブースト強化。パトカーと渡り合える！',
     price: 3500
   },
   {
     id: 'car_engine_2',
     category: 'vehicle',
     name: 'V8ツインターボ改修',
-    description: '最高速 30 m/s＆強ブースト。直線でパトカーを振り切る怪力マシンに進化！',
+    description: '最高速 30 m/s＆強ブースト。直線でパトカーを振り切る！',
     price: 9500,
     requires: ['car_engine_1']
   },
@@ -358,30 +436,176 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     id: 'car_chassis',
     category: 'vehicle',
     name: '強化バンパー＆装甲フレーム',
-    description: '耐久 80 → 220、衝突ダメージ60%軽減＆質量UP。パトカーに物理で競り勝てる！',
+    description: '耐久 80 → 220、衝突ダメージ60%軽減＆質量UP。物理で競り勝てる！',
     price: 5500
   },
   {
     id: 'car_tires',
     category: 'vehicle',
-    name: 'レーシングスリック＆ドリフト足回り',
+    name: 'レーシングスリック足回り',
     description: 'コーナリング性能＆ドリフト時の安定性を大幅に向上。',
     price: 3000
+  },
+  {
+    id: 'car_super',
+    category: 'vehicle',
+    name: 'バイス・スーパーカー改造',
+    description: '最高速 34 m/s＆エキゾチック超低車高ボディ＋アンダーネオン！',
+    price: 35000,
+    requires: ['car_engine_2']
+  },
+  // Home & Safe
+  {
+    id: 'home_safe',
+    category: 'home',
+    name: 'おうち金庫 (小型)',
+    description: 'お金をおうちに安全保管！ 街で逮捕・ダウンしても金庫のお金は守られる。',
+    price: 2000
+  },
+  {
+    id: 'home_safe_mk2',
+    category: 'home',
+    name: '重装甲ゴールド金庫',
+    description: '深夜0時の襲撃で奪われる金庫資金の割合を大幅に軽減！',
+    price: 10000,
+    requires: ['home_safe']
+  },
+  {
+    id: 'house_tier_1',
+    category: 'home',
+    name: '家のリノベーション (中級ハウス)',
+    description: 'ボロ家を清潔なモダン隠れ家へ改築！ 内装・外装が一新される。',
+    price: 12000
+  },
+  {
+    id: 'house_tier_2',
+    category: 'home',
+    name: 'ラグジュアリー豪邸化 (要塞ヴィラ)',
+    description: '大理石＆ガラス＆間接照明の最高級ヴィラへ完全アップグレード！',
+    price: 45000,
+    requires: ['house_tier_1']
+  },
+  // Home Defense (Midnight 00:00 Raids)
+  {
+    id: 'barricade_wood',
+    category: 'defense',
+    name: '木製バリケード防壁',
+    description: '家の正面を防衛する耐久 180 の防壁を設置。深夜0時の襲撃を足止め！',
+    price: 2500
+  },
+  {
+    id: 'barricade_steel',
+    category: 'defense',
+    name: '強化スチール防壁',
+    description: '耐久 520 の重装甲フェンス防壁へ強化。襲撃隊の侵入を徹底ブロック！',
+    price: 8500,
+    requires: ['barricade_wood']
+  },
+  {
+    id: 'auto_turret',
+    category: 'defense',
+    name: '自動迎撃タレット',
+    description: '庭にセントリーガン設置。深夜襲撃の敵を自動ロックオンして迎撃！',
+    price: 18000
+  },
+  {
+    id: 'alarm_sensor',
+    category: 'defense',
+    name: '外周センサー警報',
+    description: '襲撃隊を事前検知し、留守中の防衛力も底上げ。',
+    price: 3000
+  },
+  // Lifestyle / Non-Heist Fun
+  {
+    id: 'home_jukebox',
+    category: 'lifestyle',
+    name: 'ネオン・ジュークボックス',
+    description: 'おうちでチルなシンセウェーブBGMを再生/停止できる！',
+    price: 3200
+  },
+  {
+    id: 'home_arcade',
+    category: 'lifestyle',
+    name: 'レトロ・アーケード筐体',
+    description: 'リビングを彩る発光ゲーム筐体。',
+    price: 4500
+  },
+  {
+    id: 'home_bar',
+    category: 'lifestyle',
+    name: 'プライベート・バーカウンター',
+    description: 'おうちで一杯！ スタミナ上限/回復バフ（+25%）を付与。',
+    price: 6000
+  },
+  {
+    id: 'home_gold_statue',
+    category: 'lifestyle',
+    name: '純金トロフィー像',
+    description: '成功者の証。リビングに輝く超豪華ゴールドオブジェを飾る。',
+    price: 30000
+  },
+  // Passive Income Businesses (paid at 06:00 every morning!)
+  {
+    id: 'biz_diner',
+    category: 'business',
+    name: 'サンセット・ダイナー買収',
+    description: '毎朝06:00に不労所得 +$1,800 を自動振込！',
+    price: 15000
+  },
+  {
+    id: 'biz_auto',
+    category: 'business',
+    name: 'ハーバー整備工場買収',
+    description: '毎朝06:00に +$4,200 ＆ 逃走車のダメージを自動無料修理！',
+    price: 32000
+  },
+  {
+    id: 'biz_hotel',
+    category: 'business',
+    name: 'オーシャンビューホテル買収',
+    description: '毎朝06:00に +$12,000 のホテル収益が入る！',
+    price: 80000
+  },
+  {
+    id: 'biz_yacht',
+    category: 'business',
+    name: 'プライベート豪華ヨット購入',
+    description: 'Looty Bayの海に豪華ヨットが出現＆毎朝 +$20,000！',
+    price: 150000
   }
 ];
 
 export interface LootItem {
+  id: string;
   nodeId: string;
   name: string;
   category: LootCategory;
+  rarity: LootRarity;
   value: number;
   weight: number;
+}
+
+export interface ContainerSlot {
+  slotId: string;
+  item: LootItem;
+  revealed: boolean;
+  revealProgress: number;
+  taken: boolean;
+}
+
+export interface ActiveContainerState {
+  nodeId: string;
+  label: string;
+  slots: ContainerSlot[];
+  activeSlotIndex: number;
+  allRevealed: boolean;
 }
 
 export interface CarTuningState {
   engineTier: 0 | 1 | 2;
   hasChassis: boolean;
   hasTires: boolean;
+  isSupercar: boolean;
 }
 
 export interface SmokeCloudState {
@@ -390,6 +614,114 @@ export interface SmokeCloudState {
   radius: number;
   remainingSec: number;
   maxSec: number;
+}
+
+export interface TimeState {
+  dayCount: number;
+  /** 0..24 fractional in-game hour. */
+  hour: number;
+  formatted: string;
+  isNight: boolean;
+  hoursUntilRaid: number;
+}
+
+export interface RaidState {
+  active: boolean;
+  wave: number;
+  raidersTotal: number;
+  raidersAlive: number;
+  timeLeftSec: number;
+  barricadeTier: 0 | 1 | 2;
+  barricadeHp: number;
+  barricadeMaxHp: number;
+  hasTurret: boolean;
+  stolenCashInFlight: number;
+  turretTargetPos: Vec3 | null;
+  lastSummary: string | null;
+}
+
+export type CasinoGameKind = 'slots' | 'blackjack' | 'roulette';
+export type RouletteBetType = 'red' | 'black' | 'even' | 'odd' | 'green' | 'low12' | 'mid12' | 'high12';
+
+export const SLOT_SYMBOLS = ['🍒', '🍋', '🔔', '💎', '7️⃣'] as const;
+/** Each 3D reel drum repeats the 5 symbols twice evenly every 2π / 10 rad. */
+export const SLOT_DRUM_STOPS = 10;
+
+/** Clockwise/angular pocket ordering of the 37-pocket European Roulette wheel. */
+export const EUROPEAN_ROULETTE_WHEEL = [
+  0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10,
+  5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26
+] as const;
+
+export const CASINO_STATIONS: Record<CasinoGameKind, { playerPos: Vec3; playerYaw: number; focus: Vec3 }> = {
+  slots: {
+    playerPos: { x: -11.45, y: 0, z: -2.0 },
+    playerYaw: Math.PI / 2,
+    focus: { x: -12.85, y: 1.42, z: -2.0 }
+  },
+  blackjack: {
+    playerPos: { x: 0, y: 0, z: -4.45 },
+    playerYaw: 0,
+    focus: { x: 0, y: 1.05, z: -6.55 }
+  },
+  roulette: {
+    playerPos: { x: 9.95, y: 0, z: -2.0 },
+    playerYaw: -Math.PI / 2,
+    focus: { x: 12.35, y: 1.08, z: -2.4 }
+  }
+};
+
+export interface PlayingCard {
+  rank: string;
+  suit: '♠' | '♥' | '♦' | '♣';
+  value: number;
+}
+
+export interface CasinoState {
+  activeGame: CasinoGameKind;
+  busy: boolean;
+  playerAction: 'idle' | 'pull_lever' | 'place_chips' | 'celebrate' | 'shrug';
+  playerActionTimer: number;
+  lastMessage: string;
+  lastDelta: number;
+  // Slots (3D rotating drums + articulated lever)
+  slotsPhase: 'idle' | 'pulling' | 'spinning' | 'payout';
+  slotsElapsedSec: number;
+  slotsBet: number;
+  slotsLeverPull: number;
+  slotsReelAngles: [number, number, number];
+  slotsReelLocked: [boolean, boolean, boolean];
+  slotsWinGlow: number;
+  slotsReels: [string, string, string];
+  slotsSpinId: number;
+  // Roulette (3D spinning wheel + counter-rotating ivory ball + felt chip placement)
+  roulettePhase: 'idle' | 'spinning' | 'dropping' | 'settled';
+  rouletteElapsedSec: number;
+  rouletteBet: number;
+  rouletteBetType: RouletteBetType | null;
+  rouletteWheelAngle: number;
+  rouletteBallAngle: number;
+  rouletteBallRadius: number;
+  rouletteBallHeight: number;
+  rouletteNumber: number | null;
+  rouletteColor: 'red' | 'black' | 'green' | null;
+  rouletteSpinId: number;
+  // Blackjack (3D flying cards + dealer hole card flip + stacked chips)
+  bjPhase: 'idle' | 'dealing' | 'player_turn' | 'dealer_reveal' | 'dealer_draw' | 'settled';
+  bjActive: boolean;
+  bjBet: number;
+  bjDoubled: boolean;
+  bjDealerHoleHidden: boolean;
+  bjHoleFlipProgress: number;
+  bjPlayerHand: PlayingCard[];
+  bjDealerHand: PlayingCard[];
+  bjPlayerCardAnim: number[];
+  bjDealerCardAnim: number[];
+  bjPlayerTotal: number;
+  bjDealerTotal: number;
+  bjDealerVisibleTotal: number;
+  bjDealerReach: number;
+  bjStatus: 'idle' | 'playing' | 'win' | 'blackjack' | 'lose' | 'push';
 }
 
 export type GraphicsQuality = 'high' | 'standard';
@@ -449,12 +781,24 @@ export interface PlayerState {
   maxZipTies: number;
   smokeCount: number;
   maxSmokes: number;
+  medkitCount: number;
+  maxMedkits: number;
   shoutCooldown: number;
   carTuning: CarTuningState;
   subduePrompt: string | null;
   weaponState: WeaponRuntimeState;
-  cleanCash: number;
-  dirtyCash: number;
+  /** Unified carried money — usable anywhere, at risk when busted/KO'd in the city! */
+  cash: number;
+  /** Safe money stored inside the Home Safe — protected from street busts! */
+  vaultCash: number;
+  hasHomeSafe: boolean;
+  hasHomeSafeMk2: boolean;
+  houseTier: 0 | 1 | 2;
+  homeStash: LootItem[];
+  jukeboxPlaying: boolean;
+  barBuffRemainingSec: number;
+  ownedBusinesses: BusinessId[];
+  lastSavedAt: number | null;
   lootBag: LootItem[];
   lootWeight: number;
   maxLootWeight: number;
@@ -469,11 +813,12 @@ export interface PlayerState {
   totalClerkCountInBuilding: number;
 }
 
-export type VehicleKind = 'getaway' | 'police';
+export type VehicleKind = 'getaway' | 'police' | 'civilian';
 
 export interface VehicleState {
   id: string;
   kind: VehicleKind;
+  colorHex?: number;
   pos: Vec3;
   yaw: number;
   speed: number;
@@ -565,17 +910,27 @@ export interface CaughtOffer {
   bribeCost: number;
   canAffordBribe: boolean;
   lootAtRiskValue: number;
-  dirtyCashAtRisk: number;
+  cashAtRisk: number;
   timeRemainingSec: number;
   totalTimeSec: number;
 }
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'shop' | 'caught' | 'gameover';
+export type GamePhase =
+  | 'title'
+  | 'playing'
+  | 'paused'
+  | 'shop'
+  | 'inventory'
+  | 'looting'
+  | 'casino'
+  | 'caught'
+  | 'gameover';
 
 export interface GameStats {
   heistsCompleted: number;
-  totalCleanEarned: number;
+  totalCashEarned: number;
   timesBusted: number;
+  raidsSurvived: number;
   camerasDisabled: number;
   copsDowned: number;
   itemsFenced: number;
@@ -588,13 +943,14 @@ export type ToastTone = 'info' | 'warning' | 'danger' | 'success';
 
 export type GameEvent =
   | { type: 'map_changed'; map: MapId }
+  | { type: 'saved' }
   | { type: 'mask_toggle'; isMasked: boolean }
   | {
       type: 'gunshot';
       pos: Vec3;
       dir: Vec3;
       endPos: Vec3;
-      weapon: WeaponId | 'police_pistol';
+      weapon: WeaponId | 'police_pistol' | 'raider_rifle' | 'turret';
       fromPlayer: boolean;
       suppressed?: boolean;
     }
@@ -604,17 +960,38 @@ export type GameEvent =
   | { type: 'drill_jam'; pos: Vec3; nodeId: string }
   | { type: 'vault_open'; pos: Vec3; nodeId: string }
   | { type: 'back_door_open'; pos: Vec3; nodeId: string }
+  | { type: 'loot_revealed'; pos: Vec3; item: LootItem }
   | { type: 'loot_grabbed'; pos: Vec3; name: string; value: number }
   | { type: 'alarm_triggered'; buildingId: EnterableBuildingId; reason: string }
   | { type: 'fence_sold'; pos: Vec3; count: number; earned: number }
-  | { type: 'laundered'; pos: Vec3; dirtySpent: number; cleanGained: number; feeRate: number }
-  | { type: 'extracted'; pos: Vec3; laundered: number; lootSold: number }
+  | { type: 'extracted'; pos: Vec3; cashCarried: number; lootCount: number }
   | { type: 'shout'; pos: Vec3; affectedCount: number }
   | { type: 'npc_subdued'; pos: Vec3; method: 'zip_tie' | 'takedown' }
   | { type: 'smoke_deployed'; pos: Vec3 }
   | { type: 'breaker_tripped'; buildingId: EnterableBuildingId; pos: Vec3; durationSec: number }
   | { type: 'vehicle_door'; vehicleId: string; pos: Vec3; entering: boolean; isPlayer: boolean }
   | { type: 'wanted_changed'; level: 0 | 1 | 2 | 3 | 4; previous: 0 | 1 | 2 | 3 | 4 }
+  | { type: 'raid_started'; wave: number; raiderCount: number }
+  | { type: 'raid_ended'; victory: boolean; reward: number; stolenCash: number }
+  | { type: 'barricade_hit'; pos: Vec3; remainingHp: number; maxHp: number }
+  | { type: 'turret_fire'; from: Vec3; to: Vec3 }
+  | { type: 'casino_result'; game: CasinoGameKind; delta: number; jackpot?: boolean }
+  | {
+      type: 'casino_sfx';
+      kind:
+        | 'lever_pull'
+        | 'reel_stop'
+        | 'coin_drop'
+        | 'chip_place'
+        | 'card_slide'
+        | 'card_flip'
+        | 'wheel_launch'
+        | 'ball_tick'
+        | 'ball_drop';
+      pos: Vec3;
+    }
+  | { type: 'medkit_used'; healed: number }
+  | { type: 'income_paid'; amount: number; day: number }
   | { type: 'player_damaged'; amount: number; source: 'bullet' | 'tackle' | 'crash' }
   | { type: 'player_busted'; method: 'surrender' | 'bribe' | 'death' }
   | { type: 'purchase'; itemId: ShopItemSpec['id']; name: string; price: number }
@@ -641,6 +1018,11 @@ export interface GameSnapshot {
   nodes: HeistNodeState[];
   brokenGlassIds: string[];
   smokeClouds: SmokeCloudState[];
+  time: TimeState;
+  raid: RaidState;
+  activeContainer: ActiveContainerState | null;
+  inventoryHomeAccess: boolean;
+  casino: CasinoState;
   activeInteraction: ActiveInteraction | null;
   vehiclePrompt: string | null;
   caughtOffer: CaughtOffer | null;
@@ -665,12 +1047,13 @@ export interface InputState {
   subduePressed: boolean;
   suppressorTogglePressed: boolean;
   smokePressed: boolean;
+  medkitPressed: boolean;
   fireHeld: boolean;
   firePressed: boolean;
   aimHeld: boolean;
   reloadPressed: boolean;
   firstPersonTogglePressed: boolean;
-  weaponSlotPressed: 1 | 2 | null;
+  weaponSlotPressed: 1 | 2 | 3 | 4 | null;
   lookDeltaYaw: number;
   lookDeltaPitch: number;
 }
@@ -680,8 +1063,33 @@ export interface HudCallbacks {
   onContinueGame: () => void;
   onResume: () => void;
   onTogglePause: () => void;
+  onManualSave: () => void;
+  onReturnToTitle: () => void;
   onCloseShop: () => void;
   onBuyItem: (itemId: ShopItemSpec['id']) => void;
+  onOpenInventory: () => void;
+  onCloseInventory: () => void;
+  onEquipWeapon: (id: WeaponId) => void;
+  onToggleSuppressor: () => void;
+  onUseMedkit: () => void;
+  onDropLootItem: (itemId: string) => void;
+  onStashLootItem: (itemId: string) => void;
+  onTakeStashItem: (itemId: string) => void;
+  onDepositVault: (amount: number) => void;
+  onWithdrawVault: (amount: number) => void;
+  onTakeContainerSlot: (slotId: string) => void;
+  onTakeAllRevealed: () => void;
+  onCloseContainer: () => void;
+  onRepairBarricade: () => void;
+  onSleepToHour: (hour: number) => void;
+  onCloseCasino: () => void;
+  onSelectCasinoGame: (game: CasinoGameKind) => void;
+  onPlaySlots: (bet: number) => void;
+  onPlayRoulette: (bet: number, betType: RouletteBetType) => void;
+  onBjStart: (bet: number) => void;
+  onBjHit: () => void;
+  onBjStand: () => void;
+  onBjDouble: () => void;
   onCaughtChoice: (choice: 'surrender' | 'bribe' | 'fight') => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleMute: () => void;
@@ -697,10 +1105,35 @@ export interface IGameSimulation {
   updateSettings(patch: Partial<GameSettings>): void;
   startNewGame(): void;
   continueGame(): void;
+  manualSave(): void;
+  returnToTitle(): void;
   togglePause(): void;
   setPaused(paused: boolean): void;
   closeShop(): void;
   buyItem(itemId: ShopItemSpec['id']): { ok: boolean; reason?: string };
+  openInventory(): void;
+  closeInventory(): void;
+  equipWeapon(id: WeaponId): void;
+  toggleSuppressor(): void;
+  useMedkit(): void;
+  dropLootItem(itemId: string): void;
+  stashLootItem(itemId: string): void;
+  takeStashItem(itemId: string): void;
+  depositVault(amount: number): void;
+  withdrawVault(amount: number): void;
+  takeContainerSlot(slotId: string): void;
+  takeAllRevealed(): void;
+  closeContainer(): void;
+  repairBarricade(): void;
+  sleepToHour(hour: number): void;
+  closeCasino(): void;
+  selectCasinoGame(game: CasinoGameKind): void;
+  playSlots(bet: number): void;
+  playRoulette(bet: number, betType: RouletteBetType): void;
+  bjStart(bet: number): void;
+  bjHit(): void;
+  bjStand(): void;
+  bjDouble(): void;
   resolveCaught(choice: 'surrender' | 'bribe' | 'fight'): void;
   resetSave(): void;
   hasSaveData(): boolean;

@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  const Data = root.KeibaData; const E = root.KeibaEngine; const A = root.KeibaAudio; const R = root.KeibaRenderer;
+  const Data = root.KeibaData; const E = root.KeibaEngine; const A = root.KeibaAudio; const R = root.KeibaRenderer; const S = root.KeibaStable;
   const doc = root.document;
   const $ = (id) => doc.getElementById(id);
   const yen = E.formatYen;
@@ -17,17 +17,26 @@
   /* ================================================================== *
    * セーブデータ
    * ================================================================== */
-  const SAVE_VERSION = 1;
-  const freshSeason = (start) => ({ start, staked: 0, paid: 0, prize: 0, hits: 0, wins: 0, bailoutAmount: 0 });
+  const SAVE_VERSION = 2;
+  const readable = (raw) => !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.v === 1 || raw.v === SAVE_VERSION);
+  const freshSeason = (start) => ({ start, staked: 0, paid: 0, prize: 0, ownerPrize: 0, hits: 0, wins: 0, bailoutAmount: 0 });
 
-  /** activeRace: 発走済みで未精算のレース。結果を決める乱数の種ごと保存し、再読み込みでのやり直しを防ぐ */
+  /**
+   * activeRace: 発走済みで未精算のレース。結果を決める乱数の種ごと保存し、再読み込みでのやり直しを防ぐ。
+   *   gen は出走表の作り方（1: Ver 1 で発走したレース / 2: 愛馬・ライバルなどを含む）。
+   *   gen 2 の出走表は owned / ownedEntered / rivals / eventState / proJockeyBonus だけで決まり、どれも精算まで変わらない
+   * eventState, trainedRaceKey: レースごとの鍵つきで保存し、再読み込みでの選び直し・二重調教を防ぐ
+   */
   function freshState() {
-    return {
+    const s = {
       v: SAVE_VERSION, rev: 0, bankroll: START, peak: START, season: 1, raceIndex: 0, raceSeed: E.randomSeed(), muted: false, seenHelp: false, activeRace: null,
-      stats: { races: 0, betRaces: 0, hitRaces: 0, staked: 0, paid: 0, best: 0, bestLabel: '', rides: 0, rideWins: 0, ridePlaces: 0, prize: 0, bailouts: 0 },
+      stats: { races: 0, betRaces: 0, hitRaces: 0, staked: 0, paid: 0, best: 0, bestLabel: '', rides: 0, rideWins: 0, ridePlaces: 0, prize: 0, bailouts: 0, ownerPrize: 0, ownedRuns: 0, ownedWins: 0, legendWins: 0 },
       seasonStats: freshSeason(START),
-      trophies: {}
+      trophies: {},
+      owned: null, ownedEntered: false, hallOfFame: [], trainedRaceKey: '', proJockeyBonus: false, eventState: null, rivals: []
     };
+    s.eventState = S.rollEvent(s);
+    return s;
   }
 
   const int = (v, lo, hi, def) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? Math.floor(v) : def);
@@ -41,13 +50,13 @@
     if (!a.tickets.every((t) => E.validateBet(t).ok)) return null;
     const tickets = a.tickets.map((t) => ({ type: t.type, picks: t.picks.slice(), stake: t.stake }));
     if (tickets.reduce((x, t) => x + t.stake, 0) !== a.staked) return null;
-    return { raceIndex: a.raceIndex, raceSeed: a.raceSeed, runSeed: a.runSeed, ride: a.ride, tickets, staked: a.staked };
+    return { raceIndex: a.raceIndex, raceSeed: a.raceSeed, runSeed: a.runSeed, ride: a.ride, tickets, staked: a.staked, gen: a.gen === 2 ? 2 : 1 };
   }
 
   /** 壊れた・改ざんされたデータは項目ごとに既定値へ戻す */
   function sanitize(raw) {
     const s = freshState();
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== SAVE_VERSION) return s;
+    if (!readable(raw)) return s;
     const BIG = MAX;
     s.rev = int(raw.rev, 0, BIG, 0);
     s.bankroll = int(raw.bankroll, 0, BIG, START);
@@ -66,6 +75,11 @@
       const t = tr[r.id];
       if (t && typeof t === 'object') s.trophies[r.id] = { gold: int(t.gold, 0, 99999, 0), silver: int(t.silver, 0, 99999, 0) };
     }
+    s.owned = S.sanitizeOwned(raw.owned); s.ownedEntered = !!s.owned && raw.ownedEntered === true;
+    s.hallOfFame = S.sanitizeHall(raw.hallOfFame); s.rivals = S.sanitizeRivals(raw.rivals);
+    s.trainedRaceKey = typeof raw.trainedRaceKey === 'string' && /^\d+:\d+:\d+$/.test(raw.trainedRaceKey) ? raw.trainedRaceKey : '';
+    s.proJockeyBonus = !!s.owned && raw.proJockeyBonus === true;
+    s.eventState = S.sanitizeEvent(raw.eventState, S.raceKey(s)) || S.rollEvent(s);
     s.activeRace = sanitizeActive(raw.activeRace, s);       // 賭け金は返還しない。起動時に同じ結果で決着させる
     if (!s.activeRace && s.bankroll < UNIT) bailOut(s);
     s.peak = Math.max(int(raw.peak, 0, BIG, START), s.bankroll);
@@ -85,7 +99,7 @@
   function markStale() {
     if (tabStale) return;
     tabStale = true;
-    stopLoop(); A.hush();
+    stopLoop(); A.hush(); stopPaddock();
     showBanner('別のタブでゲームが進行しました。最新状態にするには再読み込みしてください。');
   }
   function checkFresh() {
@@ -97,9 +111,7 @@
       const t = root.localStorage.getItem(KEY);
       if (!t) { needsInitSave = true; return freshState(); }
       const raw = JSON.parse(t);
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== SAVE_VERSION) {
-        needsInitSave = true; return freshState();
-      }
+      if (!readable(raw)) { needsInitSave = true; return freshState(); }
       const s = sanitize(raw);
       if (!s.activeRace && int(raw.bankroll, 0, MAX, START) < UNIT) needsInitSave = true;
       return s;
@@ -135,7 +147,7 @@
   let run = null;                                           // 進行中レースの一時状態
   let rafId = 0;
   let resetTimer = 0;
-  const ui = { mode: 'watch', rideIdx: 0, type: 'win', picks: [], stake: 500, tickets: [], cam: 'lead', watchIdx: 0, speed: 1 };
+  const ui = { mode: 'watch', rideIdx: 0, type: 'win', picks: [], stake: 500, tickets: [], cam: 'lead', watchIdx: 0, speed: 1, marks: [] };
 
   /* ================================================================== *
    * 部品
@@ -154,6 +166,10 @@
   const oddsFor = (ride) => (ride >= 0 ? E.rideOdds(race, ride) : race.odds);
   const curOdds = () => oddsFor(ui.mode === 'ride' ? ui.rideIdx : -1);
 
+  /** 馬名の横に付ける肩書き */
+  const tagHtml = (h) => (h.tag ? '<span class="tag ' + (h.legend ? 'legend' : h.owned ? 'owned' : 'rival') + '">' + h.tag + '</span>' : '');
+  const markHtml = (i) => (ui.marks.includes(i) ? '<span class="tag eye">👁注目</span>' : '');
+
   function cup(tone) {
     const c = tone === 'gold' ? ['#f6d873', '#b8860b'] : tone === 'silver' ? ['#eef2f5', '#8d99a3'] : ['#6b4a31', '#543823'];
     return '<svg viewBox="0 0 54 62" aria-hidden="true"><path d="M13 14H5c0 11 4 17 12 18M41 14h8c0 11-4 17-12 18" fill="none" stroke="' + c[1] + '" stroke-width="3.5"/>' +
@@ -164,12 +180,43 @@
   /* ================================================================== *
    * 出馬表画面
    * ================================================================== */
+  /** 出走表を決める材料。すべて保存済みの状態から作るので、再読み込みしても同じ出走表になる */
+  function raceOptions() {
+    const o = { raceIndex: state.raceIndex, seed: state.raceSeed };
+    if (state.activeRace && state.activeRace.gen === 1) return o;
+    const ev = state.eventState;
+    return Object.assign(o, {
+      v2: true, rivals: state.rivals, reserved: state.rivals.map((r) => r.name).concat(state.owned ? state.owned.name : []),
+      owned: state.owned && state.ownedEntered ? S.raceEntry(state.owned, S.raceKey(state), state.proJockeyBonus) : null,
+      rideStart: !!(ev && ev.resolved && ev.effect.rideStart)
+    });
+  }
+  let fieldKey = '';                                        // 今の出走表を作った材料
+
+  function buildField() {
+    const o = raceOptions(); fieldKey = JSON.stringify(o);
+    race = E.generateRace(o);
+    ui.tickets = []; ui.picks = [];
+    const star = race.horses[race.ownedIdx] || race.horses.find((h) => h.mark === '◎') || race.horses[0];
+    ui.watchIdx = star.idx; ui.rideIdx = star.idx;
+  }
+
   function newRace() {
-    race = E.generateRace({ raceIndex: state.raceIndex, seed: state.raceSeed });
-    ui.tickets = []; ui.picks = []; ui.type = 'win';
-    const fav = race.horses.find((h) => h.mark === '◎') || race.horses[0];
-    ui.watchIdx = fav.idx; ui.rideIdx = fav.idx;
+    ui.type = 'win'; ui.marks = [];
+    buildField();
     ui.stake = Math.min(500, floorUnit(state.bankroll));
+  }
+
+  /** 厩舎・できごとの操作後に呼ぶ。出走馬の力関係が変わったら出走表とオッズを作り直し、買い目は白紙に戻す */
+  function refreshCard() {
+    if (JSON.stringify(raceOptions()) !== fieldKey) {
+      const had = ui.tickets.length; buildField();
+      ui.marks = ui.marks.filter((i) => i !== race.ownedIdx);
+      if (had) showBanner('出走馬が変わったため、買い目を取り消しました', 5000);
+      renderRaceHead(); renderEntries();
+    }
+    if (ui.stake > available()) ui.stake = floorUnit(available());
+    renderActions(); renderSlip();
   }
 
   function showCard() {
@@ -177,7 +224,7 @@
     phase = 'card';
     $('view-race').hidden = true; $('view-card').hidden = false;
     doc.body.classList.remove('riding');
-    renderHeader(); renderRaceHead(); renderEntries(); renderSlip();
+    renderHeader(); renderRaceHead(); renderActions(); renderEntries(); renderSlip();
     root.scrollTo(0, 0);
   }
 
@@ -192,12 +239,23 @@
   function renderPurse() { $('bankroll').textContent = yen(phase === 'card' ? available() : state.bankroll); }
 
   function renderRaceHead() {
-    const w = Data.WEATHERS[race.weather]; const i = race.info;
+    const w = Data.WEATHERS[race.weather]; const i = race.info; const wind = Data.WINDS[race.wind];
     const el = $('race-head'); el.style.setProperty('--race', i.accent);
     el.innerHTML = '<div class="race-name"><span class="grade">第' + (state.raceIndex + 1) + '戦</span><h2>' + i.name + '</h2></div>' +
       '<div class="race-meta"><span>' + i.month + ' ' + i.venue + '</span><span>' + i.surface + i.distance + 'm</span><span>' + w.icon + ' ' + w.name + '</span>' +
-      '<span class="' + (race.track === '良' ? '' : 'wet') + '">馬場 ' + race.track + '</span></div><p class="race-tag">' + i.tagline + '</p>';
+      '<span class="' + (race.track === '良' ? '' : 'wet') + '">馬場 ' + race.track + '</span>' +
+      (wind.hint ? '<span class="wind">💨 ' + wind.name + '<small>' + wind.hint + '</small></span>' : '') + '</div><p class="race-tag">' + i.tagline + '</p>';
     const p = $('paper-pace'); p.dataset.pace = race.pace.id; p.innerHTML = '<b>' + race.pace.name + '</b>' + race.pace.hint;
+  }
+
+  /** 新聞の上に並ぶ3つの入口：パドック・厩舎・できごと */
+  function renderActions() {
+    const h = state.owned; const ev = state.eventState; const def = ev && Data.EVENTS.find((e) => e.id === ev.id);
+    $('btn-stable').innerHTML = '<b>厩舎</b><span>' + (h ? h.name + '・' + S.fatigueStage(h.fatigue).name : '愛馬を迎える') + '</span>';
+    const b = $('btn-event'); const gone = !def || (def.own && !h && !ev.resolved);
+    b.hidden = gone; if (gone) return;
+    b.classList.toggle('fresh', !ev.resolved);
+    b.innerHTML = '<b>' + (ev.resolved ? 'メモ' : 'できごと') + '</b><span>' + (ev.resolved ? S.eventSummary(ev, race) : def.title) + '</span>';
   }
 
   function renderEntries() {
@@ -207,7 +265,7 @@
       return '<tr data-i="' + h.idx + '">' +
         '<td class="c-no"><button type="button" class="pick-btn" aria-label="' + h.number + '番 ' + h.name + 'を買い目に入れる">' + num(h.idx) + '</button></td>' +
         '<td class="c-mk"><span class="mark ' + (h.mark === '◎' ? 'm0' : '') + '">' + (h.mark || '') + '</span></td>' +
-        '<td class="c-name"><div class="horse"><canvas data-p="' + h.idx + '" aria-hidden="true"></canvas><div><div class="h-name">' + h.name + '</div>' +
+        '<td class="c-name"><div class="horse"><canvas data-p="' + h.idx + '" aria-hidden="true"></canvas><div><div class="h-name">' + h.name + tagHtml(h) + '<span data-mark="' + h.idx + '">' + markHtml(h.idx) + '</span></div>' +
         '<div class="h-sub">' + h.sex + h.age + '　' + h.coat.name + '　' + h.jockey + '</div><div class="h-com">「' + h.comment + '」</div>' +
         '<div class="h-skill"><span class="sk-tag">' + Data.SKILL_KINDS[h.skill.kind].name + '</span>' + h.skill.name + '<em>　' + h.skill.desc + '</em></div></div></div></td>' +
         '<td class="c-st"><span class="style" style="background:' + st.color + '">' + h.style + '</span></td>' +
@@ -278,19 +336,21 @@
     return '<div class="nums">' + race.horses.map((h) => {
       const on = slot === undefined ? ui.picks.includes(h.idx) : ui.picks[slot] === h.idx;
       return '<button type="button" data-pick="' + h.idx + '"' + (slot === undefined ? '' : ' data-slot="' + slot + '"') + ' class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' +
-        (slot === undefined ? '' : (slot + 1) + '着 ') + h.number + '番 ' + h.name + '">' + num(h.idx) + '<small>' + (hintOdds(h.idx, slot) || '&nbsp;') + '</small></button>';
+        (slot === undefined ? '' : (slot + 1) + '着 ') + h.number + '番 ' + h.name + '">' + num(h.idx) + (ui.marks.includes(h.idx) ? '<i class="eye-dot" title="注目">👁</i>' : '') + '<small>' + (hintOdds(h.idx, slot) || '&nbsp;') + '</small></button>';
     }).join('') + '</div>';
   }
 
   function renderSlip() {
     const def = Data.BET_TYPES[ui.type];
+    const chip = $('own-chip'); chip.hidden = !state.owned;
+    if (state.owned) chip.innerHTML = '<b>★' + state.owned.name + '</b>' + entrySeg();
     $('ride-badge').hidden = ui.mode !== 'ride'; renderEntryOdds();
     doc.querySelectorAll('.mode button').forEach((b) => { const on = b.dataset.mode === ui.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     const rs = $('ride-setup'); rs.hidden = ui.mode !== 'ride';
     if (ui.mode === 'ride') {
       const h = race.horses[ui.rideIdx]; const pz = race.info.prize;
       rs.innerHTML = '<b>騎乗する馬を選んでください</b><div class="nums">' + race.horses.map((x) => '<button type="button" data-ride="' + x.idx + '" class="' + (x.idx === ui.rideIdx ? 'on' : '') + '" aria-pressed="' + (x.idx === ui.rideIdx) + '" aria-label="' + x.number + '番 ' + x.name + 'に騎乗">' + num(x.idx) + '<small>' + x.style + '</small></button>').join('') + '</div>' +
-        '<div><b>' + h.name + '</b>　固有スキル「' + h.skill.name + '」<br>' + (E.skillAvailable(race, h) ? Data.SKILL_KINDS[h.skill.kind].ride : '今日の馬場では発動しません') + '</div><div>騎乗賞金　1着 ' + yen(pz[0]) + ' / 2着 ' + yen(pz[1]) + ' / 3着 ' + yen(pz[2]) + '</div><div>馬券なしでも騎乗できます。オッズはあなたの騎乗を織り込んで補正され、他馬の馬券は配当が控えめになります。</div>';
+        '<div><b>' + h.name + '</b>　固有スキル「' + h.skill.name + '」<br>' + (E.skillAvailable(race, h) ? Data.SKILL_KINDS[h.skill.kind].ride : '今日の馬場では発動しません') + '</div><div>' + (h.owned ? '愛馬に騎乗　騎乗賞金は半額（馬主賞金とは別）' : '騎乗賞金　1着 ' + yen(pz[0]) + ' / 2着 ' + yen(pz[1]) + ' / 3着 ' + yen(pz[2])) + '</div><div>馬券なしでも騎乗できます。オッズはあなたの騎乗を織り込んで補正され、他馬の馬券は配当が控えめになります。</div>';
     }
     $('bet-tabs').innerHTML = Data.BET_KEYS.map((k) => '<button type="button" data-type="' + k + '" class="' + (k === ui.type ? 'on' : '') + '" aria-pressed="' + (k === ui.type) + '">' + Data.BET_TYPES[k].name + '</button>').join('');
     $('bet-desc').textContent = def.desc;
@@ -363,7 +423,7 @@
     state.bankroll -= total;
     state.activeRace = {
       raceIndex: state.raceIndex, raceSeed: state.raceSeed, runSeed: E.randomSeed(), ride: ui.mode === 'ride' ? ui.rideIdx : -1,
-      tickets: ui.tickets.map((t) => ({ type: t.type, picks: t.picks.slice(), stake: t.stake })), staked: total
+      tickets: ui.tickets.map((t) => ({ type: t.type, picks: t.picks.slice(), stake: t.stake })), staked: total, gen: 2
     };
     save(); beginRace(state.activeRace);
   }
@@ -372,7 +432,7 @@
   const newRun = (a, playerIdx) => ({
     sim: E.createSim(race, { seed: a.runSeed, playerIdx }), ride: a.ride, tickets: a.tickets, staked: a.staked, odds: oddsFor(a.ride), interrupted: false,
     stage: 'gate', t: 0, last: 0, cursor: 0, gateOpen: 0, slow: 0, slowOn: false, flash: 0, photo: 0, doneT: 0, envT: 0,
-    line: { until: 0, priority: 0 }, queue: null, closeFinish: false, shot: false, capture: false, settled: false, outcome: null, hud: {}
+    line: { until: 0, priority: 0 }, queue: null, closeFinish: false, shot: false, capture: false, settled: false, outcome: null, hud: {}, heads: []
   });
 
   /** 前回の中断レースを決着させる。観戦は同じレースを最初から再生、騎乗は手綱放棄（無操作）の同じ乱数で確定し、リロード再挑戦を防ぐ */
@@ -404,9 +464,10 @@
     run = newRun(a, ride);
     if (renderer) renderer.reset(race);
     const i = race.info; const w = Data.WEATHERS[race.weather];
-    $('intro').innerHTML = '<div class="i-grade">第' + (state.raceIndex + 1) + '戦　G1</div><div class="i-name">' + i.name + '</div><div class="i-meta">' + i.venue + '　' + i.surface + i.distance + 'm　' + w.name + '・' + race.track + '</div><div class="i-skip">タップで発走</div>';
+    $('intro').innerHTML = '<div class="i-grade">第' + (state.raceIndex + 1) + '戦　G1</div><div class="i-name">' + i.name + '</div><div class="i-meta">' + i.venue + '　' + i.surface + i.distance + 'm　' + w.name + '・' + race.track + (race.wind === '無風' ? '' : '・' + race.wind) + '</div><div class="i-skip">タップで発走</div>';
     $('intro').hidden = false; $('cue').className = 'cue';
-    $('ticker').textContent = ''; say(pickLine('fanfare'), 5);
+    run.heads = E.headlines(race);
+    $('ticker').textContent = ''; say(run.heads[0] || pickLine('fanfare'), 5);
     renderControls(); rideMessage('スタートを待て。道中は折り合い、残り600mからが勝負！');
     later('fanfare', () => { if (run && run.stage === 'gate' && run.t < 1) A.fanfare(); }, 120);
     rafId = root.requestAnimationFrame(loop);
@@ -424,7 +485,7 @@
     const sim = run.sim;
     let scale = 0;
     if (run.stage === 'gate') {
-      if (run.t > 4.6 && !$('intro').hidden) { $('intro').hidden = true; say(pickLine('gateIn'), 8); }
+      if (run.t > 4.6 && !$('intro').hidden) { $('intro').hidden = true; say(run.heads[1] || pickLine('gateIn'), 8); }
       if (run.t > 6) { run.stage = 'run'; A.gate(); }
     }
     if (run.stage === 'run') {
@@ -590,12 +651,31 @@
       rank = run.ride >= 0 ? res.order.indexOf(run.ride) + 1 : 0;
       prize = rank ? E.jockeyPrize(race, rank) : 0;
     }
+    // 愛馬：騎乗中断のときは出走した事実だけが残り、賞金は出ない
+    const key = S.raceKey(state); const mine = race.ownedIdx; let owner = null;
+    if (state.owned) {
+      const ownRank = mine >= 0 ? res.order.indexOf(mine) + 1 : 0; let won = 0;
+      if (ownRank && !run.interrupted) {
+        const pz = S.prizes(race, ownRank, state.owned, run.ride === mine);
+        won = pz.owner; if (run.ride === mine) prize = pz.jockey;
+      }
+      S.afterRace(state.owned, key, ownRank, won);
+      if (ownRank) owner = { name: state.owned.name, rank: ownRank, prize: won, lease: state.owned.origin === 'lease' };
+    }
+    const ownerPrize = owner ? owner.prize : 0;
+    // 伝説馬に先着したか（自分が乗った馬、または愛馬）
+    const at = (i) => res.order.indexOf(i);
+    const beatLegend = !run.interrupted && race.legendIdx >= 0 && [run.ride, mine].some((i) => i >= 0 && at(i) < at(race.legendIdx));
+    state.rivals = S.updateRivals(state.rivals, race, res.order);
+    state.proJockeyBonus = false;
     const s = state.stats; const ss = state.seasonStats;
 
     state.activeRace = null;
-    state.bankroll = add(state.bankroll, bets.paid + prize);
+    state.bankroll = add(state.bankroll, bets.paid + prize + ownerPrize);
     s.races++;
-    for (const o of [s, ss]) { o.staked = add(o.staked, bets.staked); o.paid = add(o.paid, bets.paid); o.prize = add(o.prize, prize); }
+    for (const o of [s, ss]) { o.staked = add(o.staked, bets.staked); o.paid = add(o.paid, bets.paid); o.prize = add(o.prize, prize); o.ownerPrize = add(o.ownerPrize, ownerPrize); }
+    if (owner) { s.ownedRuns++; if (owner.rank === 1) s.ownedWins++; }
+    if (beatLegend) s.legendWins++;
     if (bets.staked) s.betRaces++;
     if (bets.hits) { s.hitRaces++; ss.hits++; }
     let newBest = false;
@@ -616,11 +696,14 @@
     const done = { index: state.raceIndex, seasonEnd: state.raceIndex === Data.RACES.length - 1 };
     // 結果表示中に閉じても次のレースから再開できるよう、先に進めて保存する
     const summary = done.seasonEnd ? Object.assign({ season: state.season, end: state.bankroll }, ss) : null;
-    if (done.seasonEnd) { state.season++; state.raceIndex = 0; state.seasonStats = freshSeason(state.bankroll); }
-    else state.raceIndex++;
+    if (done.seasonEnd) {
+      summary.retired = S.retire(state); state.rivals = S.nextSeasonRivals(state.rivals);
+      state.season++; state.raceIndex = 0; state.seasonStats = freshSeason(state.bankroll);
+    } else state.raceIndex++;
     state.raceSeed = E.randomSeed();
+    state.eventState = S.rollEvent(state);
     save();
-    run.outcome = { res, bets, rank, prize, unlock, bailed, newBest, summary };
+    run.outcome = { res, bets, rank, prize, owner, beatLegend, unlock, bailed, newBest, summary };
     return run.outcome;
   }
 
@@ -662,13 +745,14 @@
   }
 
   function showResult(r) {
-    const { res, bets, rank, prize } = r; const winner = race.horses[res.order[0]];
+    const { res, bets, rank, prize, owner } = r; const winner = race.horses[res.order[0]];
     const pop = popularity(run.odds); const own = run.interrupted ? -1 : run.ride;
-    const gain = bets.paid + prize; const mult = bets.staked ? bets.paid / bets.staked : 0;
-    const jackpot = bets.paid >= 10000 && mult >= 3 || mult >= 15; const head = bets.hits > 0 || rank === 1;
+    const ownerPrize = owner ? owner.prize : 0; const gain = bets.paid + prize + ownerPrize; const mult = bets.staked ? bets.paid / bets.staked : 0;
+    const jackpot = bets.paid >= 10000 && mult >= 3 || mult >= 15; const rodeOwn = !!owner && run.ride === race.ownedIdx; const ownWin = !!owner && owner.rank === 1 && !run.interrupted; const head = bets.hits > 0 || rank === 1 || ownWin;
     let title; let sub = '勝ち馬は' + winner.number + '番 ' + winner.name + '（' + pop[winner.idx] + '番人気）、勝ち時計 ' + res.rows[0].timeText;
     if (run.interrupted) title = '騎乗中断のため無効（払戻なし）';
     else if (rank === 1) title = race.name + '制覇！ 見事な騎乗でした';
+    else if (ownWin) title = '愛馬' + owner.name + '、' + race.name + '制覇！';
     else if (jackpot) title = '大的中！！ 場内騒然の一撃です';
     else if (bets.hits) title = hitTitle(bets);
     else if (rank) title = rank + '着でゴール' + (rank <= 3 ? '。賞金を獲得しました' : '。次こそ勝利を');
@@ -677,7 +761,7 @@
 
     const bettedHorses = new Set(run.tickets.flatMap((t) => t.picks));
     const table = '<div class="tbl-wrap"><table class="tbl tbl-order"><thead><tr><th>着</th><th>馬番</th><th>馬名</th><th class="opt">騎手</th><th class="r">人気</th><th class="r">タイム</th><th>着差</th><th class="r">上り3F</th></tr></thead><tbody>' +
-      res.rows.map((x) => '<tr class="' + (x.rank <= 3 ? 'top ' : '') + (x.idx === run.ride || bettedHorses.has(x.idx) ? 'mine' : '') + '"><td class="rk">' + x.rank + '</td><td>' + num(x.idx, true) + '</td><td>' + x.horse.name + (x.idx === own ? '<span class="you">（あなた）</span>' : '') +
+      res.rows.map((x) => '<tr class="' + (x.rank <= 3 ? 'top ' : '') + (x.idx === run.ride || bettedHorses.has(x.idx) ? 'mine' : '') + '"><td class="rk">' + x.rank + '</td><td>' + num(x.idx, true) + '</td><td>' + x.horse.name + tagHtml(x.horse) + (x.idx === own ? '<span class="you">（あなた）</span>' : '') +
         '</td><td class="opt">' + (x.idx === own ? 'あなた' : x.horse.jockey) + '</td><td class="r">' + pop[x.idx] + '</td><td class="r">' + x.timeText + '</td><td>' + (x.marginText || '') + '</td><td class="r">' + x.last3f.toFixed(1) + '</td></tr>').join('') + '</tbody></table></div>';
     const tickets = bets.lines.length ? '<table class="tbl"><thead><tr><th>券種</th><th>買い目</th><th class="r">購入</th><th class="r">オッズ</th><th class="r">払戻</th></tr></thead><tbody>' + bets.lines.map((l) =>
       '<tr class="' + (l.hit ? 'won' : 'lost') + '"><td>' + Data.BET_TYPES[l.ticket.type].name + '</td><td>' + picksHtml(l.ticket.type, l.ticket.picks) + '</td><td class="r">' + yen(l.ticket.stake) + '</td><td class="r">' + oddsText(l.odds) + '</td><td class="r">' + (l.forfeited ? '無効' : l.hit ? yen(l.payout) : 'ハズレ') + '</td></tr>').join('') +
@@ -686,14 +770,16 @@
     const s = state.stats; const review = reviewText();
     const d = $('dlg-result');
     d.innerHTML = '<div class="dlg-head ' + (head || jackpot ? 'hit ' : '') + (jackpot ? 'jackpot' : '') + '">' + (head || jackpot ? confetti() : '') + '<h2 id="result-title">' + title + '</h2>' +
-      (gain ? '<div class="big">' + (bets.paid && prize ? '獲得 ' : prize ? '賞金 ' : '払戻 ') + yen(gain) + '</div>' : '') + '<p>' + sub + '</p></div><div class="dlg-body">' +
+      (gain ? '<div class="big">' + (bets.paid && prize + ownerPrize ? '獲得 ' : prize + ownerPrize ? '賞金 ' : '払戻 ') + yen(gain) + '</div>' : '') + '<p>' + sub + '</p></div><div class="dlg-body">' +
       (run.interrupted ? '<div class="notice">騎乗レースを途中で中断したため、このレースの馬券（払戻なし）および騎乗賞金は無効となりました。</div>' : '') +
       (review ? '<div class="notice review"><b>レース振り返り</b>' + review + '</div>' : '') +
       r.unlock.map((u) => '<div class="notice trophy">' + cup(u) + '<span>トロフィー獲得！ ' + race.name + '（' + (u === 'gold' ? '騎乗優勝' : '的中＆収支プラス') + '）</span></div>').join('') +
+      (r.beatLegend ? '<div class="notice legend"><b>伝説に先着！</b>' + race.horses[race.legendIdx].epithet + '・' + race.horses[race.legendIdx].name + 'を負かしました（通算' + s.legendWins + '回）</div>' : '') +
       (r.newBest ? '<div class="notice">自己最高払戻を更新しました： <b>' + yen(s.best) + '</b></div>' : '') +
       (r.bailed ? '<div class="notice">所持金が底をつきました。見かねた馬主さんが <b>' + yen(BAILOUT) + '</b> を貸してくれました。返済は出世払いで。</div>' : '') +
       '<h3>着順' + (res.photo ? '（写真判定）' : '') + '</h3>' + table +
-      '<div class="res-cols"><div><h3>あなたの馬券</h3>' + tickets + (rank ? '<h3>騎乗成績</h3><table class="tbl"><tbody><tr class="' + (prize ? 'won' : 'lost') + '"><td>' + race.horses[run.ride].name + '</td><td>' + rank + '着</td><td class="r">' + (prize ? '騎乗賞金 ' + yen(prize) : '賞金なし（3着まで）') + '</td></tr></tbody></table>' : '') + '</div>' +
+      '<div class="res-cols"><div><h3>あなたの馬券</h3>' + tickets + (rank && !rodeOwn ? '<h3>騎乗成績</h3><table class="tbl"><tbody><tr class="' + (prize ? 'won' : 'lost') + '"><td>' + race.horses[run.ride].name + '</td><td>' + rank + '着</td><td class="r">' + (prize ? '騎乗賞金 ' + yen(prize) : '賞金なし（3着まで）') + '</td></tr></tbody></table>' : '') +
+      (owner ? '<h3>愛馬' + (rodeOwn ? '（あなたが騎乗）' : '') + '</h3><table class="tbl"><tbody><tr class="' + (ownerPrize ? 'won' : 'lost') + '"><td>' + owner.name + '</td><td>' + owner.rank + '着</td><td class="r">' + (ownerPrize ? '馬主賞金 ' + yen(ownerPrize) + (owner.lease ? '（折半）' : '') + (rodeOwn ? '<br>騎乗賞金 ' + yen(prize) : '') : run.interrupted ? '中断のため賞金なし' : '賞金なし（3着まで）') + '</td></tr></tbody></table>' : '') + '</div>' +
       '<div><h3>払戻金（100円あたり）</h3>' + official + '</div></div>' +
       '<h3>通算成績</h3>' + kpis() + '</div>' +
       '<div class="dlg-foot"><span>所持金 <b>' + yen(state.bankroll) + '</b></span><button type="button" class="btn btn-go" id="btn-next">' + (r.summary ? 'シーズン総括へ' : '次のG1へ') + '</button></div>';
@@ -701,7 +787,7 @@
     openDialog(d, 'btn-next'); d.scrollTop = 0;
     if (run.interrupted) return;                            // 起動直後はユーザー操作前なので音を鳴らさない
     A.unlock();
-    if (jackpot || rank === 1) A.bigWin(); else if (bets.hits || prize) A.payout(); else if (bets.staked || rank) A.lose();
+    if (jackpot || rank === 1 || ownWin) A.bigWin(); else if (bets.hits || prize || ownerPrize) A.payout(); else if (bets.staked || rank) A.lose();
     if (r.unlock.length) later('trophy', () => A.trophy(), 2300);
   }
 
@@ -711,7 +797,8 @@
     d.innerHTML = '<div class="dlg-head hit">' + confetti() + '<h2 id="result-title">第' + m.season + 'シーズン 全6戦終了</h2><div class="big">' + (p > 0 ? '+' : p < 0 ? '−' : '±') + yen(Math.abs(p)) + '</div><p>' +
       (p >= 50000 ? '専門紙が取材に来るレベルの大勝です。' : p > 0 ? 'プラス収支でフィニッシュ。胸を張れる一年でした。' : p === 0 ? '増えも減りもせず。それもまた競馬。' : '来季こそリベンジ。馬は待っていてくれます。') + (lent ? '<br>（借入 ' + yen(lent) + ' を除いた実質収支）' : '') + '</p></div>' +
       '<div class="dlg-body"><h3>シーズン成績</h3><div class="kpis"><div><span>開幕時の所持金</span><b>' + yen(m.start) + '</b></div><div><span>現在の所持金</span><b>' + yen(m.end) + '</b></div><div><span>馬券回収率</span><b>' + rate(m.paid, m.staked) + '</b></div><div><span>的中レース</span><b>' + m.hits + ' / 6</b></div>' +
-      '<div><span>馬券購入額</span><b>' + yen(m.staked) + '</b></div><div><span>払戻額</span><b>' + yen(m.paid) + '</b></div><div><span>騎乗賞金</span><b>' + yen(m.prize) + '</b></div><div><span>騎乗勝利</span><b>' + m.wins + '勝</b></div></div>' + (lent ? '<div class="notice">今シーズンの借入： <b>' + yen(lent) + '</b>（現在の所持金に含まれますが、収支には数えていません）</div>' : '') + '<h3>G1トロフィー棚</h3>' + shelf() + '</div>' +
+      '<div><span>馬券購入額</span><b>' + yen(m.staked) + '</b></div><div><span>払戻額</span><b>' + yen(m.paid) + '</b></div><div><span>騎乗賞金（' + m.wins + '勝）</span><b>' + yen(m.prize) + '</b></div><div><span>馬主賞金</span><b>' + yen(m.ownerPrize) + '</b></div></div>' +
+      (m.retired ? '<div class="notice"><b>' + m.retired.name + ' 引退</b>　' + recordText(m.retired.record) + '。殿堂入りし、来季から配合に使えます</div>' : '') + (lent ? '<div class="notice">今シーズンの借入： <b>' + yen(lent) + '</b>（現在の所持金に含まれますが、収支には数えていません）</div>' : '') + '<h3>G1トロフィー棚</h3>' + shelf() + '</div>' +
       '<div class="dlg-foot"><button type="button" class="btn btn-go" id="btn-next">第' + state.season + 'シーズン開幕</button></div>';
     d.scrollTop = 0; $('btn-next').onclick = () => { $('btn-next').disabled = true; nextRace(); }; $('btn-next').focus();
     A.trophy();
@@ -744,7 +831,8 @@
     const s = state.stats; const title = Data.TITLES.filter((t) => state.peak >= t.min).pop().name;
     const d = $('dlg-info');
     d.innerHTML = '<div class="dlg-head"><h2 id="info-title">通算成績</h2><p>称号「' + title + '」　最高所持金 ' + yen(state.peak) + '</p></div><div class="dlg-body">' + kpis() +
-      '<div class="kpis" style="margin-top:8px"><div><span>観戦・騎乗レース</span><b>' + s.races + '</b></div><div><span>騎乗で3着以内</span><b>' + s.ridePlaces + '回</b></div><div><span>騎乗賞金</span><b>' + yen(s.prize) + '</b></div><div><span>借りた回数</span><b>' + s.bailouts + '回</b></div></div>' +
+      '<div class="kpis" style="margin-top:8px"><div><span>観戦・騎乗レース</span><b>' + s.races + '</b></div><div><span>騎乗で3着以内</span><b>' + s.ridePlaces + '回</b></div><div><span>騎乗賞金</span><b>' + yen(s.prize) + '</b></div><div><span>借りた回数</span><b>' + s.bailouts + '回</b></div>' +
+      '<div><span>愛馬の成績</span><b>' + s.ownedRuns + '戦' + s.ownedWins + '勝</b></div><div><span>馬主賞金</span><b>' + yen(s.ownerPrize) + '</b></div><div><span>殿堂入り</span><b>' + state.hallOfFame.length + '頭</b></div><div><span>伝説に先着</span><b>' + s.legendWins + '回</b></div></div>' +
       (s.bestLabel ? '<p class="notice">最高払戻のレース： ' + s.bestLabel + '</p>' : '') +
       '<h3>G1トロフィー棚</h3>' + shelf() + '<p style="margin:8px 0">金は騎乗優勝、銀は馬券が的中して、そのレースの収支がプラスになると獲得できます。</p></div>' +
       '<div class="dlg-foot"><button type="button" class="btn btn-danger" id="btn-reset" style="margin-right:auto">データを初期化</button><button type="button" class="btn btn-sub" id="btn-close">閉じる</button></div>';
@@ -778,12 +866,176 @@
       '<li><b>3. 観戦するか、自分で乗るか</b>「ジョッキー騎乗」なら好きな馬の手綱を取れます。3着以内で騎乗賞金を獲得。</li>' +
       '<li><b>騎乗の操作</b><kbd>↑</kbd> 仕掛ける　<kbd>↓</kbd> 抑える　<kbd>←</kbd> 内へ　<kbd>→</kbd> 外へ　<kbd>Space</kbd> ムチ<br>道中は脚をため、残り600mあたりで仕掛けるのが基本。早仕掛けは最後の200mで失速し、ムチもスタミナを使うので打ちどころが肝心です。「勝負」スキルは最初のムチで、「自動」スキルは条件を満たすと発動します。画面のボタンでも操作できます。</li>' +
       '<li><b>コース取り</b>コーナーは内ほど距離が短い一方、包まれると抜け出せません。重・不良の芝は内が荒れて伸びにくくなります。</li>' +
+      '<li><b>パドックで見抜く</b>毎レース、気配抜群の馬とイレ込んだ馬が1頭ずついます。新聞にもオッズにも出ない、あなたの目だけの情報です。</li>' +
+      '<li><b>愛馬と一年を戦う</b>「厩舎」で1頭を迎え、1レース1回の調教で育てます。疲れたら休ませて、得意な距離のG1に合わせましょう。</li>' +
       '<li><b>所持金が尽きても大丈夫</b>' + yen(BAILOUT) + 'を借りて再挑戦できます。</li></ul></div>' +
       '<div class="dlg-foot"><button type="button" class="btn btn-go" id="btn-close">出馬表を見る</button></div>';
     $('btn-close').onclick = () => closeDialog(d);
     openDialog(d, 'btn-close');
     if (!state.seenHelp) { state.seenHelp = true; save(); }
   }
+
+  const recordText = (r) => r.runs + '戦' + r.wins + '勝・馬主賞金 ' + yen(r.prize);
+
+  /* ================================================================== *
+   * 厩舎
+   * ================================================================== */
+  let stableNote = ''; let retireArmed = false; let parentIdx = 0;
+
+  /** 状態を変える操作の共通処理：古いタブを弾き、成功したら必ず保存してから画面へ反映する */
+  function mutate(fn) {
+    if (phase !== 'card') return false;
+    if (!checkFresh()) { stableNote = '別のタブで進行しました。再読み込みしてください'; return false; }
+    const r = fn(); if (!r.ok) { A.error(); stableNote = r.error || ''; return false; }
+    save(); A.stamp(); stableNote = r.text || ''; refreshCard();
+    return true;
+  }
+  /** 支払い可能か。買い目に入れた分は使えず、払ったあとも馬券1点分は残す */
+  const canPay = (price) => price === 0 || available() - price >= UNIT;
+  function adopt(horse, price, text) {
+    if (state.owned) return { ok: false, error: '所有できるのは1頭だけです' };
+    if (!canPay(price)) return { ok: false, error: '所持金が足りません' };
+    state.bankroll -= price; state.owned = horse; state.ownedEntered = true;
+    return { ok: true, text };
+  }
+
+  const buyHorse = (slot) => mutate(() => {
+    const c = S.scout(state.season, state.raceSeed)[slot];
+    return c ? adopt(c.horse, c.price, c.horse.name + 'が厩舎にやってきました') : { ok: false };
+  });
+  const breedHorse = (hallIdx, sireId) => mutate(() => {
+    const parent = state.hallOfFame[hallIdx]; const sire = S.partners(state.season, state.raceSeed).find((x) => x.id === sireId);
+    if (!parent || !sire) return { ok: false, error: '配合相手を選んでください' };
+    const foal = S.breed(parent, sire, state.season, state.raceSeed);
+    return adopt(foal, Data.STABLE.breedPrice, '「' + foal.nicks + '」' + foal.name + 'が誕生しました');
+  });
+  const trainHorse = (id) => mutate(() => S.applyTraining(state, id));
+  const setEntered = (on) => mutate(() => {
+    if (!state.owned || state.ownedEntered === on) return { ok: false };
+    state.ownedEntered = on; return { ok: true };
+  });
+  const retireHorse = () => mutate(() => {
+    if (!state.owned || state.owned.record.runs < 1) return { ok: false, error: 'G1に1度出走すると引退できます' };
+    const h = S.retire(state); return { ok: true, text: h.name + 'が引退し、殿堂に入りました' };
+  });
+  const chooseEvent = (i) => mutate(() => S.resolveEvent(state, i, race, available()));
+
+  const entrySeg = () => '<div class="seg" role="group" aria-label="愛馬の出否">' + [['出走', true], ['休養', false]].map(([t, on]) =>
+    '<button type="button" data-enter="' + on + '" class="' + (state.ownedEntered === on ? 'on' : '') + '" aria-pressed="' + (state.ownedEntered === on) + '">' + t + '</button>').join('') + '</div>';
+
+  /** 馬の紹介（スカウト・愛馬で共通）。能力は新聞と同じ S〜D 表記 */
+  function horseCard(h, extra) {
+    const skill = Data.SKILLS.find((k) => k.id === h.skill); const st = Data.STYLES[h.style];
+    return '<div class="hc"><canvas data-coat="' + h.coat + '" aria-hidden="true"></canvas><div class="hc-main"><div class="h-name">' + h.name + '</div>' +
+      '<div class="h-sub">' + h.sex + h.age + '　' + Data.COATS.find((c) => c.id === h.coat).name + (h.nicks ? '　' + h.nicks : '') + '</div>' +
+      '<div class="hc-line"><span class="style" style="background:' + st.color + '">' + h.style + '</span>' + Data.STATS.map((x) => '<span>' + x.short + ' ' + gradeHtml(grade(h.stats[x.id])) + '</span>').join('') + '</div>' +
+      '<div class="hc-line"><span>芝 ' + gradeHtml(h.apt.turf) + '</span><span>ダ ' + gradeHtml(h.apt.dirt) + '</span><span>道 ' + gradeHtml(h.apt.heavy) + '</span><span>得意 ' + h.best + 'm前後</span></div>' +
+      '<div class="h-skill">' + skill.name + '<em>　' + skill.desc + '</em></div></div>' + (extra || '') + '</div>';
+  }
+
+  function stableHtml() {
+    const h = state.owned; const info = race.info;
+    if (!h) {
+      const hall = state.hallOfFame; const price = Data.STABLE.breedPrice; const par = Math.min(parentIdx, hall.length - 1);
+      return '<h3>新馬スカウト</h3><p class="lead">1頭を選び、有馬記念まで戦います。顔ぶれはレースごとに替わります。</p>' + S.scout(state.season, state.raceSeed).map((c) =>
+        horseCard(c.horse, '<button type="button" class="btn btn-go" data-buy="' + c.slot + '"' + (canPay(c.price) ? '' : ' disabled') + '>' + (c.price ? yen(c.price) + 'で購入' : '無料で預かる<small>賞金は折半</small>') + '</button>')).join('') +
+        (hall.length ? '<h3>配合（' + yen(price) + '）</h3><div class="chips" role="group" aria-label="親にする引退馬">' + hall.map((x, i) => '<button type="button" data-parent="' + i + '" class="' + (i === par ? 'on' : '') + '" aria-pressed="' + (i === par) + '">' + x.name + '</button>').join('') + '</div>' +
+          '<div class="options">' + S.partners(state.season, state.raceSeed).map((x) => '<button type="button" data-sire="' + x.id + '"' + (canPay(price) ? '' : ' disabled') + '><b>' + x.name + '</b><span>' + x.style + '・' + x.blurb + '</span></button>').join('') + '</div>' : '');
+    }
+    const c = Data.CONDITIONS.find((x) => x.id === h.condition); const f = S.fatigueStage(h.fatigue); const own = race.horses[race.ownedIdx];
+    const dist = Data.distanceGrade(h.best, info.distance); const surf = h.apt[info.surface === '芝' ? 'turf' : 'dirt']; const free = S.canTrain(state);
+    return horseCard(h) + '<div class="hc-state"><span>調子 <b style="color:' + c.color + '">' + c.name + '</b></span><span>体調 <b class="f-' + f.id + '">' + f.name + '</b></span><span>' + recordText(h.record) + '</span></div>' +
+      '<h3>' + info.name + '</h3><div class="enter"><span>' + info.surface + ' ' + gradeHtml(surf) + '　' + info.distance + 'm ' + gradeHtml(dist) + (own && own.condition.id !== h.condition ? '　<b class="f-worn">疲れで調子落ち</b>' : '') + '</span>' + entrySeg() + '</div>' +
+      '<h3>調教' + (free ? '（1レースに1回）' : '') + '</h3>' + (free ? '<div class="options">' + Data.TRAININGS.map((t) => '<button type="button" data-train="' + t.id + '"><b>' + t.name + '</b><span>' + t.desc + '</span></button>').join('') + '</div>' : '<p class="lead">今回の調教は終わりました。続きは次のG1で。</p>') +
+      '<p class="retire"><button type="button" class="btn btn-danger' + (retireArmed ? ' armed' : '') + '" data-retire="1"' + (h.record.runs ? '' : ' disabled') + '>' + (retireArmed ? '本当に引退させる' : '引退させる') + '</button><span>' + (h.record.runs ? '殿堂に入り、配合の親になります' : 'G1に1度出走すると引退できます') + '</span></p>';
+  }
+
+  function renderStable() {
+    const d = $('dlg-stable'); const top = d.scrollTop;
+    d.innerHTML = '<div class="dlg-head"><h2 id="stable-title">厩舎</h2><p>' + (stableNote || (state.owned ? '疲れと適性を見て、勝負のG1に合わせよう' : 'あなたの夢を乗せる1頭を')) + '</p></div><div class="dlg-body">' + stableHtml() +
+      (state.hallOfFame.length ? '<h3>殿堂</h3><ul class="hall">' + state.hallOfFame.map((x) => '<li><b>' + x.name + '</b><span>第' + x.season + 'シーズン　' + recordText(x.record) + '</span></li>').reverse().join('') + '</ul>' : '') +
+      '</div><div class="dlg-foot"><span>所持金 <b>' + yen(available()) + '</b></span><button type="button" class="btn btn-sub" data-close="1" id="stable-close">出馬表へ</button></div>';
+    d.querySelectorAll('canvas[data-coat]').forEach((c) => R.drawPortrait(c, { coat: Data.COATS.find((x) => x.id === c.dataset.coat), bracket: 1, number: '★' }));
+    d.scrollTop = top;
+  }
+
+  function openStable() {
+    if (phase !== 'card') return;
+    stableNote = ''; retireArmed = false; parentIdx = state.hallOfFame.length - 1;
+    renderStable(); openDialog($('dlg-stable'), 'stable-close'); $('dlg-stable').scrollTop = 0;
+  }
+
+  function onStableClick(e) {
+    const b = e.target.closest('button'); if (!b) { if (e.target === $('dlg-stable')) closeDialog($('dlg-stable')); return; }
+    const d = b.dataset; const armed = retireArmed; retireArmed = false;
+    if (d.close) { closeDialog($('dlg-stable')); return; }
+    if (d.parent !== undefined) { parentIdx = +d.parent; A.click(); }
+    else if (d.buy !== undefined) buyHorse(+d.buy);
+    else if (d.sire) breedHorse(Math.min(parentIdx, state.hallOfFame.length - 1), d.sire);
+    else if (d.train) trainHorse(d.train);
+    else if (d.enter) setEntered(d.enter === 'true');
+    else if (d.retire) { if (armed) retireHorse(); else { retireArmed = true; stableNote = ''; } }
+    else return;
+    renderStable(); if (d.buy !== undefined || d.sire) $('dlg-stable').scrollTop = 0;
+    const same = Object.keys(d)[0]; const next = $('dlg-stable').querySelector('[data-' + same + '="' + d[same] + '"]') || $('stable-close');
+    next.focus({ preventScroll: true });
+  }
+
+  /* ================================================================== *
+   * できごと
+   * ================================================================== */
+  function showEvent() {
+    if (phase !== 'card' || !state.eventState) return;
+    const st = state.eventState; const ev = Data.EVENTS.find((x) => x.id === st.id); const d = $('dlg-info');
+    const fill = (t) => t.split('{h}').join(state.owned ? state.owned.name : '愛馬');
+    d.innerHTML = '<div class="dlg-head"><h2 id="info-title">' + ev.title + '</h2></div><div class="dlg-body event"><p>' + fill(ev.text) + '</p>' + (st.resolved
+      ? '<div class="notice"><b>' + ev.choices[st.choiceIdx].label + '</b><br>' + S.eventSummary(st, race) + '</div>'
+      : '<div class="options">' + ev.choices.map((c, i) => { const no = S.choiceBlock(state, c, available()); return '<button type="button" data-choice="' + i + '"' + (no ? ' disabled' : '') + '><b>' + c.label + (c.effect.cost ? '（' + yen(c.effect.cost) + '）' : '') + '</b><span>' + (no || hintOf(c.effect)) + '</span></button>'; }).join('') + '</div>') +
+      '</div><div class="dlg-foot"><button type="button" class="btn btn-sub" id="btn-close">' + (st.resolved ? '閉じる' : 'あとで決める') + '</button></div>';
+    $('btn-close').onclick = () => closeDialog(d);
+    d.querySelectorAll('[data-choice]').forEach((b) => { b.onclick = () => { if (chooseEvent(+b.dataset.choice)) showEvent(); else if (tabStale) closeDialog(d); }; });
+    openDialog(d, 'btn-close');
+  }
+  /** 選ぶ前に見せる、得るもの・失うものの短い目安 */
+  function hintOf(f) {
+    const t = [];
+    if (f.clue) t.push({ hot: '好気配の1頭がわかる', hotPair: '好気配を2頭に絞れる', tensePair: 'イレ込みを2頭に絞れる' }[f.clue] || '確かな情報が1つ');
+    if (f.cash) t.push('謝礼 ' + yen(f.cash));
+    if (f.condition) t.push('調子アップ');
+    if (f.gate || f.rideStart) t.push('出遅れ防止');
+    if (f.stat) t.push(Data.STATS.find((x) => x.id === f.stat).name + 'アップ');
+    if (f.pro) t.push('名手が騎乗');
+    if (f.fatigue) t.push(f.fatigue > 0 ? '少し疲れる' : '疲れが抜ける');
+    return t.join('・');
+  }
+
+  /* ================================================================== *
+   * パドック
+   * ================================================================== */
+  let paddock = null;
+  function toggleMark(i) {
+    if (phase !== 'card' || !race.horses[i]) return;
+    ui.marks = ui.marks.includes(i) ? ui.marks.filter((x) => x !== i) : ui.marks.concat(i);
+    if (ui.marks.includes(i)) ui.watchIdx = i;
+    A.click(); renderMarks();
+  }
+  function renderMarks() {
+    if (paddock) paddock.mark(ui.marks);
+    doc.querySelectorAll('#paddock-nums button').forEach((b) => { const on = ui.marks.includes(+b.dataset.mk); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    doc.querySelectorAll('#entries [data-mark]').forEach((x) => { x.innerHTML = markHtml(+x.dataset.mark); });
+    renderSlip();
+  }
+  function openPaddock() {
+    if (phase !== 'card') return;
+    stopPaddock();
+    $('paddock-nums').innerHTML = race.horses.map((h) => '<button type="button" data-mk="' + h.idx + '" aria-label="' + h.number + '番 ' + h.name + 'を注目馬にする">' + num(h.idx) + '<small>' + h.name + '</small></button>').join('');
+    openDialog($('dlg-paddock'), 'paddock-close');
+    paddock = R.createPaddock($('paddock-canvas'), { onPick: toggleMark });
+    if (paddock) paddock.start(race);
+    renderMarks();
+  }
+  function stopPaddock() { if (paddock) { paddock.destroy(); paddock = null; } }
+  function closePaddock() { stopPaddock(); closeDialog($('dlg-paddock')); }
 
   function openDialog(d, focusId) {
     if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
@@ -816,7 +1068,8 @@
     $('entries').addEventListener('click', (e) => { const tr = e.target.closest('tr'); if (tr) togglePick(+tr.dataset.i); });
     $('slip').addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b || phase !== 'card') return; const d = b.dataset;
-      if (d.mode) { ui.mode = d.mode === 'ride' ? 'ride' : 'watch'; A.click(); renderSlip(); }
+      if (d.enter) { setEntered(d.enter === 'true'); refocus('[data-enter="' + d.enter + '"]'); }
+      else if (d.mode) { ui.mode = d.mode === 'ride' ? 'ride' : 'watch'; A.click(); renderSlip(); }
       else if (d.ride !== undefined) { ui.rideIdx = +d.ride; A.click(); renderSlip(); refocus('[data-ride="' + d.ride + '"]'); }
       else if (d.type) { A.click(); setType(d.type); refocus('[data-type="' + d.type + '"]'); }
       else if (d.pick !== undefined) { togglePick(+d.pick, d.slot === undefined ? undefined : +d.slot); refocus('[data-pick="' + d.pick + '"]' + (d.slot === undefined ? '' : '[data-slot="' + d.slot + '"]')); }
@@ -847,6 +1100,12 @@
     $('btn-mute').addEventListener('click', () => { if (!checkFresh()) return; state.muted = A.setMuted(!state.muted); save(); renderHeader(); if (!state.muted) A.click(); if (phase === 'racing') $('btn-mute').blur(); });
     root.addEventListener('storage', (e) => { if (e.key === KEY || e.key === null) { if (e.newValue === null || storedRev() > state.rev) markStale(); } });
     $('banner-close').addEventListener('click', hideBanner);
+    $('btn-paddock').addEventListener('click', openPaddock); $('btn-stable').addEventListener('click', openStable); $('btn-event').addEventListener('click', showEvent);
+    $('dlg-stable').addEventListener('click', onStableClick);
+    $('paddock-close').addEventListener('click', closePaddock);
+    $('paddock-nums').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) toggleMark(+b.dataset.mk); });
+    $('dlg-paddock').addEventListener('click', (e) => { if (e.target === $('dlg-paddock')) closePaddock(); });
+    $('dlg-paddock').addEventListener('close', stopPaddock);   // Esc で閉じたときも描画を止める
     $('btn-stats').addEventListener('click', showStats); $('btn-help').addEventListener('click', showHelp);
     $('dlg-result').addEventListener('cancel', (e) => e.preventDefault());
     $('dlg-info').addEventListener('click', (e) => { if (e.target === $('dlg-info')) closeDialog($('dlg-info')); });
@@ -868,6 +1127,7 @@
 
   root.KeibaApp = {
     init, sanitize, startRace, addTicket, setType, togglePick, skipRace, nextRace, resetAll, command,
+    buyHorse, breedHorse, trainHorse, setEntered, retireHorse, chooseEvent, openStable, showEvent, openPaddock, closePaddock, toggleMark,
     getState: () => JSON.parse(JSON.stringify(state)), getPhase: () => phase, getRace: () => race, getRun: () => run, ui
   };
 

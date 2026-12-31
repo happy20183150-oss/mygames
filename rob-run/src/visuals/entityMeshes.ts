@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY_LAYOUT, buildStaticColliders } from '../world/cityLayout';
 import type {
   AABB,
@@ -11,12 +12,11 @@ import type {
   PlayerState,
   SecurityCameraState,
   SmokeCloudState,
-  VehicleKind,
   VehicleState,
   WeaponId
 } from '../types/contracts';
 import { visualGroundY } from './cityBuilder';
-import { MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildSmg, buildSuppressor, clamp01, damp } from './materials';
+import { MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildRifle, buildShotgun, buildSmg, buildSuppressor, clamp01, damp } from './materials';
 
 /** Map the entity layer is currently drawing; decides which ground profile rigs stand on. */
 let activeMap: MapId = 'home';
@@ -133,6 +133,8 @@ class HumanRig {
   readonly kneeR = new THREE.Group();
   readonly hand = new THREE.Group();
   readonly headMesh: THREE.Mesh;
+  private readonly meshes: THREE.Mesh[] = [];
+  private casting = true;
   private phase = Math.random() * 6;
   private crouch = 0;
   private lastX = NaN;
@@ -144,6 +146,7 @@ class HumanRig {
       const m = new THREE.Mesh(g, mat);
       m.castShadow = true;
       m.receiveShadow = true;
+      this.meshes.push(m);
       return m;
     };
     this.root.add(this.body);
@@ -170,6 +173,13 @@ class HumanRig {
       knee.add(mesh(geo.shin));
       this.body.add(leg);
     }
+  }
+
+  /** Distant rigs skip the shadow pass, where a dozen tiny limbs cost as much as a building. */
+  castShadows(on: boolean): void {
+    if (on === this.casting) return;
+    this.casting = on;
+    for (const m of this.meshes) m.castShadow = on;
   }
 
   /** Places the rig and animates locomotion. Arms are left for the caller to pose. */
@@ -240,8 +250,17 @@ class HumanRig {
 /* Weapons                                                             */
 /* ------------------------------------------------------------------ */
 
-const MUZZLE_Z: Record<WeaponId, number> = { none: 0, pistol: -0.2, smg: -0.47 };
-const BORE_Y = 0.058;
+type GunId = Exclude<WeaponId, 'none'>;
+const GUNS: readonly GunId[] = ['pistol', 'smg', 'shotgun', 'rifle'];
+const MUZZLE_Z: Record<WeaponId, number> = { none: 0, pistol: -0.2, smg: -0.47, shotgun: -0.773, rifle: -0.683 };
+const BORE_Y: Record<WeaponId, number> = { none: 0.058, pistol: 0.058, smg: 0.058, shotgun: 0.07, rifle: 0.062 };
+/** First-person feel: sight line height, kick, and where the support hand holds the gun. */
+const HANDLING: Record<GunId, { sight: number; kick: number; hand: [number, number] }> = {
+  pistol: { sight: -0.09, kick: 1, hand: [-0.062, -0.005] },
+  smg: { sight: -0.136, kick: 0.55, hand: [-0.02, -0.29] },
+  shotgun: { sight: -0.105, kick: 1.5, hand: [-0.012, -0.36] },
+  rifle: { sight: -0.138, kick: 0.5, hand: [0.012, -0.36] }
+};
 const muzzleOffset = (weapon: WeaponId, suppressed: boolean): number => MUZZLE_Z[weapon] - (suppressed ? SUPPRESSOR_LENGTH : 0);
 
 /* ------------------------------------------------------------------ */
@@ -369,12 +388,70 @@ const CIV_LOOK = (v: number): HumanLook => {
   };
 };
 
+const RAIDER_LOOK = (v: number): HumanLook => ({
+  key: `raider:${v % 3}`,
+  skin: SKINS[(v * 2) % SKINS.length],
+  hair: 0x111111,
+  top: [0x1c1e24, 0x23221f, 0x1a2420][v % 3],
+  under: 0x101114,
+  sleeve: [0x1c1e24, 0x23221f, 0x1a2420][v % 3],
+  pants: [0x2b2d26, 0x1a1c22, 0x2c2622][v % 3],
+  shoes: 0x0d0e10,
+  dressTorso: (pb) => {
+    // Hood bunched at the neck, plate carrier with mag pouches, crimson armband
+    pb.sphere([0x1c1e24, 0x23221f, 0x1a2420][v % 3], 0, 0.57, 0.07, 0.13, 1.15, 0.75, 0.95, 14);
+    pb.box(0x2e3328, 0, 0.33, 0, 0.35, 0.3, 0.33);
+    pb.box(0x3a4032, 0, 0.42, -0.172, 0.24, 0.1, 0.02);
+    for (let i = -1; i <= 1; i++) pb.box(0x20241c, i * 0.095, 0.25, -0.18, 0.078, 0.13, 0.045);
+    for (const s of [-1, 1]) pb.box(0x2e3328, s * 0.11, 0.51, 0, 0.06, 0.05, 0.27);
+    pb.box(0x0c0d0f, 0, 0.075, 0, 0.35, 0.055, 0.245);
+    pb.box(0x0c0d0f, 0.18, 0.0, -0.02, 0.05, 0.14, 0.1);
+    pb.box(0x20241c, 0, 0.33, 0.2, 0.26, 0.28, 0.1);
+  },
+  dressHead: (pb) => {
+    const red = 0xa3101c;
+    pb.sphere(red, 0, 0.186, 0.004, 0.137, 0.93, 1.13, 1, 16);
+    pb.sphere(red, 0, 0.115, -0.03, 0.092, 0.98, 0.82, 1, 12);
+    pb.cyl(red, 0, 0.035, 0.004, 0.072, 0.084, 0.12, 12);
+    pb.box(0x0b0b0d, 0, 0.198, -0.124, 0.17, 0.042, 0.03);
+    for (const s of [-1, 1]) pb.sphere(0xffffff, s * 0.045, 0.198, -0.14, 0.014, 1.2, 0.7, 0.5, 8);
+    pb.box(0x5d0810, 0, 0.112, -0.12, 0.06, 0.012, 0.012);
+  }
+});
+
+const DEALER_LOOK = (v: number): HumanLook => ({
+  key: `dealer:${v % 5}`,
+  skin: SKINS[(v + 1) % SKINS.length],
+  hair: HAIRS[(v * 3) % HAIRS.length],
+  longHair: v % 2 === 1,
+  top: 0xfbfaf6,
+  under: 0xfbfaf6,
+  sleeve: 0xfbfaf6,
+  pants: 0x121317,
+  shoes: 0x0a0a0c,
+  dressTorso: (pb) => {
+    // Black vest cut low over a crisp shirt, gold buttons, bow tie
+    pb.cyl(0x121317, 0, 0.23, 0, 0.192, 0.17, 0.3, 14);
+    for (const s of [-1, 1]) {
+      pb.box(0x121317, s * 0.115, 0.44, -0.12, 0.09, 0.2, 0.08, { rz: s * 0.28 });
+      pb.box(0x121317, s * 0.115, 0.44, 0.1, 0.12, 0.2, 0.09);
+      pb.box(0xa3101c, s * 0.042, 0.545, -0.112, 0.062, 0.044, 0.024, { rz: s * 0.18 });
+      pb.box(0xfbfaf6, s * 0.05, 0.585, -0.055, 0.07, 0.035, 0.05, { rz: s * 0.3 });
+    }
+    pb.box(0x7d0b15, 0, 0.545, -0.118, 0.022, 0.028, 0.026);
+    for (let i = 0; i < 3; i++) pb.sphere(0xe0b04a, 0, 0.16 + i * 0.075, -0.188, 0.011, 1, 1, 0.6, 8);
+    pb.box(0xe0b04a, 0.1, 0.36, -0.178, 0.07, 0.028, 0.012);
+  }
+});
+
 function lookFor(n: NpcState): HumanLook {
   const v = Math.abs(Math.floor(n.variant));
   const roleLook: Record<NpcRole, () => HumanLook> = {
     police: () => COP_LOOK(v),
     clerk: () => CLERK_LOOK(v, n.buildingId),
-    civilian: () => CIV_LOOK(v)
+    civilian: () => CIV_LOOK(v),
+    raider: () => RAIDER_LOOK(v),
+    dealer: () => DEALER_LOOK(v)
   };
   return roleLook[n.role]();
 }
@@ -412,17 +489,27 @@ function polygon(points: Array<[number, number]>): THREE.Shape {
 }
 
 /** Factory-worn sedan → sport coupe → widebody turbo, plus the cruiser. */
-type CarStyle = 'sedan' | 'coupe' | 'widebody' | 'police';
+type TrafficStyle = 'saloon' | 'hatch' | 'suv';
+type CarStyle = 'sedan' | 'coupe' | 'widebody' | 'super' | 'police' | TrafficStyle;
 type WheelKind = 'steel' | 'alloy' | 'sport';
 
+const TRAFFIC: readonly TrafficStyle[] = ['saloon', 'hatch', 'suv'];
+const isTraffic = (s: CarStyle): s is TrafficStyle => (TRAFFIC as readonly string[]).includes(s);
+/** Same id, same body: cheap hash instead of extra simulation state. */
+const trafficStyle = (id: string): TrafficStyle => TRAFFIC[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % TRAFFIC.length];
+
 const styleOf = (v: VehicleState): CarStyle =>
-  v.kind === 'police' ? 'police' : v.tuning.engineTier === 2 ? 'widebody' : v.tuning.engineTier === 1 ? 'coupe' : 'sedan';
+  v.kind === 'police' ? 'police' : v.kind === 'civilian' ? trafficStyle(v.id) : v.tuning.isSupercar ? 'super' : v.tuning.engineTier === 2 ? 'widebody' : v.tuning.engineTier === 1 ? 'coupe' : 'sedan';
 
 const COUPE_LINE: Array<[number, number]> = [[-2.3, 0.4], [-2.33, 0.62], [-2.18, 0.79], [-1.5, 0.87], [-0.78, 0.93], [1.4, 0.98], [2.14, 0.99], [2.3, 0.84], [2.3, 0.42]];
 const UPPER_LINE: Record<CarStyle, Array<[number, number]>> = {
   sedan: [[-2.26, 0.4], [-2.28, 0.66], [-2.2, 0.86], [-1.5, 0.94], [-0.92, 0.98], [1.42, 0.99], [2.18, 0.97], [2.27, 0.84], [2.26, 0.42]],
   coupe: COUPE_LINE,
   widebody: COUPE_LINE,
+  super: [[-2.36, 0.3], [-2.44, 0.42], [-2.22, 0.62], [-1.86, 0.83], [-1.42, 0.86], [-0.96, 0.86], [0.8, 0.9], [1.4, 0.98], [2.12, 0.97], [2.36, 0.88], [2.3, 0.36]],
+  saloon: [[-2.28, 0.4], [-2.33, 0.62], [-2.18, 0.82], [-1.5, 0.92], [-0.95, 0.97], [1.4, 1.01], [2.1, 1.0], [2.28, 0.86], [2.28, 0.42]],
+  hatch: [[-2.16, 0.4], [-2.2, 0.64], [-2.05, 0.84], [-1.5, 0.95], [-1.0, 1.0], [1.4, 1.03], [1.98, 1.03], [2.1, 0.9], [2.1, 0.42]],
+  suv: [[-2.26, 0.44], [-2.31, 0.76], [-2.2, 1.0], [-1.5, 1.08], [-0.98, 1.1], [1.4, 1.13], [2.16, 1.13], [2.26, 0.98], [2.26, 0.46]],
   police: [[-2.3, 0.4], [-2.34, 0.68], [-2.2, 0.85], [-1.5, 0.95], [-0.92, 1.0], [1.45, 1.03], [2.16, 1.02], [2.32, 0.9], [2.32, 0.42]]
 };
 
@@ -441,6 +528,10 @@ const CABIN: Record<CarStyle, Greenhouse> = {
   sedan: { cowl: -0.88, cowlY: 0.97, roofF: -0.22, roofR: 0.94, roofY: 1.45, tail: 1.5, tailY: 0.98, w: 1.54 },
   coupe: COUPE_CABIN,
   widebody: COUPE_CABIN,
+  super: { cowl: -1.0, cowlY: 0.86, roofF: 0.02, roofR: 0.46, roofY: 1.2, tail: 1.78, tailY: 0.97, w: 1.42 },
+  saloon: { cowl: -0.92, cowlY: 0.96, roofF: -0.12, roofR: 0.84, roofY: 1.42, tail: 1.68, tailY: 1.0, w: 1.55 },
+  hatch: { cowl: -0.98, cowlY: 0.99, roofF: -0.24, roofR: 1.42, roofY: 1.5, tail: 1.98, tailY: 1.03, w: 1.56 },
+  suv: { cowl: -0.94, cowlY: 1.09, roofF: -0.3, roofR: 1.66, roofY: 1.72, tail: 2.12, tailY: 1.13, w: 1.6 },
   police: { cowl: -0.9, cowlY: 0.99, roofF: -0.2, roofR: 0.92, roofY: 1.47, tail: 1.62, tailY: 1.02, w: 1.56 }
 };
 
@@ -451,6 +542,9 @@ const SEAT_X = -0.37;
 const CRIMSON = 0xb5121f;
 const CREAM = 0xf6ead0;
 const GOLD = 0xe0b04a;
+/** Exotic: pearlescent violet over exposed carbon, lit from below. */
+const EXOTIC = 0x5a1fc4;
+const UNDERGLOW = 0xff2fb4;
 
 function bodyShape(style: CarStyle): THREE.Shape {
   const s = new THREE.Shape();
@@ -503,7 +597,10 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   const sport = style === 'coupe' || wide;
   const sedan = style === 'sedan';
   const police = style === 'police';
-  const paint = sport ? CRIMSON : police ? 0x14171c : 0xcdb68c;
+  const exotic = style === 'super';
+  const traffic = isTraffic(style);
+  // Traffic is modelled in white; the material multiplies in each car's own colour
+  const paint = exotic ? EXOTIC : traffic ? 0xffffff : sport ? CRIMSON : police ? 0x14171c : 0xcdb68c;
   const trim = 0x101215;
   const pb = new PartBuilder();
   const bright = new PartBuilder();
@@ -514,7 +611,7 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   const glass = new PartBuilder();
   glass.add(extrudeProfile(polygon([[g.cowl, g.cowlY - 0.05], [g.roofF, g.roofY], [g.roofR, g.roofY], [g.tail, g.tailY - 0.05]]), g.w, 0.05), 0xffffff);
   // Roof skin, pillars
-  const roofColor = police ? 0xf1f3f5 : paint;
+  const roofColor = police ? 0xf1f3f5 : exotic ? 0x15181d : paint;
   pb.add(extrudeProfile(polygon([[g.roofF - 0.09, g.roofY - 0.05], [g.roofF + 0.04, g.roofY + 0.045], [g.roofR - 0.05, g.roofY + 0.045], [g.roofR + 0.12, g.roofY - 0.05]]), g.w + 0.02, 0.03), roofColor);
   const chrome = sedan ? 0xa9aaa6 : 0xe6eaed;
   for (const s of [-1, 1]) {
@@ -543,13 +640,13 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   const bumper = sedan ? 0x9d9f9b : trim;
   (sedan ? bright : pb).box(bumper, 0, 0.4, -2.3, W - 0.2, 0.16, 0.12);
   (sedan ? bright : pb).box(bumper, 0, 0.4, 2.29, W - 0.2, 0.16, 0.12);
-  pb.box(0x07080a, 0, 0.62, -2.315, sedan ? 1.0 : 1.2, 0.17, 0.05);
-  for (let i = 0; i < 3; i++) bright.box(chrome, 0, 0.56 + i * 0.055, -2.345, sedan ? 0.98 : 1.18, 0.014, 0.022);
+  if (!exotic) pb.box(0x07080a, 0, 0.62, style === 'hatch' ? -2.19 : -2.315, sedan ? 1.0 : 1.2, 0.17, 0.05);
+  if (!exotic && style !== 'hatch') for (let i = 0; i < 3; i++) bright.box(chrome, 0, 0.56 + i * 0.055, -2.345, sedan ? 0.98 : 1.18, 0.014, 0.022);
   for (const s of [-1, 1]) {
     // Bright beltline moulding and headlamp bezels catch the low sun
-    if (!police) bright.box(chrome, s * (g.w / 2 + 0.03), g.cowlY + 0.01, (g.cowl + g.tail) / 2, 0.018, 0.018, g.tail - g.cowl - 0.2);
+    if (!police && !exotic) bright.box(chrome, s * (g.w / 2 + 0.03), g.cowlY + 0.01, (g.cowl + g.tail) / 2, 0.018, 0.018, g.tail - g.cowl - 0.2);
     if (sedan) for (const o of [0.6, 0.82]) bright.add(new THREE.TorusGeometry(0.095, 0.014, 6, 20), chrome, s * o, 0.67, -2.325);
-    else for (const y of [0.56, 0.72]) bright.box(chrome, s * 0.76, y, -2.32, 0.33, 0.014, 0.06);
+    else if (!exotic && !traffic) for (const y of [0.56, 0.72]) bright.box(chrome, s * 0.76, y, -2.32, 0.33, 0.014, 0.06);
   }
   pb.box(0xf3ead2, 0, 0.56, 2.32, 0.46, 0.16, 0.03);
   // Cabin interior: seats, dash, wheel
@@ -566,11 +663,20 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   const tail = new PartBuilder();
   for (const s of [-1, 1]) {
     if (sedan) for (const o of [0.6, 0.82]) head.cyl(0xffffff, s * o, 0.67, -2.3, 0.088, 0.088, 0.06, 18, { rx: Math.PI / 2 });
-    else {
+    else if (exotic) {
+      // Slim blades raked back over the wings
+      head.box(0xffffff, s * 0.68, 0.675, -2.13, 0.4, 0.035, 0.07, { ry: -s * 0.4, rx: 0.7 });
+      head.box(0xffffff, s * 0.84, 0.56, -2.24, 0.05, 0.2, 0.05, { rx: 0.5 });
+    } else if (traffic) {
+      const y = style === 'suv' ? 0.82 : 0.68;
+      head.box(0xffffff, s * 0.76, y, style === 'hatch' ? -2.17 : -2.29, 0.32, style === 'saloon' ? 0.11 : 0.16, 0.08);
+    } else {
       head.box(0xffffff, s * 0.76, 0.64, -2.315, 0.3, 0.14, 0.06);
       head.box(0xffffff, s * 0.7, 0.4, -2.365, 0.16, 0.06, 0.02);
     }
-    if (sport) for (let i = 0; i < 3; i++) tail.box(0xffffff, s * (0.42 + i * 0.17), 0.75, 2.3, 0.13, 0.14, 0.05);
+    if (exotic) tail.box(0xffffff, s * 0.47, 0.8, 2.34, 0.9, 0.035, 0.05);
+    else if (style === 'hatch' || style === 'suv') tail.box(0xffffff, s * 0.83, style === 'suv' ? 1.0 : 0.92, style === 'suv' ? 2.25 : 2.1, 0.16, 0.34, 0.06);
+    else if (sport) for (let i = 0; i < 3; i++) tail.box(0xffffff, s * (0.42 + i * 0.17), 0.75, 2.3, 0.13, 0.14, 0.05);
     else tail.box(0xffffff, s * (sedan ? 0.8 : 0.74), sedan ? 0.72 : 0.78, sedan ? 2.265 : 2.32, sedan ? 0.2 : 0.36, sedan ? 0.24 : 0.15, 0.05);
   }
 
@@ -655,6 +761,49 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
     }
     const glow = new PartBuilder();
     for (const s of [-1, 1]) glow.cyl(0xffffff, s * 0.5, 0.33, 2.555, 0.082, 0.082, 0.02, 18, { rx: Math.PI / 2 });
+    out.exhaustGlow = glow.build();
+  }
+  if (traffic) {
+    pb.box(trim, 0, 0.3, 0, W + 0.02, 0.1, 1.86);
+    for (const s of [-1, 1]) {
+      bright.cyl(chrome, s * 0.6, 0.29, 2.24, 0.045, 0.045, 0.16, 12, { rx: Math.PI / 2 });
+      if (style === 'suv') bright.box(chrome, s * 0.66, g.roofY + 0.09, 0.7, 0.04, 0.04, 1.8);
+    }
+    if (style === 'suv') for (const z of [0.1, 1.2]) bright.box(chrome, 0, g.roofY + 0.09, z, 1.32, 0.03, 0.05);
+    if (style === 'hatch') pb.box(0xffffff, 0, g.roofY + 0.02, g.roofR + 0.16, g.w - 0.1, 0.04, 0.26, { rx: 0.12 });
+  }
+  if (exotic) {
+    const carbon = 0x15181d;
+    const glow = new PartBuilder();
+    for (const s of [-1, 1]) {
+      // Muscular haunches over both axles
+      for (const axle of [FRONT_AXLE, REAR_AXLE]) pb.add(extrudeProfile(archShape(axle, 0.42, axle > 0 ? 0.6 : 0.54), 0.24, 0.04), paint, s * (W / 2 + 0.02), 0, 0);
+      pb.box(carbon, s * (W / 2 + 0.03), 0.2, 0, 0.2, 0.06, 1.9);
+      // Side intakes ahead of the rear wheel, dive planes, bonnet vents
+      pb.box(0x050607, s * (W / 2 + 0.004), 0.62, 0.82, 0.02, 0.24, 0.26, { rx: 0.35 });
+      pb.box(carbon, s * (W / 2 + 0.03), 0.62, 0.7, 0.05, 0.32, 0.03, { rx: 0.35 });
+      pb.box(carbon, s * 0.88, 0.42, -2.34, 0.26, 0.02, 0.24, { rz: s * 0.3 });
+      pb.box(0x050607, s * 0.4, 0.862, -1.3, 0.26, 0.02, 0.4, { ry: s * 0.2 });
+      pb.box(0x050607, s * 0.55, 0.42, -2.37, 0.5, 0.15, 0.1);
+      // Swan-neck stanchions carry the wing from above
+      pb.box(carbon, s * 0.52, 1.26, 2.06, 0.035, 0.6, 0.16, { rx: -0.2 });
+      pb.box(paint, s * 1.0, 1.52, 2.2, 0.03, 0.26, 0.56);
+      glow.box(0xffffff, s * (W / 2 - 0.02), 0.155, 0, 0.05, 0.03, 1.86);
+    }
+    pb.box(carbon, 0, 1.54, 2.2, 2.0, 0.07, 0.46, { rx: 0.2 });
+    pb.box(0xff2fb4, 0, 1.54, 2.42, 1.98, 0.035, 0.03);
+    pb.box(carbon, 0, 0.275, -2.3, W + 0.04, 0.045, 0.36);
+    pb.box(carbon, 0, 0.34, 2.3, W - 0.3, 0.26, 0.16);
+    for (let i = 0; i < 7; i++) pb.box(0x050607, (i - 3) * 0.22, 0.26, 2.4, 0.02, 0.18, 0.26);
+    // Louvred engine cover and roof scoop
+    for (let i = 0; i < 5; i++) pb.box(carbon, 0, 1.15 - i * 0.045, 0.74 + i * 0.2, 1.06, 0.02, 0.16, { rx: 0.05 });
+    pb.box(carbon, 0, 1.27, 0.3, 0.34, 0.1, 0.5, { rx: 0.06 });
+    for (const x of [-0.11, 0.11]) {
+      bright.cyl(0xc9d1d8, x, 0.56, 2.4, 0.075, 0.075, 0.18, 18, { rx: Math.PI / 2 });
+      glow.cyl(0xffffff, x, 0.56, 2.485, 0.056, 0.056, 0.02, 16, { rx: Math.PI / 2 });
+    }
+    glow.box(0xffffff, 0, 0.155, -2.2, 1.5, 0.03, 0.04);
+    glow.box(0xffffff, 0, 0.155, 2.2, 1.5, 0.03, 0.04);
     out.exhaustGlow = glow.build();
   }
   if (police) {
@@ -834,6 +983,10 @@ class VehicleView {
   private readonly exhaust: THREE.Mesh;
   private readonly glowMat: THREE.MeshStandardMaterial;
   private readonly drivers: { player: DriverBust | null; officer: DriverBust | null } = { player: null, officer: null };
+  private readonly beam: THREE.Mesh;
+  private readonly underglow: THREE.Mesh;
+  private readonly casters: THREE.Mesh[] = [];
+  private casting = true;
   private style: CarStyle;
   private build = '';
   private spin = 0;
@@ -853,6 +1006,7 @@ class VehicleView {
       const mesh = new THREE.Mesh(g, m);
       mesh.castShadow = cast;
       mesh.receiveShadow = true;
+      if (cast) this.casters.push(mesh);
       parent.add(mesh);
       return mesh;
     };
@@ -886,6 +1040,7 @@ class VehicleView {
       pivot.position.set(x * 0.85, WHEEL_R, z);
       const wheel = new THREE.Mesh(kit.wheel('alloy'), kit.lib.wheel());
       wheel.castShadow = true;
+      this.casters.push(wheel);
       const caliper = new THREE.Mesh(kit.geo('caliper', buildCaliper), kit.lib.painted(0.35, 0.3));
       pivot.add(wheel, caliper);
       this.root.add(pivot);
@@ -894,11 +1049,20 @@ class VehicleView {
       this.pivots.push(pivot);
       if (z === FRONT_AXLE) this.steer.push(pivot);
     }
-    this.fit(v.tuning);
+    // Light spilled on the road: additive cards, so no car ever needs a real lamp
+    const card = (key: string, w: number, d: number, z: number, m: THREE.Material): THREE.Mesh => {
+      const mesh = new THREE.Mesh(kit.geo(key, () => new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).translate(0, 0.07, z)), m);
+      mesh.renderOrder = 2;
+      this.root.add(mesh);
+      return mesh;
+    };
+    this.beam = card('headlight-pool', 6.4, 15, -8.6, kit.lib.streetPool(0xffe6bc, 0.42));
+    this.underglow = card('underglow-pool', 4.8, 7.6, 0, kit.lib.material('underglow', () => kit.lib.nightGlow(kit.lib.lightPool(UNDERGLOW, 0.001).clone(), 0.3, 0.95)));
+    this.fit(v.tuning, v.colorHex);
   }
 
   /** Swaps shared geometry whenever the garage changes this car's build. */
-  private fit(tuning: CarTuningState): void {
+  private fit(tuning: CarTuningState, colorHex: number | undefined): void {
     const build = `${this.style}:${tuning.hasChassis}:${tuning.hasTires}`;
     if (build === this.build) return;
     this.build = build;
@@ -907,15 +1071,17 @@ class VehicleView {
     // The starter beater stays sun-faded and dull; everything above it wears real lacquer
     const { lib } = this.kit;
     const sedan = this.style === 'sedan';
-    const finish = sedan ? lib.painted(0.74, 0.04) : this.style === 'police' ? lib.carPaint(0.4, 0.18) : lib.carPaint(0.32, 0.45);
+    const finish = isTraffic(this.style) ? lib.trafficPaint(colorHex ?? 0xe2e8f0) : sedan ? lib.painted(0.74, 0.04) : this.style === 'police' ? lib.carPaint(0.4, 0.18) : lib.carPaint(0.32, 0.45);
     this.parts.chrome.material = lib.chrome(sedan ? 0.46 : 0.12);
     this.parts.body.material = this.parts.door.material = finish;
-    this.exhaust.visible = this.style === 'widebody';
+    this.exhaust.visible = geo.exhaustGlow !== undefined;
+    if (geo.exhaustGlow) this.exhaust.geometry = geo.exhaustGlow;
+    this.underglow.visible = this.style === 'super';
     this.armor.visible = tuning.hasChassis;
-    const wheel = this.kit.wheel(tuning.hasTires ? 'sport' : this.style === 'sedan' ? 'steel' : 'alloy');
-    const track = 0.85 + (tuning.hasTires ? 0.02 : 0) + (this.style === 'widebody' ? 0.1 : 0);
+    const wheel = this.kit.wheel(tuning.hasTires || this.style === 'super' ? 'sport' : this.style === 'sedan' ? 'steel' : 'alloy');
+    const track = 0.85 + (tuning.hasTires ? 0.02 : 0) + (this.style === 'widebody' || this.style === 'super' ? 0.1 : 0);
     this.wheels.forEach((w) => (w.geometry = wheel));
-    this.calipers.forEach((c) => (c.visible = tuning.hasTires));
+    this.calipers.forEach((c) => (c.visible = tuning.hasTires || this.style === 'super'));
     this.pivots.forEach((p) => (p.position.x = Math.sign(p.position.x) * track));
     // Seated height follows the roof line so nobody's head pokes through
     for (const d of [this.drivers.player, this.drivers.officer]) d?.root.position.set(SEAT_X, this.seatY(), 0.3);
@@ -929,7 +1095,7 @@ class VehicleView {
     let bust = this.drivers[slot];
     if (!bust) {
       if (!visible) return;
-      bust = new DriverBust(this.kit, slot === 'player' ? PLAYER_LOOK : COP_LOOK(Math.floor(this.phase * 3)), slot === 'player');
+      bust = new DriverBust(this.kit, slot === 'player' ? PLAYER_LOOK : v.kind === 'civilian' ? CIV_LOOK(Math.floor(this.phase * 40)) : COP_LOOK(Math.floor(this.phase * 3)), slot === 'player');
       bust.root.position.set(SEAT_X, this.seatY(), 0.3);
       this.drivers[slot] = bust;
       this.chassis.add(bust.root);
@@ -938,15 +1104,25 @@ class VehicleView {
     if (visible) bust.update(v.steerAngle, p.isMasked, dt);
   }
 
-  update(v: VehicleState, p: PlayerState, t: number, dt: number): void {
+  update(v: VehicleState, p: PlayerState, t: number, dt: number, night: number, distance: number): void {
+    // Traffic across town is behind buildings and haze anyway
+    this.root.visible = v.kind !== 'civilian' || distance < 190;
+    if (!this.root.visible) return;
+    const cast = distance < 70;
+    if (cast !== this.casting) {
+      this.casting = cast;
+      for (const m of this.casters) m.castShadow = cast;
+    }
     this.style = styleOf(v);
-    this.fit(v.tuning);
+    this.fit(v.tuning, v.colorHex);
     const target = groundAt(v.pos.x, v.pos.z);
     this.groundY = this.groundY === null || Math.abs(this.groundY - target) > 1 ? target : damp(this.groundY, target, 14, dt);
     this.root.position.set(v.pos.x, v.pos.y + this.groundY, v.pos.z);
     this.root.rotation.y = v.yaw;
 
-    const occupied = v.occupantDriverId !== null;
+    // Ambient drivers are implied by the car kind
+    const occupied = v.occupantDriverId !== null || v.kind === 'civilian';
+    this.beam.visible = occupied && night > 0.05 && distance < 120;
     const accel = dt > 0 ? (v.speed - this.lastSpeed) / dt : 0;
     this.lastSpeed = v.speed;
     this.pitch = damp(this.pitch, THREE.MathUtils.clamp(accel * 0.0026, -0.045, 0.045), 7, dt);
@@ -964,20 +1140,23 @@ class VehicleView {
 
     const braking = occupied && (accel < -7 || v.drifting) && Math.abs(v.speed) > 0.6;
     this.brake = damp(this.brake, braking ? 1 : 0, 18, dt);
-    this.tailMat.emissiveIntensity = (occupied ? 0.9 : 0.15) + this.brake * 3;
-    this.headMat.emissiveIntensity = damp(this.headMat.emissiveIntensity, occupied ? (this.style === 'sedan' ? 1.9 : 3) : 0.35, 9, dt);
+    this.tailMat.emissiveIntensity = (occupied ? 0.9 + night * 1.2 : 0.15) + this.brake * 3;
+    this.headMat.emissiveIntensity = damp(this.headMat.emissiveIntensity, occupied ? (this.style === 'sedan' ? 1.9 : isTraffic(this.style) ? 0.9 : 3) + night * 5 : 0.35, 9, dt);
     if (this.redMat && this.blueMat) {
       const cycle = (t * 2.6 + this.phase) % 1;
-      const strobe = Math.sin(t * 52) > -0.3 ? 1 : 0.25;
+      const strobe = (Math.sin(t * 52) > -0.3 ? 1 : 0.25) * (1 + night * 0.6);
       this.redMat.emissiveIntensity = v.sirenOn ? (cycle < 0.5 ? 4.6 * strobe : 0.15) : 0.25;
       this.blueMat.emissiveIntensity = v.sirenOn ? (cycle < 0.5 ? 0.15 : 8 * strobe) : 0.25;
     }
-    if (this.exhaust.visible) {
+    if (this.style === 'super') {
+      this.glowMat.emissive.setHex(v.boosting ? 0x4a7bff : UNDERGLOW);
+      this.glowMat.emissiveIntensity = (v.boosting ? 5 : 2.4) + night * 2 + Math.sin(t * 2.4) * 0.3;
+    } else if (this.exhaust.visible) {
       this.glowMat.emissiveIntensity = v.boosting ? 3.2 + Math.sin(t * 60) * 0.8 : occupied ? 2.2 + Math.sin(t * 9) * 0.5 : 1.1;
       this.glowMat.emissive.setHex(v.boosting ? 0x1c62ff : 0xff5a10);
     }
     this.seat('player', v.occupantDriverId === 'player', v, p, dt);
-    this.seat('officer', occupied && v.occupantDriverId !== 'player', v, p, dt);
+    this.seat('officer', occupied && v.occupantDriverId !== 'player' && distance < 45, v, p, dt);
   }
 
   dispose(): void {
@@ -1035,7 +1214,25 @@ class EntityKit {
     buildHair(pb, PLAYER_LOOK);
     return pb.build();
   });
-  weapon = (id: 'pistol' | 'smg'): THREE.BufferGeometry => this.geo(id, id === 'pistol' ? buildPistol : buildSmg);
+  weapon = (id: GunId): THREE.BufferGeometry => this.geo(id, { pistol: buildPistol, smg: buildSmg, shotgun: buildShotgun, rifle: buildRifle }[id]);
+
+  /** Whole figure welded into one mesh, mid-stride, for people too far off to see their legs move. */
+  statue(look: HumanLook): THREE.BufferGeometry {
+    return this.geo(`far:${look.key}`, () => {
+      const g = this.human(look);
+      const limb = (src: THREE.BufferGeometry, x: number, y: number, rx = 0): THREE.BufferGeometry => src.clone().rotateX(rx).translate(x, y, 0);
+      const swung = (src: THREE.BufferGeometry, x: number, y: number, rx: number, drop: number): THREE.BufferGeometry => src.clone().translate(0, -drop, 0).rotateX(rx).translate(x, y, 0);
+      const parts = [limb(g.torso, 0, HIP_Y), limb(g.head, 0, HIP_Y + 0.57)];
+      for (const s of [-1, 1]) {
+        const shoulder = HIP_Y + SHOULDER_Y - 0.02;
+        parts.push(swung(g.upperArm, s * 0.238, shoulder, -s * 0.22, 0), swung(g.foreArm, s * 0.238, shoulder, -s * 0.22, UPPER_ARM));
+        parts.push(swung(g.thigh, s * 0.1, HIP_Y - 0.02, s * 0.2, 0), swung(g.shin, s * 0.1, HIP_Y - 0.02, s * 0.2, THIGH));
+      }
+      const merged = mergeGeometries(parts, false);
+      parts.forEach((x) => x.dispose());
+      return merged;
+    });
+  }
 
   dispose(): void {
     for (const h of this.humans.values()) Object.values(h).forEach((g: THREE.BufferGeometry) => g.dispose());
@@ -1074,7 +1271,7 @@ class PlayerView {
   private readonly hair: THREE.Mesh;
   private readonly mask: THREE.Mesh;
   private readonly bag: THREE.Group;
-  private readonly guns: { pistol: THREE.Mesh; smg: THREE.Mesh };
+  private readonly guns = new Map<GunId, THREE.Mesh>();
   private readonly suppressor: THREE.Mesh;
   private readonly muzzle = new THREE.Object3D();
   private bagScale = 0;
@@ -1108,11 +1305,15 @@ class PlayerView {
     for (const m of [this.hair, this.mask, bagMesh]) m.castShadow = true;
 
     const gunMat = kit.lib.painted(0.4, 0.5);
-    this.guns = { pistol: new THREE.Mesh(kit.weapon('pistol'), gunMat), smg: new THREE.Mesh(kit.weapon('smg'), gunMat) };
-    this.guns.pistol.castShadow = this.guns.smg.castShadow = true;
+    for (const id of GUNS) {
+      const gun = new THREE.Mesh(kit.weapon(id), gunMat);
+      gun.castShadow = true;
+      this.guns.set(id, gun);
+      this.rig.hand.add(gun);
+    }
     this.suppressor = new THREE.Mesh(kit.suppressor(), gunMat);
     this.suppressor.castShadow = true;
-    this.rig.hand.add(this.guns.pistol, this.guns.smg, this.suppressor, this.muzzle);
+    this.rig.hand.add(this.suppressor, this.muzzle);
   }
 
   kick(): void {
@@ -1132,17 +1333,16 @@ class PlayerView {
     this.recoil = damp(this.recoil, 0, 16, dt);
 
     const armed = p.equippedWeapon !== 'none';
-    this.guns.pistol.visible = p.equippedWeapon === 'pistol';
-    this.guns.smg.visible = p.equippedWeapon === 'smg';
+    for (const [id, gun] of this.guns) gun.visible = p.equippedWeapon === id;
     this.suppressor.visible = armed && p.suppressorAttached;
-    this.suppressor.position.set(0, BORE_Y, MUZZLE_Z[p.equippedWeapon]);
-    this.muzzle.position.set(0, BORE_Y, muzzleOffset(p.equippedWeapon, p.suppressorAttached));
+    this.suppressor.position.set(0, BORE_Y[p.equippedWeapon], MUZZLE_Z[p.equippedWeapon]);
+    this.muzzle.position.set(0, BORE_Y[p.equippedWeapon], muzzleOffset(p.equippedWeapon, p.suppressorAttached));
     const reloading = armed && p.weaponState.reloading;
     if (reloading) {
       this.rig.poseArm(this.rig.shoulderR, this.rig.elbowR, 0.7, 0.25, 0.05, 1.05, dt);
       this.rig.poseArm(this.rig.shoulderL, this.rig.elbowL, 0.75 + Math.sin(p.weaponState.reloadProgress * Math.PI * 2) * 0.35, -0.5, 0, 1.1, dt);
     } else if (armed && (p.isAiming || this.recoil > 0.06)) {
-      this.rig.aimArms(p.pitch + this.recoil * 0.22, p.equippedWeapon === 'smg', dt);
+      this.rig.aimArms(p.pitch + this.recoil * 0.22, p.equippedWeapon !== 'pistol', dt);
     } else if (armed && p.isMasked) {
       // Low-ready carry once the heist is on
       this.rig.poseArm(this.rig.shoulderR, this.rig.elbowR, 0.42 + swing * 0.3, 0.12, 0.08, 0.85, dt);
@@ -1167,7 +1367,7 @@ function clampPitch(p: number): number {
 /** Camera-space weapon shown in first person. */
 class ViewModel {
   readonly root = new THREE.Group();
-  private readonly guns: { pistol: THREE.Group; smg: THREE.Group };
+  private readonly guns = new Map<GunId, THREE.Group>();
   private readonly suppressor: THREE.Mesh;
   private readonly flash: THREE.Mesh;
   private readonly flashMat: THREE.MeshBasicMaterial;
@@ -1183,7 +1383,7 @@ class ViewModel {
   constructor(kit: EntityKit) {
     const gunMat = kit.lib.painted(0.36, 0.55);
     const armMat = kit.lib.painted(0.8, 0);
-    const build = (id: 'pistol' | 'smg'): THREE.Group => {
+    const build = (id: GunId): THREE.Group => {
       const g = new THREE.Group();
       const arms = new THREE.Mesh(kit.geo(`viewarms:${id}`, () => {
         const pb = new PartBuilder();
@@ -1191,31 +1391,35 @@ class ViewModel {
         const sleeve = 0x3a2b27;
         pb.capsule(glove, 0.004, -0.045, 0.026, 0.035, 0.055, { rx: -0.25 });
         pb.capsule(glove, -0.02, -0.03, -0.02, 0.012, 0.045, { rx: 1.4 });
-        pb.capsule(sleeve, 0.055, -0.135, 0.25, 0.05, 0.36, { rx: 1.2, ry: 0.22 });
-        const lz = id === 'smg' ? -0.29 : -0.005;
-        const ly = id === 'smg' ? -0.02 : -0.062;
+        // Forearms drop away from the hands toward the elbows, clear of the sight line
+        pb.capsule(sleeve, 0.07, -0.13, 0.23, 0.046, 0.36, { rx: 1.94, rz: -0.3 });
+        const [ly, lz] = HANDLING[id].hand;
         pb.capsule(glove, -0.022, ly, lz, 0.037, 0.045, { rx: 0.4, rz: 0.7 });
-        pb.capsule(sleeve, -0.13, ly - 0.1, lz + 0.22, 0.05, 0.36, { rx: 1.2, ry: -0.5 });
+        pb.capsule(sleeve, -0.125, ly - 0.085, lz + 0.205, 0.046, 0.36, { rx: 1.94, rz: 0.42 });
         return pb.build();
       }), armMat);
       g.add(new THREE.Mesh(kit.weapon(id), gunMat), arms);
       return g;
     };
-    this.guns = { pistol: build('pistol'), smg: build('smg') };
+    for (const id of GUNS) {
+      const g = build(id);
+      this.guns.set(id, g);
+      this.root.add(g);
+    }
     this.flashMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     const star = new THREE.CircleGeometry(0.09, 10);
     const pos = star.getAttribute('position');
     for (let i = 1; i < pos.count; i++) if (i % 2) pos.setXY(i, pos.getX(i) * 0.35, pos.getY(i) * 0.35);
     this.flash = new THREE.Mesh(star, this.flashMat);
     this.suppressor = new THREE.Mesh(kit.suppressor(), gunMat);
-    this.root.add(this.guns.pistol, this.guns.smg, this.suppressor, this.flash, this.muzzle);
+    this.root.add(this.suppressor, this.flash, this.muzzle);
     this.root.visible = false;
   }
 
   kick(weapon: WeaponId, suppressed: boolean): void {
-    this.recoil = Math.min(1.5, this.recoil + (weapon === 'smg' ? 0.55 : 1) * (suppressed ? 0.75 : 1));
+    this.recoil = Math.min(1.5, this.recoil + (weapon === 'none' ? 1 : HANDLING[weapon].kick) * (suppressed ? 0.75 : 1));
     this.flashTime = 0.045;
-    this.flash.scale.setScalar(suppressed ? 0.28 : 1);
+    this.flash.scale.setScalar(suppressed ? 0.28 : weapon === 'shotgun' ? 1.7 : weapon === 'rifle' ? 1.2 : 1);
     this.flash.rotation.z = Math.random() * 6;
   }
 
@@ -1226,9 +1430,7 @@ class ViewModel {
 
   update(p: PlayerState, visible: boolean, dt: number, calm: boolean): void {
     this.root.visible = visible && p.equippedWeapon !== 'none';
-    const smg = p.equippedWeapon === 'smg';
-    this.guns.pistol.visible = !smg;
-    this.guns.smg.visible = smg;
+    for (const [id, gun] of this.guns) gun.visible = p.equippedWeapon === id;
     this.recoil = damp(this.recoil, 0, 13, dt);
     this.flashTime -= dt;
     this.bob += dt * (4 + p.moveSpeedRatio * 9);
@@ -1240,7 +1442,7 @@ class ViewModel {
     this.aim = damp(this.aim, p.isAiming ? 1 : 0, 14, dt);
     const move = calm ? 0 : p.moveSpeedRatio * (1 - this.aim * 0.75);
     const reload = p.weaponState.reloading ? Math.sin(clamp01(p.weaponState.reloadProgress) * Math.PI) : 0;
-    const sight = smg ? -0.136 : -0.09;
+    const sight = p.equippedWeapon === 'none' ? -0.09 : HANDLING[p.equippedWeapon].sight;
     this.root.position.set(
       THREE.MathUtils.lerp(0.15, 0, this.aim) + this.sway.x + Math.sin(this.bob) * 0.012 * move,
       THREE.MathUtils.lerp(-0.17, sight, this.aim) - this.sway.y + Math.abs(Math.cos(this.bob)) * 0.012 * move - reload * 0.16,
@@ -1248,10 +1450,10 @@ class ViewModel {
     );
     this.root.rotation.set(this.recoil * 0.1 - reload * 0.6, this.sway.x * 1.5, reload * 0.5);
     this.suppressor.visible = p.suppressorAttached;
-    this.suppressor.position.set(0, BORE_Y, MUZZLE_Z[p.equippedWeapon]);
+    this.suppressor.position.set(0, BORE_Y[p.equippedWeapon], MUZZLE_Z[p.equippedWeapon]);
     const z = muzzleOffset(p.equippedWeapon, p.suppressorAttached) - 0.03;
-    this.muzzle.position.set(0, BORE_Y, z);
-    this.flash.position.set(0, BORE_Y, z);
+    this.muzzle.position.set(0, BORE_Y[p.equippedWeapon], z);
+    this.flash.position.set(0, BORE_Y[p.equippedWeapon], z);
     this.flashMat.opacity = this.flashTime > 0 ? 1 : 0;
   }
 
@@ -1266,6 +1468,9 @@ class ViewModel {
 /* ------------------------------------------------------------------ */
 
 const NPC_DRAW_DISTANCE = 150;
+/** Bystanders matter less than cops: beyond this they become a single welded mesh. */
+const NPC_DETAIL_DISTANCE = 46;
+const NPC_SHADOW_DISTANCE = 34;
 
 /** White nylon strap around the wrist with a bridge toward the other hand. */
 function buildZipCuff(): THREE.BufferGeometry {
@@ -1286,12 +1491,16 @@ class NpcView {
   private slump = 0;
   private downTime = 0;
   private readonly seed: number;
+  private readonly far: THREE.Mesh;
 
-  constructor(n: NpcState, kit: EntityKit) {
+  constructor(n: NpcState, private readonly kit: EntityKit) {
     this.rig = new HumanRig(kit.human(lookFor(n)), kit.lib.painted(0.78, 0));
+    this.far = new THREE.Mesh(undefined, kit.lib.painted(0.78, 0));
+    this.far.visible = false;
+    this.rig.root.add(this.far);
     this.seed = Math.abs(n.variant) * 1.7;
-    if (n.role === 'police') {
-      this.gun = new THREE.Mesh(kit.weapon('pistol'), kit.lib.painted(0.4, 0.5));
+    if (n.role === 'police' || n.role === 'raider') {
+      this.gun = new THREE.Mesh(kit.weapon(n.role === 'raider' ? 'rifle' : 'pistol'), kit.lib.painted(0.4, 0.5));
       this.gun.castShadow = true;
       this.rig.hand.add(this.gun);
     }
@@ -1305,6 +1514,12 @@ class NpcView {
     }
     const h = 0.96 + ((Math.abs(n.variant) * 37) % 10) * 0.008;
     this.rig.root.scale.set(1, h, 1);
+  }
+
+  /** Rifle across the chest while moving. */
+  private carry(swing: number, dt: number): void {
+    this.rig.poseArm(this.rig.shoulderR, this.rig.elbowR, 0.5 + swing * 0.25, 0.25, 0.1, 1.0, dt);
+    this.rig.poseArm(this.rig.shoulderL, this.rig.elbowL, 0.75 - swing * 0.2, -0.55, 0, 0.8, dt);
   }
 
   update(n: NpcState, t: number, dt: number, distance: number): void {
@@ -1323,7 +1538,15 @@ class NpcView {
     this.slump = Math.min(asleep ? 1 : 0, this.slump + dt * 1.5);
     const scared = n.animState === 'alarm_call';
     const still = down || asleep || bound;
+    const far = n.role === 'civilian' && !still && distance > NPC_DETAIL_DISTANCE;
+    if (far !== this.far.visible) {
+      if (far) this.far.geometry = this.kit.statue(lookFor(n));
+      this.far.visible = far;
+      rig.body.visible = !far;
+    }
+    rig.castShadows(distance < NPC_SHADOW_DISTANCE);
     const swing = rig.locomote(n.pos.x, n.pos.y, n.pos.z, n.yaw, still ? 0 : n.moveSpeedRatio, scared && !still, false, dt);
+    if (far) return;
     rig.legL.rotation.z = rig.legR.rotation.z = 0;
     // Gunfire: collapse backwards, then clear the body away after a few seconds.
     // Takedown: knees give way first, then the body folds gently forward and stays put.
@@ -1355,7 +1578,7 @@ class NpcView {
       rig.poseArm(rig.shoulderR, rig.elbowR, 0.05, 0, 0.35 + breath, 0.15, dt, 7);
       return;
     }
-    if (this.gun) this.gun.visible = n.alerted || n.animState === 'aim_shoot';
+    if (this.gun) this.gun.visible = n.role === 'raider' || n.alerted || n.animState === 'aim_shoot';
     if (down) {
       rig.poseArm(rig.shoulderL, rig.elbowL, 0.3, 0, -1.1, 0.3, dt);
       rig.poseArm(rig.shoulderR, rig.elbowR, 0.5, 0, 0.9, 0.5, dt);
@@ -1375,13 +1598,29 @@ class NpcView {
         rig.poseArm(rig.shoulderL, rig.elbowL, 1.15, -0.1, -0.55, 2.15, dt);
         break;
       case 'aim_shoot':
-        rig.aimArms(0, false, dt);
+        rig.aimArms(0, n.role === 'raider', dt);
         break;
       case 'run':
+        if (n.role === 'raider') {
+          this.carry(swing, dt);
+          break;
+        }
         rig.poseArm(rig.shoulderL, rig.elbowL, -swing * 1.1, 0, -0.16, 1.35, dt);
         rig.poseArm(rig.shoulderR, rig.elbowR, swing * 1.1, 0, 0.16, 1.35, dt);
         break;
       default:
+        if (n.role === 'raider') {
+          this.carry(swing, dt);
+          break;
+        }
+        if (n.role === 'dealer') {
+          // Hands over the felt; every so often one flicks a card across
+          const deal = Math.max(0, Math.sin(t * 1.7 + this.seed)) ** 6;
+          rig.poseArm(rig.shoulderL, rig.elbowL, 0.55, -0.35, -0.05, 0.95, dt, 9);
+          rig.poseArm(rig.shoulderR, rig.elbowR, 0.55 + deal * 0.5, 0.35 - deal * 0.6, 0.05, 0.95 - deal * 0.6, dt, 12);
+          rig.head.rotation.set(-0.14, Math.sin(t * 0.6 + this.seed) * 0.35, 0);
+          break;
+        }
         rig.relaxArms(swing, dt, Math.sin(t * 1.5 + this.seed) * 0.02);
         rig.head.rotation.y = Math.sin(t * 0.5 + this.seed * 3) * 0.32 * (1 - clamp01(n.moveSpeedRatio * 2));
     }
@@ -1743,7 +1982,7 @@ export class EntityLayer {
     }
   }
 
-  update(s: GameSnapshot, events: GameEvent[], t: number, dt: number): void {
+  update(s: GameSnapshot, events: GameEvent[], t: number, dt: number, night: number): void {
     const p = s.player;
     activeMap = s.currentMap;
     const view = s.camera.pos;
@@ -1761,7 +2000,7 @@ export class EntityLayer {
     else this.player.muzzleWorld(this.muzzle);
 
     this.sync(this.npcs, s.npcs, (n) => new NpcView(n, this.kit), (v) => v.rig.root, (v, n) => v.update(n, t, dt, Math.hypot(n.pos.x - view.x, n.pos.z - view.z)), () => undefined);
-    this.sync(this.vehicles, s.vehicles, (v) => new VehicleView(v, this.kit), (v) => v.root, (v, state) => v.update(state, p, t, dt), (v) => v.dispose());
+    this.sync(this.vehicles, s.vehicles, (v) => new VehicleView(v, this.kit), (v) => v.root, (v, state) => v.update(state, p, t, dt, night, Math.hypot(state.pos.x - view.x, state.pos.z - view.z)), (v) => v.dispose());
     // A looted vault node means the door has swung clear of the sightline
     const openDoors = new Set(s.nodes.filter((n) => (n.type === 'vault_door' || n.type === 'back_door') && n.status === 'looted').map((n) => n.id));
     this.sync(this.cameras, s.cameras, (c) => new CameraView(c, this.kit), (v) => v.root, (v, c) => v.update(c, s.smokeClouds, openDoors, t, dt), (v) => v.dispose());
@@ -1781,7 +2020,7 @@ export class EntityLayer {
       const red = (t * 2.6 + phase) % 1 < 0.5;
       l.position.set(hit.v.pos.x, 2.3, hit.v.pos.z);
       l.color.setHex(red ? 0xff2030 : 0x2f6bff);
-      l.intensity = 46;
+      l.intensity = 46 + night * 30;
     });
   }
 

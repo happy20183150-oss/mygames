@@ -198,6 +198,8 @@
     '先行': ['好位から正攻法で押し切る', '自在性が武器、崩れ知らず', '優等生の競馬に徹する'],
     '差し': ['ため利けば切れる脚', '前が流れれば出番は来る', '直線の進路取りがすべて'],
     '追込': ['届くか届かぬか、そこが浪漫', '4角最後方からが見せ場', '上がり勝負なら負けない'],
+    owned: ['オーナーの夢を背負って', '厩舎一丸、仕上げに抜かりなし', '愛馬の晴れ舞台、声援を力に'],
+    rival: ['実績は本物、ここも主役候補', 'あの激走をもう一度', '追われる立場で迎える大一番'],
     low: ['参加することに意義がある', '無欲の一発だけが頼り', 'ここでは荷が重いか', '応援馬券はお早めに']
   };
 
@@ -231,8 +233,118 @@
     close: ['並んでゴールイン！！これは際どい！', '全く並んだ！！わからない！！'],
     win: ['{h}、いま先頭でゴールイン！！', '{h}だ！{h}だ！{x}を制したのは{h}！！', '勝ったのは{h}！！やりました！'],
     winBig: ['{h}、圧勝！！後続を大きく突き放した！', '強い！強すぎる{h}！！独走でゴールイン！'],
-    photo: ['写真判定です。場内がどよめいています…', '際どい勝負は写真判定に委ねられました…']
+    photo: ['写真判定です。場内がどよめいています…', '際どい勝負は写真判定に委ねられました…'],
+    // Ver 2.0: 愛馬・ライバル・伝説馬
+    headLegend: ['伝説の招待馬、{s}こと{h}が{x}に降臨！', '場内騒然！{s}{h}が{x}に帰ってきた！'],
+    headDuel: ['愛馬{h}と{s}{h2}、因縁の対決！'],
+    headRival: ['{s}{h}が{x}に挑む！'],
+    headOwned: ['愛馬{h}、夢を乗せていざ{x}へ！'],
+    leadOwned: ['愛馬{h}が先頭だ！オーナーの夢が走る！', '来た！愛馬{h}、堂々と先頭へ！'],
+    leadLegend: ['伝説の{h}が先頭！やはり格が違うのか！'],
+    duelRival: ['愛馬{h}と{s}{h2}！因縁の叩き合い！'],
+    winOwned: ['愛馬{h}、いま先頭でゴールイン！！オーナーの夢が叶った！', '{h}だ！愛馬{h}が{x}を制した！！'],
+    winLegend: ['伝説は伝説のまま！{h}、貫禄の勝利！！'],
+    winGiant: ['{h}が伝説を超えた！！{x}に新たな主役の誕生です！']
   };
+
+  /* ------------------------------------------------------------------ *
+   * Ver 2.0: 風・伝説馬・ライバル・配合相手・できごと
+   * ------------------------------------------------------------------ */
+  /** 最後の直線だけに効く風。約35%のレースで吹く */
+  const WINDS = {
+    '無風': { id: 'calm', name: '無風', weight: 65, hint: '' },
+    '追い風': { id: 'tail', name: '追い風', weight: 17.5, hint: '直線は速さ勝負' },
+    '向かい風': { id: 'head', name: '向かい風', weight: 17.5, hint: '直線の単騎先頭は苦しい' }
+  };
+
+  /** 得意距離(m)とレース距離の差 → 距離適性 */
+  const distanceGrade = (best, distance) => {
+    const d = Math.abs(best - distance);
+    return d <= 100 ? 'S' : d <= 250 ? 'A' : d <= 500 ? 'B' : d <= 900 ? 'C' : 'D';
+  };
+
+  /** 伝説の招待馬。races: 招待されるレース / best: 得意距離 */
+  const LEGENDS = [
+    { id: 'raiko', name: 'イッセンノヒカリ', epithet: '電撃の一閃', sex: '牡', age: 5, coat: 'kurige', style: '先行', best: 1200, races: ['takamatsu'], stats: { speed: 93, stamina: 80, burst: 87, guts: 82 }, apt: { turf: 'S', dirt: 'B', heavy: 'B' }, skill: 'startdash', comment: '一瞬で千二を駆け抜けた伝説' },
+    { id: 'sabaku', name: 'スナノコウテイ', epithet: '砂の皇帝', sex: '牡', age: 6, coat: 'tochi', style: '先行', best: 2000, races: ['teio'], stats: { speed: 88, stamina: 89, burst: 81, guts: 90 }, apt: { turf: 'D', dirt: 'S', heavy: 'A' }, skill: 'sandking', comment: '砂の上で背中を見た者なし' },
+    { id: 'hakugin', name: 'ハクギンノツバサ', epithet: '白銀の翼', sex: '牝', age: 5, coat: 'ashige', style: '差し', best: 2000, races: ['tennosho', 'arima'], stats: { speed: 87, stamina: 82, burst: 92, guts: 81 }, apt: { turf: 'S', dirt: 'C', heavy: 'C' }, skill: 'ootoikki', comment: '大外を翔ぶ芦毛の女王' },
+    { id: 'tenku', name: 'テンクウノハオウ', epithet: '天空の覇王', sex: '牡', age: 4, coat: 'kurokage', style: '逃げ', best: 2000, races: ['takamatsu', 'tennosho'], stats: { speed: 92, stamina: 85, burst: 80, guts: 86 }, apt: { turf: 'S', dirt: 'B', heavy: 'B' }, skill: 'rocket', comment: '影さえ踏ませぬ大逃げの王' },
+    { id: 'mikazuki', name: 'ヨルノミカヅキ', epithet: '漆黒の三日月', sex: '牡', age: 5, coat: 'aoge', style: '追込', best: 2400, races: ['teio', 'arima'], stats: { speed: 84, stamina: 88, burst: 93, guts: 83 }, apt: { turf: 'A', dirt: 'A', heavy: 'A' }, skill: 'chokusen', comment: '最後方から闇を裂く黒い影' },
+    { id: 'ogon', name: 'オウゴンノアサ', epithet: '黄金の夜明け', sex: '牡', age: 6, coat: 'kurige', style: '先行', best: 2500, races: ['tennosho', 'arima'], stats: { speed: 85, stamina: 93, burst: 82, guts: 91 }, apt: { turf: 'S', dirt: 'C', heavy: 'A' }, skill: 'nimaigoshi', comment: '並ばれてから負けた記憶なし' }
+  ];
+
+  /** 前走までのG1で活躍した馬の肩書き。rank が大きいほど優先して残す */
+  const RIVAL_TITLES = {
+    derby: { name: 'ダービー馬', rank: 7 }, arima: { name: 'グランプリ馬', rank: 6 }, tennosho: { name: '天皇賞馬', rank: 5 },
+    satsuki: { name: '皐月賞馬', rank: 4 }, teio: { name: '帝王賞馬', rank: 3 }, takamatsu: { name: '電撃王', rank: 2 },
+    champion: { name: '前年王者', rank: 1 }, rival: { name: '宿敵', rank: 0 }
+  };
+
+  /** 配合相手。tilt は能力の傾きだけを決め、平均は上げない */
+  const SIRES = [
+    { id: 'hayate', name: 'ハヤテノキズナ', coat: 'kurige', style: '逃げ', line: '快速', best: 1600, skill: 'startdash', tilt: { speed: 4, stamina: -2, burst: 0, guts: -2 }, apt: { turf: 'A', dirt: 'B', heavy: 'C' }, blurb: '前へ行く速さを伝える' },
+    { id: 'oozora', name: 'アオゾラノチカイ', coat: 'kage', style: '先行', line: '王道', best: 2200, skill: 'nukedashi', tilt: { speed: 1, stamina: 1, burst: -1, guts: -1 }, apt: { turf: 'A', dirt: 'C', heavy: 'B' }, blurb: '素直で崩れない万能型' },
+    { id: 'inazuma', name: 'シデンイッセン', coat: 'aokage', style: '差し', line: '瞬発', best: 2000, skill: 'stardust', tilt: { speed: 0, stamina: -2, burst: 4, guts: -2 }, apt: { turf: 'A', dirt: 'D', heavy: 'C' }, blurb: '直線の切れ味が身上' },
+    { id: 'yamabiko', name: 'ヤマビコタイコ', coat: 'kurokage', style: '追込', line: '持久', best: 2500, skill: 'heart', tilt: { speed: -2, stamina: 4, burst: 0, guts: -2 }, apt: { turf: 'B', dirt: 'B', heavy: 'A' }, blurb: '長く脚を使えるスタミナ型' },
+    { id: 'sunaarashi', name: 'スナアラシマル', coat: 'tochi', style: '先行', line: '剛力', best: 1900, skill: 'sandking', tilt: { speed: 0, stamina: 0, burst: -3, guts: 3 }, apt: { turf: 'C', dirt: 'A', heavy: 'A' }, blurb: 'ダートと道悪に強いパワー型' },
+    { id: 'yukimi', name: 'ユキミザクラ', coat: 'shiroge', style: '差し', line: '闘魂', best: 2300, skill: 'makenki', tilt: { speed: -1, stamina: 0, burst: 0, guts: 1 }, apt: { turf: 'A', dirt: 'C', heavy: 'B' }, blurb: '並んでからが強い勝負根性' }
+  ];
+  const NICKS = {
+    快速: ['韋駄天ニックス', '先手必勝配合'], 王道: ['クラシック黄金配合', '優等生ニックス'], 瞬発: ['末脚爆発ニックス', '稲妻配合'],
+    持久: ['無尽蔵スタミナ配合', '長距離ロマン配合'], 剛力: ['泥んこ上等ニックス', '砂の怪力配合'], 闘魂: ['負けず嫌いニックス', '土俵際配合']
+  };
+
+  /** 馬主・調教 */
+  const STABLE = {
+    lease: { price: 0, level: 71, share: 0.5 }, shelf: [{ price: 3000, level: 73.5 }, { price: 5000, level: 76 }],
+    breedPrice: 2000, hallMax: 12, rideShare: 0.5,
+    fatigue: [{ id: 'fresh', name: '元気', max: 39 }, { id: 'tired', name: 'やや疲れ', max: 69 }, { id: 'worn', name: '要休養', max: 100 }]
+  };
+  const TRAININGS = [
+    { id: 'slope', name: '坂路追い切り', gain: ['speed', 'burst'], fatigue: 22, desc: 'スピードと瞬発力。調子が動くことも' },
+    { id: 'wood', name: 'ウッド長め', gain: ['stamina', 'guts'], fatigue: 18, desc: 'スタミナと根性をじっくり' },
+    { id: 'gate', name: 'ゲート・併せ馬', gain: [], fatigue: 12, desc: '出遅れが減り、調子が1段上がる' },
+    { id: 'rest', name: '放牧・リフレッシュ', gain: [], fatigue: -40, desc: '疲れを大きく抜き、調子を整える' }
+  ];
+
+  /**
+   * 発走前のできごと。1レース1回、選び直しなし。
+   * effect: { cost, cash, clue(実際の出走馬から求める情報), rideStart, fatigue, condition, gate, stat, pro }
+   * done: 結果の一文（clue のときは情報文がそのまま結果になる）
+   */
+  const EVENTS = [
+    { id: 'rain', title: '通り雨予報の読み', text: '雨雲レーダーを前に、記者席がざわついている。', choices: [
+      { label: '道悪の巧者を探す', effect: { clue: 'heavy' } }, { label: '切れ味を信じる', effect: { clue: 'burst' } }] },
+    { id: 'memo', title: 'トラックマン極秘メモ', text: '「今朝の気配、全部見てきたよ」と記者が手帳を開く。', choices: [
+      { label: '買い取る', effect: { cost: 500, clue: 'hot' } }, { label: '肩越しにのぞく', effect: { clue: 'hotPair' } }] },
+    { id: 'buzz', title: 'パドックのざわめき', text: '柵の両端で、違う種類のどよめきが上がった。', choices: [
+      { label: '感嘆の声のほうへ', effect: { clue: 'hotPair' } }, { label: '心配の声のほうへ', effect: { clue: 'tensePair' } }] },
+    { id: 'chat', title: '名手との雑談', text: '検量室の前で、名手がひとつだけ質問を許してくれた。', choices: [
+      { label: 'スタートのコツは？', effect: { rideStart: true }, done: 'コツをつかんだ。このレースは騎乗しても出遅れない' }, { label: 'しぶとい馬は？', effect: { clue: 'stamina' } }] },
+    { id: 'gust', title: '強風対策会議', windy: true, text: '旗がちぎれそうだ。直線の風をどう読む？', choices: [
+      { label: '風に耐える馬を探す', effect: { clue: 'stamina' } }, { label: '風に乗る馬を探す', effect: { clue: 'speed' } }] },
+    { id: 'fans', title: 'ファン投票の熱気', text: '横断幕が揺れ、スタンドは早くも満員だ。', choices: [
+      { label: '1番人気の様子を見る', effect: { clue: 'fav' } }, { label: '人気薄を応援する', effect: { clue: 'longshot' } }] },
+    { id: 'rumor', title: '謎の穴馬の噂', text: '「人気薄に、とんでもないのがいるらしい」', choices: [
+      { label: '情報屋に確かめる', effect: { cost: 300, clue: 'dark' } }, { label: '危ない馬だけ聞く', effect: { clue: 'tensePair' } }] },
+    { id: 'turf', title: '馬場整備スタッフの独り言', text: '「今日の馬場はなあ…」と、砂を払いながらつぶやいた。', choices: [
+      { label: '内側の傷みを聞く', effect: { clue: 'rail' } }, { label: '道悪の話を聞く', effect: { clue: 'heavy' } }] },
+
+    { id: 'carrot', own: true, title: 'ニンジン争奪戦', text: '{h}が隣の馬房のニンジンまで狙っている。', choices: [
+      { label: '好きなだけどうぞ', effect: { condition: 1, fatigue: 12 }, done: '大満足で調子アップ。ただし体は少し重い' }, { label: '腹八分で', effect: { fatigue: -10 }, done: '軽めの食事で体がすっきりした' }] },
+    { id: 'offer', own: true, title: 'ベテラン名手からの騎乗オファー', text: '「この馬、一度乗ってみたかったんだ」', choices: [
+      { label: '今回だけ任せる', effect: { cost: 500, pro: true }, done: '名手が手綱を取る。観戦のときだけ有効' }, { label: 'いつもの騎手と練習', effect: { gate: 1, fatigue: 6 }, done: '呼吸が合い、スタートが安定してきた' }] },
+    { id: 'thanks', own: true, title: 'ファン感謝イベント', text: '{h}と写真を撮りたいファンの列ができている。', choices: [
+      { label: '参加する', effect: { cash: 300, fatigue: 14 }, done: '謝礼¥300。人気者は少し気疲れした' }, { label: '静かに過ごす', effect: { fatigue: -12 }, done: '馬房でぐっすり。疲れが抜けた' }] },
+    { id: 'spark', own: true, title: '併せ馬での覚醒', text: '先輩馬に並びかけた瞬間、{h}の目の色が変わった。', choices: [
+      { label: 'もう一本行く', effect: { stat: 'guts', fatigue: 16 }, done: '負けん気に火がついた。根性＋1' }, { label: 'いい形で終える', effect: { fatigue: -8 }, done: '気分よく終了。疲れを残さなかった' }] },
+    { id: 'trip', own: true, title: '遠征の落ち着き', text: '輸送のトラックが着いた。いつ競馬場に入る？', choices: [
+      { label: '前日に入る', effect: { cost: 300, condition: 1 }, done: '環境に慣れて調子が上がった' }, { label: '当日に入る', effect: { gate: 1, fatigue: 8 }, done: '輸送に動じない度胸がついた。スタート安定' }] },
+    { id: 'gear', own: true, title: '馬具調整の選択', text: '装蹄師が二つの道具箱を並べた。', choices: [
+      { label: 'メンコで落ち着かせる', effect: { gate: 1 }, done: '音に動じなくなり、スタートが安定' }, { label: '軽い蹄鉄に替える', effect: { stat: 'speed', fatigue: 10 }, done: '軽やかな走りに。スピード＋1' }] },
+    { id: 'cat', own: true, title: '厩舎ネコの居候', text: '{h}の背中で、三毛猫が丸くなって寝ている。', choices: [
+      { label: '一緒に昼寝', effect: { fatigue: -14 }, done: 'つられて熟睡。疲れが抜けた' }, { label: '猫を連れて散歩', effect: { stat: 'stamina', fatigue: 9 }, done: '長い散歩になった。スタミナ＋1' }] }
+  ];
 
   const TITLES = [
     { min: 0, name: '新米ファン' }, { min: 20000, name: '馬券修行中' }, { min: 50000, name: '穴党エース' },
@@ -243,7 +355,8 @@
 
   const KeibaData = {
     RACES, BRACKETS, COATS, NAME_HEADS, NAME_TAILS, NAME_SPECIALS, JOCKEYS, STYLES, STYLE_KEYS, STATS, GRADES,
-    CONDITIONS, WEATHERS, TRACKS, PACES, SKILLS, SKILL_KINDS, MARKS, BET_TYPES, BET_KEYS, COMMENTS, COMMENTARY, TITLES, ECONOMY
+    CONDITIONS, WEATHERS, TRACKS, PACES, SKILLS, SKILL_KINDS, MARKS, BET_TYPES, BET_KEYS, COMMENTS, COMMENTARY, TITLES, ECONOMY,
+    WINDS, distanceGrade, LEGENDS, RIVAL_TITLES, SIRES, NICKS, STABLE, TRAININGS, EVENTS
   };
 
   if (root) root.KeibaData = KeibaData;

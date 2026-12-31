@@ -10,7 +10,11 @@
   const MAX_LANE = 8.4;
   const FINAL_RUN = 600;        // 勝負どころ（残りm）
   const EARLY_WHIP = 'early';
+  const PRO_JOCKEY = '武者小路 匠';
   const BREAK_RUN = 85;         // ゲートを出てから隊列が決まり始めるまで (m)
+  const PADDOCK_DELTA = 0.0024; // 当日の気配（好気配／イレ込み）が基礎速度に与える差。新聞にもオッズにも出ない
+  const LEGEND_RATE = 0.38;     // 招待対象レースで伝説馬が来る確率（1シーズン平均で約1.5回）
+  const RIVAL_LIMIT = { takamatsu: 1, satsuki: 1, derby: 3, teio: 2, tennosho: 3, arima: 3 };
   const MAX_YEN = 9000000000000; // 所持金・払戻・累計の上限（安全な整数の範囲内）
 
   /* ------------------------------------------------------------------ *
@@ -217,6 +221,72 @@
     return horses;
   }
 
+  const byId = (list, id) => list.find((x) => x.id === id);
+
+  /** 保存された馬（愛馬・ライバル・伝説馬）を、指定枠の出走馬として組み立てる。枠番と騎手はその枠のものを引き継ぐ */
+  function enterHorse(race, idx, src, extra) {
+    const old = race.horses[idx];
+    const h = {
+      idx, number: old.number, bracket: old.bracket, name: src.name, jockey: old.jockey, sex: src.sex, age: src.age,
+      coat: byId(Data.COATS, src.coat), style: src.style, stats: Object.assign({}, src.stats),
+      apt: { turf: src.apt.turf, dirt: src.apt.dirt, distance: Data.distanceGrade(src.best, race.distance), heavy: src.apt.heavy },
+      condition: old.condition, skill: byId(Data.SKILLS, src.skill),
+      form: (src.form || old.form).slice(-3), mark: '', comment: '', popularity: 0, winProb: 0, rating: 0
+    };
+    Object.assign(h, extra);
+    h.rating = baseRating(h, race);
+    race.horses[idx] = h;
+    return h;
+  }
+
+  const windFor = (info, seed) => createRng('wind:' + info.id + ':' + seed).weighted(Object.values(Data.WINDS), (w) => w.weight).name;
+
+  /** このレースに出てくるライバル。年齢・馬場・距離が合う馬を実績順に選ぶ */
+  function pickRivals(rivals, info) {
+    const classic = info.id === 'satsuki' || info.id === 'derby';
+    return (rivals || []).filter((r) => (!classic || r.age === 3) && Data.distanceGrade(r.best, info.distance) !== 'D' &&
+      GRADE_IDX[r.apt[info.surface === '芝' ? 'turf' : 'dirt']] <= (info.surface === '芝' ? 3 : 2))
+      .map((r, i) => ({ r, i })).sort((a, b) => Data.RIVAL_TITLES[b.r.title].rank - Data.RIVAL_TITLES[a.r.title].rank || b.i - a.i)
+      .slice(0, RIVAL_LIMIT[info.id]).map((x) => x.r);
+  }
+
+  /**
+   * Ver 2.0 の出走要素。通常の乱数列とは別の種を使うので、これらが無いレースの内容は変わらない。
+   * 愛馬の枠はシードだけで決まり、気配・ライバル・伝説馬は必ずほかの枠に入る（出否を切り替えても他馬の情報は動かない）
+   */
+  function applySpecials(race, o) {
+    const tag = race.id + ':' + race.seed;
+    const rng = createRng('special:' + tag);
+    const slots = rng.shuffle(race.horses.map((h) => h.idx));
+    race.spareIdx = slots[0];
+    race.wind = Data.WINDS[o.wind] ? o.wind : windFor(race.info, race.seed);
+    race.mods = { rideStart: !!o.rideStart };
+    const [hot, tense] = rng.shuffle(slots.slice(1));       // 愛馬の出否で乱数の消費量が変わる処理より先に決める
+
+    const free = slots.slice(1);
+    const pool = Data.LEGENDS.filter((l) => l.races.includes(race.id));
+    const visit = rng.chance(LEGEND_RATE); const guest = pool.length ? rng.pick(pool) : null;
+    const legend = o.legend === null ? null : byId(Data.LEGENDS, o.legend) || (visit ? guest : null);
+    if (legend) race.legendIdx = enterHorse(race, free.shift(), legend, { legend: true, tag: '伝説', epithet: legend.epithet }).idx;
+    for (const r of pickRivals(o.rivals, race.info)) enterHorse(race, free.shift(), r, { rival: true, tag: Data.RIVAL_TITLES[r.title].name });
+    if (o.owned) {
+      race.ownedIdx = enterHorse(race, slots[0], o.owned, {
+        owned: true, tag: '★愛馬', condition: byId(Data.CONDITIONS, o.owned.condition), lateRisk: o.owned.lateRisk, pro: !!o.owned.pro
+      }).idx;
+      if (o.owned.pro) race.horses[race.ownedIdx].jockey = PRO_JOCKEY;
+    }
+
+    Object.assign(race.horses[hot], { paddock: 'hot', paddockDelta: PADDOCK_DELTA });
+    Object.assign(race.horses[tense], { paddock: 'tense', paddockDelta: -PADDOCK_DELTA });
+
+    // 主役たちと同じ名前の一般馬は改名する
+    const taken = new Set([].concat(o.reserved || [], Data.LEGENDS.map((l) => l.name), race.horses.filter((h) => h.tag).map((h) => h.name)));
+    for (const h of race.horses) {
+      while (!h.tag && taken.has(h.name)) h.name = rng.pick(Data.NAME_HEADS) + rng.pick(Data.NAME_TAILS);
+      taken.add(h.name);
+    }
+  }
+
   function assignPress(rng, race) {
     const seen = race.horses.map((h) => ({ h, v: Math.log(h.winProb) + rng.normal(0, 0.22) })).sort((a, b) => b.v - a.v);
     ['◎', '○', '▲', '△'].forEach((m, i) => { seen[i].h.mark = m; });
@@ -237,6 +307,8 @@
       if (wet >= 0.6 && GRADE_IDX[h.apt.heavy] >= 3) pools.push(Data.COMMENTS.mudBad, Data.COMMENTS.mudBad, Data.COMMENTS.mudBad);
       if (GRADE_IDX[surf] >= 3) pools.push(Data.COMMENTS.surfaceBad, Data.COMMENTS.surfaceBad);
       if (GRADE_IDX[h.apt.distance] >= 3) pools.push(Data.COMMENTS.distanceBad, Data.COMMENTS.distanceBad);
+      if (h.legend) pools.splice(0, pools.length, [Data.LEGENDS.find((l) => l.name === h.name).comment]);
+      else if (h.owned || h.rival) { const p = Data.COMMENTS[h.owned ? 'owned' : 'rival']; pools.push(p, p, p); }
       let text = '';
       for (let tries = 0; tries < 12; tries++) { text = rng.pick(rng.pick(pools)); if (!used.has(text)) break; }
       used.add(text);
@@ -253,6 +325,8 @@
   /**
    * レースを1つ生成する。
    * opts: { raceIndex | raceId, seed, samples(オッズ算出用試行回数), weather, track }
+   * Ver 2.0 の要素は v2: true のときだけ加わる:
+   *   { v2, owned(KeibaStable.raceEntry の戻り値), rivals, reserved(使わない馬名), rideStart, wind, legend(id | null) }
    */
   function generateRace(opts) {
     const o = opts || {};
@@ -269,9 +343,11 @@
       id: info.id, info, seed, name: info.name, surface: info.surface, distance: info.distance,
       weather: Data.WEATHERS[o.weather] ? o.weather : sky.weather,
       track: Data.TRACKS[o.track] ? o.track : sky.track,
-      segments: buildSegments(info), horses: [], pace: null, odds: null
+      segments: buildSegments(info), horses: [], pace: null, odds: null,
+      wind: '無風', mods: {}, ownedIdx: -1, legendIdx: -1
     };
     race.horses = generateHorses(rng, race);
+    if (o.v2) applySpecials(race, o);
     race.pace = predictPace(race.horses);
     race.odds = calculateOdds(race, { samples: o.samples, seed: 'odds:' + seed });
     race.horses.forEach((h, i) => { h.winProb = race.odds.prob.win[i]; });
@@ -331,7 +407,7 @@
     const rideIdx = Number.isInteger(o.rideIdx) && o.rideIdx >= 0 && o.rideIdx < n ? o.rideIdx : -1;
     const orders = [];
     for (let s = 0; s < samples; s++) {
-      const sim = createSim(race, { seed: base + ':' + s, fixedDt: 0.125, silent: true, playerIdx: rideIdx, pilot: rideIdx >= 0 ? referencePilot(REFERENCE_RIDES[s % REFERENCE_RIDES.length]) : null });
+      const sim = createSim(race, { seed: base + ':' + s, fixedDt: 0.125, silent: true, market: true, playerIdx: rideIdx, pilot: rideIdx >= 0 ? referencePilot(REFERENCE_RIDES[s % REFERENCE_RIDES.length]) : null });
       orders.push(sim.runToEnd().order);
     }
     const market = priceOrders(orders, n, base);
@@ -545,10 +621,16 @@
   const PACE_BASE = { slow: 0.991, middle: 0.999, high: 1.007 };
   const DRAIN = 0.95;
   const WHIP = { speed: 0.018, energy: 0.0062, dur: 1.8 };
+  /** 最後の直線の風。solo は前に馬がいない（風よけがない）馬だけが受ける速度・消耗、fast は純粋なスピードの効き */
+  const WIND = {
+    '向かい風': { all: -0.004, solo: -0.007, soloDrain: 1.14, fast: 0 },
+    '追い風': { all: 0.004, solo: 0.0015, soloDrain: 0.92, fast: 0.0022 }
+  };
+  const PRO_DRIVE = 0.0025;     // 名手に依頼したときの追いの上乗せ
   const AI_DRIVE = 0.007;       // 直線でAI騎手が追うぶんの伸び
 
   /**
-   * opts: { seed, fixedDt, silent, playerIdx, pilot(sim, runner, 残りm) }
+   * opts: { seed, fixedDt, silent, playerIdx, pilot(sim, runner, 残りm), market(オッズ算出用。当日の気配を含めない) }
    *  - step(dt) は実時間差分を受け取り、固定刻みで進める（フレームレート非依存）
    *  - playerIdx を指定すると command() で騎乗操作できる
    */
@@ -572,6 +654,7 @@
     const paceRun = paceNoise + (sprint ? 0.026 : 0);       // 短距離は前半から流れる
     // 速い流れほど後方待機組の末脚が生き、遅い流れでは前が止まらない
     const paceBias = clamp((paceNoise - PACE_BASE.middle) / 0.008, -1.2, 1.2);
+    const wind = WIND[race.wind] || null;                   // 無風なら null
     const lastCorner = segs.reduce((a, s) => (s.type === 'c34' ? s : a), null);
 
     const sim = {
@@ -586,11 +669,12 @@
       const surf = h.apt[turf ? 'turf' : 'dirt'];
       const ability = 0.74 * (zStat(h.stats.speed) * 0.0032 + SURFACE_EFFECT[GRADE_IDX[surf]] + DISTANCE_EFFECT[GRADE_IDX[h.apt.distance]] +
         HEAVY_EFFECT[GRADE_IDX[h.apt.heavy]] * wet + h.condition.effect);
-      const late = rng.chance(0.045);
+      const late = rng.chance(i === playerIdx && race.mods && race.mods.rideStart ? 0 : h.lateRisk === undefined ? 0.045 : h.lateRisk);
+      const paddock = o.market ? 0 : h.paddockDelta || 0;
       return {
         idx: i, horse: h, style: h.style,
         dist: 0, prevDist: 0, lane: i * 1.05, prevLane: i * 1.05, targetLane: i * 1.05, v: 0, rank: i + 1,
-        base: Vb * (1 + ability + rng.normal(0, 0.0068)),
+        base: Vb * (1 + ability + paddock + rng.normal(0, 0.0068)),
         peak: (sprint ? 0.022 : 0.050) + zStat(h.stats.burst) * 0.0052 + p.peak * (1 + 0.3 * paceBias) + rng.normal(0, 0.0095),
         cap: 1 + zStat(h.stats.stamina) * (0.018 + 0.026 * longness),
         guts: zStat(h.stats.guts),
@@ -781,7 +865,7 @@
           } else if (r.pace < 0) { vt *= 0.978; }
         }
         if (r.ride && r.pace > 0 && r.pushRem === null) r.pushRem = rem;
-        if (!r.ride && rem < 400) vt *= 1 + AI_DRIVE;
+        if (!r.ride && rem < 400) vt *= 1 + AI_DRIVE + (r.horse.pro ? PRO_DRIVE : 0);
         vt *= 1 + r.noise;
         if (r.energy <= 0) {                                  // 早仕掛けで脚を使った馬ほど止まり方が大きい
           if (r.emptyRem === null) r.emptyRem = rem;
@@ -808,6 +892,10 @@
           const dl = Math.abs(q.lane - r.lane);
           if (dl < 1.5) draft = true;
           if (dl < 0.82 && g < HORSE_LEN + 2.2) capV = Math.min(capV, q.v + Math.max(-0.5, (g - HORSE_LEN - 0.15) * 0.9));
+        }
+        if (wind && rem < race.info.runIn) {
+          vt *= 1 + wind.all + (draft ? 0 : wind.solo) + wind.fast * clamp(zStat(r.horse.stats.speed), -2, 2.4);
+          if (!draft) drain *= wind.soloDrain;
         }
         const wasBlocked = r.blockedNow;
         r.blockedNow = capV < vt - 0.25;
@@ -1008,8 +1096,8 @@
     return res;
   }
 
-  /** 固有スキルがこのレースで発動しうるか（道悪専用スキルは良・稍重では出ない） */
-  const skillAvailable = (race, horse) => horse.skill.id !== 'doronko' || Data.TRACKS[race.track].wet >= 0.6;
+  /** 固有スキルがこのレースで発動しうるか（道悪・ダート専用スキルは条件が合わないと出ない） */
+  const skillAvailable = (race, horse) => (horse.skill.id !== 'doronko' || Data.TRACKS[race.track].wet >= 0.6) && (!horse.skill.surface || horse.skill.surface === race.surface);
 
   /**
    * レース振り返り：シミュレーション中の記録から勝因・敗因を1行で返す。
@@ -1061,20 +1149,39 @@
     else if (key === 'goal') { key = ev.close ? 'close' : ev.lengths >= 3 ? 'winBig' : 'win'; x = race.name; }
     else if (key === 'order') x = ev.list.map((i) => race.horses[i].name).join('、');
     else if (key === 'whip' || key === 'rideSpurt') return null;
+    let { idx, idx2, skill } = ev;
+    const at = (i) => (i >= 0 && race.horses[i]) || { name: '' };
+    if (key === 'lead') key = at(idx).owned ? 'leadOwned' : at(idx).legend ? 'leadLegend' : key;
+    else if (key === 'duel' && ((at(idx).owned && at(idx2).tag) || (at(idx2).owned && at(idx).tag))) {
+      if (!at(idx).owned) { idx = ev.idx2; idx2 = ev.idx; }
+      key = 'duelRival'; skill = at(idx2).tag;
+    } else if (key === 'win' || key === 'winBig') key = at(idx).legend ? 'winLegend' : race.legendIdx >= 0 ? 'winGiant' : at(idx).owned ? 'winOwned' : key;
     const list = C[key];
     if (!list) return null;
-    const name = (i) => (i >= 0 && race.horses[i] ? race.horses[i].name : '');
-    const text = list[Math.min(list.length - 1, Math.floor(rnd() * list.length))]
-      .split('{h2}').join(name(ev.idx2)).split('{h}').join(name(ev.idx)).split('{s}').join(ev.skill || '').split('{x}').join(x);
+    const text = fillLine(list[Math.min(list.length - 1, Math.floor(rnd() * list.length))], { h: at(idx).name, h2: at(idx2).name, s: skill || '', x });
     return { text, priority: PRIORITY[ev.type] || 3 };
+  }
+  const fillLine = (line, v) => line.split('{h2}').join(v.h2 || '').split('{h}').join(v.h).split('{s}').join(v.s || '').split('{x}').join(v.x || '');
+
+  /** 発走前の見どころ（伝説馬 → 愛馬とライバル の順に最大2つ）。なければ空配列 */
+  function headlines(race, rand) {
+    const rnd = rand || Math.random; const out = [];
+    const line = (key, h, s, h2) => { const l = Data.COMMENTARY[key]; out.push(fillLine(l[Math.min(l.length - 1, Math.floor(rnd() * l.length))], { h: h.name, s, h2: h2 ? h2.name : '', x: race.name })); };
+    const own = race.horses[race.ownedIdx]; const legend = race.horses[race.legendIdx];
+    const rival = race.horses.filter((h) => h.rival).sort((a, b) => a.popularity - b.popularity)[0];
+    if (legend) line('headLegend', legend, legend.epithet);
+    if (own && rival) line('headDuel', own, rival.tag, rival);
+    else if (rival) line('headRival', rival, rival.tag);
+    else if (own) line('headOwned', own);
+    return out;
   }
 
   const KeibaEngine = {
-    HORSE_LEN, FINAL_RUN, MAX_LANE, TAKEOUT, MAX_YEN,
+    HORSE_LEN, FINAL_RUN, MAX_LANE, TAKEOUT, MAX_YEN, PADDOCK_DELTA,
     createRng, randomSeed, hashSeed,
-    generateRace, generateHorses, predictPace, rollWeather, buildSegments, segmentAt, trackPoint,
+    generateRace, generateHorses, windFor, pickRivals, predictPace, rollWeather, buildSegments, segmentAt, trackPoint,
     calculateOdds, rideOdds, validatePicks, validateBet, pickKey, getOdds, payoutFor, isHit, settleTicket, settleTickets, jockeyPrize,
-    createSim, simulateRace, reviewRace, skillAvailable, formatMargin, formatTime, formatYen, commentary
+    createSim, simulateRace, reviewRace, skillAvailable, formatMargin, formatTime, formatYen, commentary, headlines
   };
 
   if (root) root.KeibaEngine = KeibaEngine;

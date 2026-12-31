@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CITY_LAYOUT } from '../world/cityLayout';
-import type { GameEvent, GameSnapshot, HeistNodeType, MapId, PlayerState, SmokeCloudState, Vec3 } from '../types/contracts';
+import type { GameEvent, GameSnapshot, HeistNodeType, LootRarity, MapId, PlayerState, SmokeCloudState, Vec3 } from '../types/contracts';
 import { breakerMount } from './cityBuilder';
 import { clamp01, damp, glyphTexture } from './materials';
 
@@ -377,7 +377,7 @@ interface Ring {
   alpha: number;
 }
 
-type BeaconKey = 'fence' | 'launder' | 'gate';
+type BeaconKey = 'fence' | 'casino' | 'gate';
 
 interface Beacon {
   key: BeaconKey;
@@ -392,14 +392,21 @@ interface Beacon {
 const BEACONS: Partial<Record<HeistNodeType, { key: BeaconKey; text: string; color: number; ink: string; radius: number }>> = {
   fence: { key: 'fence', text: '$', color: 0x2fe07f, ink: '#d8ffe6', radius: 1.2 },
   fence_premium: { key: 'fence', text: '$+', color: 0xffb52e, ink: '#fff0c4', radius: 1.2 },
-  launder_fast: { key: 'launder', text: '洗', color: 0x18d4ff, ink: '#dcfaff', radius: 1.3 },
-  launder_risky: { key: 'launder', text: '洗', color: 0x14c792, ink: '#d8fff0', radius: 1.3 },
+  enter_casino: { key: 'casino', text: 'CASINO', color: 0xff4fa8, ink: '#ffe6b0', radius: 2 },
   extract_gate: { key: 'gate', text: 'HOME', color: 0xffffff, ink: '#ffffff', radius: 2.2 }
 };
 
 const GLASS_SEGMENTS = new Map(
   CITY_LAYOUT.enterableBuildings.flatMap((b) => b.walls).flatMap((w) => (w.glassId ? [[w.glassId, w] as const] : []))
 );
+
+const RARITY_GLOW: Record<LootRarity, { color: number; count: number }> = {
+  common: { color: 0xb8c0c8, count: 6 },
+  uncommon: { color: 0x4be08a, count: 14 },
+  rare: { color: 0x4a9dff, count: 26 },
+  epic: { color: 0xb866ff, count: 42 },
+  legendary: { color: 0xffc23d, count: 80 }
+};
 
 const rand = (a: number, b: number): number => a + Math.random() * (b - a);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -416,6 +423,7 @@ export class VfxSystem {
   private readonly clouds = new SmokeVolume();
   private map: MapId | null = null;
   private sparkDebt = 0;
+  private barricadeTier = 0;
   private readonly flashLight = new THREE.PointLight(0xffc06a, 0, 14, 1.8);
   private readonly tracerGeo: THREE.BufferGeometry;
   private readonly ringGeo: THREE.BufferGeometry;
@@ -464,7 +472,7 @@ export class VfxSystem {
       const b = BEACONS[n.type];
       if (!b) continue;
       const roof = CITY_LAYOUT.enterableBuildings.find((e) => e.id === n.buildingId)?.height ?? 0;
-      this.addBeacon(b.key, n.pos, Math.max(roof + 0.6, n.type === 'extract_gate' ? 8.6 : 3.4), b.radius, b.color, b.text, b.ink);
+      this.addBeacon(b.key, n.pos, Math.max(roof + 0.6, n.type === 'extract_gate' ? 8.6 : n.type === 'enter_casino' ? 25 : 3.4), b.radius, b.color, b.text, b.ink);
     }
   }
 
@@ -526,6 +534,17 @@ export class VfxSystem {
     t.mat.color.setHex(color);
     t.life = 0.075;
     t.mesh.visible = true;
+  }
+
+  /** Sentry burst: a fat red-hot beam that is easy to follow from the yard. */
+  private sentryShot(from: THREE.Vector3, to: Vec3): void {
+    const len = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) || 1;
+    const dir = { x: (to.x - from.x) / len, y: (to.y - from.y) / len, z: (to.z - from.z) / len };
+    from.set(from.x + dir.x * 0.9, from.y + dir.y * 0.9, from.z + dir.z * 0.9);
+    this.tracer(from, to, 0xff4a2a, 0.05);
+    this.tracer(from, to, 0xfff0c8, 0.018);
+    this.muzzleFlash(from, dir, false);
+    this.spray(to, { x: -dir.x, y: 0.4, z: -dir.z }, 8, 5, [0xffd98a, 0xff7a3c], 0.05, 0.35);
   }
 
   private muzzleFlash(p: THREE.Vector3, dir: Vec3, suppressed: boolean): void {
@@ -596,21 +615,26 @@ export class VfxSystem {
     this.ring({ x: p.x, y: p.y + 0.14, z: p.z }, 0xffd257, 4.4 * scale, 1.2, true);
   }
 
-  /** Freshly washed notes: emerald and cyan glitter curling upward instead of a gold burst. */
-  private laundered(p: Vec3): void {
-    const flakes = [0x7dffcf, 0x35e0c0, 0x8fe9ff, 0xf2fffb];
-    for (let i = 0; i < 38; i++) {
-      const a = (i / 38) * Math.PI * 6;
-      this.bills.emit({ x: p.x + Math.cos(a) * 0.5, y: p.y + rand(0.1, 0.7), z: p.z + Math.sin(a) * 0.5 }, -Math.sin(a) * 1.7, rand(2.6, 5), Math.cos(a) * 1.7, 0.24, 0.11, flakes[i % 4], rand(1.6, 2.6), 3.6, 1.2);
+  /** Upward sparkle whose size and colour say how good the find was. */
+  private reveal(p: Vec3, rarity: LootRarity): void {
+    const { color, count } = RARITY_GLOW[rarity];
+    for (let i = 0; i < count; i++) {
+      const a = i * 2.4;
+      const r = rand(0.05, 0.45);
+      this.glow.emit({ x: p.x + Math.cos(a) * r, y: p.y + rand(0, 0.35), z: p.z + Math.sin(a) * r, vx: Math.cos(a) * 0.35, vy: rand(0.5, 1.9), vz: Math.sin(a) * 0.35, life: rand(0.5, 1.3), size: rand(0.03, 0.1), color: i % 4 ? color : 0xffffff, drag: 1 });
     }
-    for (let i = 0; i < 80; i++) {
-      const a = rand(0, Math.PI * 2);
-      const r = rand(0.2, 1.1);
-      this.glow.emit({ x: p.x + Math.cos(a) * r, y: p.y + rand(0, 0.8), z: p.z + Math.sin(a) * r, vx: -Math.sin(a) * 1.2, vy: rand(0.8, 3.2), vz: Math.cos(a) * 1.2, life: rand(0.7, 1.7), size: rand(0.05, 0.14), color: [0x10e89a, 0x2fe6ff, 0xe6fffa][i % 3], drag: 0.9 });
+    if (rarity === 'epic' || rarity === 'legendary') {
+      this.glow.emit({ x: p.x, y: p.y + 0.3, z: p.z, vx: 0, vy: 0, vz: 0, life: 0.35, size: 1.6, color, alpha: 0.55 });
+      this.ring({ x: p.x, y: p.y + 0.1, z: p.z }, color, rarity === 'legendary' ? 2.6 : 1.7, 0.7, true);
     }
-    // Soap bubbles
-    for (let i = 0; i < 14; i++) this.smoke.emit({ x: p.x + rand(-0.6, 0.6), y: p.y + rand(0, 0.6), z: p.z + rand(-0.6, 0.6), vx: rand(-0.4, 0.4), vy: rand(0.7, 1.6), vz: rand(-0.4, 0.4), life: rand(1.2, 2.2), size: rand(0.08, 0.2), color: 0xe9ffff, alpha: 0.5, drag: 0.6 });
-    this.ring({ x: p.x, y: 0.16, z: p.z }, 0x10e8b0, 4.2, 0.9, true);
+  }
+
+  /** Green motes spiralling up around whoever was patched up. */
+  private heal(p: Vec3): void {
+    for (let i = 0; i < 40; i++) {
+      const a = (i / 40) * Math.PI * 5;
+      this.glow.emit({ x: p.x + Math.cos(a) * 0.5, y: p.y + 0.15 + (i / 40) * 1.4, z: p.z + Math.sin(a) * 0.5, vx: -Math.sin(a) * 0.7, vy: rand(0.5, 1.4), vz: Math.cos(a) * 0.7, life: rand(0.6, 1.2), size: rand(0.05, 0.12), color: i % 3 ? 0x4dffa0 : 0xeafff2, drag: 0.8 });
+    }
   }
 
   private arcBurst(p: Vec3, n: Vec3): void {
@@ -694,8 +718,13 @@ export class VfxSystem {
       case 'gunshot': {
         const from = e.fromPlayer ? this.a.copy(playerMuzzle) : this.a.set(e.pos.x + e.dir.x * 0.6, e.pos.y, e.pos.z + e.dir.z * 0.6);
         const quiet = e.suppressed === true;
-        this.tracer(from, e.endPos, e.fromPlayer ? (quiet ? 0x8f8872 : 0xffe6a8) : 0xff9d7a, quiet ? 0.011 : 0.022);
+        // Drawn from the `turret_fire` event that accompanies it
+        if (e.weapon === 'turret') break;
+        const hostile = e.weapon === 'raider_rifle' ? 0xff5a3c : 0xff9d7a;
+        this.tracer(from, e.endPos, e.fromPlayer ? (quiet ? 0x8f8872 : 0xffe6a8) : hostile, quiet ? 0.011 : e.weapon === 'shotgun' ? 0.014 : 0.022);
         this.muzzleFlash(from, e.dir, quiet);
+        // A slug of smoke rolls out behind the pellets
+        if (e.weapon === 'shotgun' && !quiet) this.puff({ x: from.x + e.dir.x * 0.4, y: from.y, z: from.z + e.dir.z * 0.4 }, 3, 0xcfc6ba, 0.2, 0.7, 0.18, 0.8, 0.4);
         break;
       }
       case 'hit_spark':
@@ -746,8 +775,32 @@ export class VfxSystem {
         // Erupt on the customer's side of the counter, not inside the van
         this.fountain({ x: (e.pos.x + player.pos.x) / 2, y: 0.2, z: (e.pos.z + player.pos.z) / 2 }, 1);
         break;
-      case 'laundered':
-        this.laundered({ x: e.pos.x, y: Math.max(0.6, e.pos.y), z: e.pos.z });
+      case 'loot_revealed':
+        this.reveal(e.pos, e.item.rarity);
+        break;
+      case 'turret_fire':
+        this.sentryShot(this.a.set(e.from.x, e.from.y, e.from.z), e.to);
+        break;
+      case 'barricade_hit': {
+        // Raiders come from the street side (+Z)
+        const steel = this.barricadeTier === 2;
+        const n = { x: 0, y: 0.35, z: 1 };
+        this.spray(e.pos, n, steel ? 34 : 14, steel ? 8 : 5, steel ? [0xffe0a0, 0xffa53c, 0xffffff] : [0xffb060, 0xffd98a], steel ? 0.065 : 0.05, 0.5, 1.1);
+        if (steel) this.glow.emit({ x: e.pos.x, y: e.pos.y, z: e.pos.z + 0.1, vx: 0, vy: 0, vz: 0, life: 0.08, size: 0.9, color: 0xffc070, alpha: 0.7 });
+        else for (let i = 0; i < 12; i++) this.shards.emit(e.pos, rand(-1.8, 1.8), rand(1, 3.6), rand(0.4, 2.8), rand(0.03, 0.06), rand(0.12, 0.3), i % 2 ? 0x9b7650 : 0x74573a, rand(0.8, 1.6), 11, 0.4);
+        this.puff(e.pos, 4, steel ? 0x9aa0a6 : 0xb89a74, 0.34, 0.7, 0.2, 0.9, 0.5);
+        // The panel that takes the last hit goes down in a heap
+        if (e.remainingHp <= 0) for (let k = -3; k <= 3; k++) this.puff({ x: e.pos.x + k * 1.6, y: 0.4, z: e.pos.z }, 6, 0xa8927a, 0.42, 1.8, 0.6, 2, 0.9);
+        break;
+      }
+      case 'raid_ended':
+        if (e.victory) this.fountain(player.pos, 1.1);
+        break;
+      case 'casino_result':
+        if (e.delta > 0) this.fountain({ x: player.pos.x - Math.sin(player.yaw) * 1.4, y: 0.4, z: player.pos.z - Math.cos(player.yaw) * 1.4 }, e.jackpot ? 1.6 : 0.4, [0xffd257, 0xffb52e, 0xfff2c0, 0xff4fa8]);
+        break;
+      case 'medkit_used':
+        this.heal(player.pos);
         break;
       case 'extracted':
         // The trip home happens in the same step, so celebrate where the player lands
@@ -788,6 +841,7 @@ export class VfxSystem {
       this.map = s.currentMap;
       this.clear();
     }
+    this.barricadeTier = s.raid.barricadeTier;
     const arrival = events.reduce((last, e, i) => (e.type === 'map_changed' ? i : last), -1);
     events.forEach((e, i) => {
       if (i >= arrival || e.type === 'extracted') this.handle(e, playerMuzzle, s.player);
@@ -827,8 +881,8 @@ export class VfxSystem {
     const p = s.player;
     const urgent: Record<BeaconKey, boolean> = {
       fence: p.lootBag.length > 0,
-      launder: p.dirtyCash > 0,
-      gate: p.lootBag.length === 0 && p.dirtyCash === 0 && p.cleanCash > 0 && s.stats.itemsFenced > 0
+      casino: false,
+      gate: p.lootBag.length === 0 && ((p.cash > 0 && s.stats.itemsFenced > 0) || s.time.hoursUntilRaid < 3)
     };
     const city = s.currentMap === 'city';
     const indoors = p.activeBuildingId !== null && s.phase !== 'title';
@@ -843,7 +897,7 @@ export class VfxSystem {
       b.mat.uniforms.uTime.value = t;
       b.mesh.visible = b.opacity > 0.004;
       // Glyph keeps a readable screen size, floating higher the further away it is
-      const size = THREE.MathUtils.clamp(d * 0.055, 1.5, 10) * (b.key === 'gate' ? 1.7 : 1) * (hot ? 1.15 + Math.sin(t * 3.2) * 0.06 : 0.85);
+      const size = THREE.MathUtils.clamp(d * 0.055, 1.5, 10) * (b.key === 'fence' ? 1 : 1.7) * (hot ? 1.15 + Math.sin(t * 3.2) * 0.06 : 0.85);
       b.glyph.scale.set(size * b.aspect, size, 1);
       b.glyph.position.y = b.mesh.position.y + 2.5 + size * 0.6 + d * 0.06;
       b.glyphMat.opacity = indoors ? 0 : clamp01(b.opacity * (hot ? 2.3 : 2.9));
