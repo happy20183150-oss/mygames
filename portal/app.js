@@ -7,6 +7,7 @@
 
   const state = {
     categories: [],
+    platforms: [],
     games: [],
     activeCategory: 'all',
     credits: 6,
@@ -138,6 +139,9 @@
 
   function getFilteredGames() {
     if (state.activeCategory === 'all') return state.games;
+    if (state.activeCategory === 'mobile' || state.activeCategory === 'pc') {
+      return state.games.filter((g) => g.platform === state.activeCategory);
+    }
     if (state.activeCategory === 'updating') {
       return state.games.filter((g) => g.status === 'updating');
     }
@@ -146,6 +150,9 @@
 
   function countForCategory(id) {
     if (id === 'all') return state.games.length;
+    if (id === 'mobile' || id === 'pc') {
+      return state.games.filter((g) => g.platform === id).length;
+    }
     if (id === 'updating') return state.games.filter((g) => g.status === 'updating').length;
     return state.games.filter((g) => g.category === id).length;
   }
@@ -164,16 +171,20 @@
 
   function renderStatus() {
     const total = state.games.length;
+    const pcCount = state.games.filter((g) => g.platform === 'pc').length;
+    const mobileCount = state.games.filter((g) => g.platform === 'mobile').length;
     const updating = state.games.filter((g) => g.status === 'updating').length;
     const saved = state.games.filter((g) => hasGameSave(g.storageKey)).length;
 
     const onlineEl = document.getElementById('cabinet-online-count');
-    const totalEl = document.getElementById('stat-total');
+    const pcEl = document.getElementById('stat-pc');
+    const mobileEl = document.getElementById('stat-mobile');
     const updatingEl = document.getElementById('stat-updating');
     const savesEl = document.getElementById('stat-saves');
 
     if (onlineEl) onlineEl.textContent = String(total);
-    if (totalEl) totalEl.textContent = String(total);
+    if (pcEl) pcEl.textContent = String(pcCount);
+    if (mobileEl) mobileEl.textContent = String(mobileCount);
     if (updatingEl) updatingEl.textContent = String(updating);
     if (savesEl) savesEl.textContent = `${saved}/${total}`;
   }
@@ -286,8 +297,14 @@
     deck.append(controls);
 
     const metaRow = el('div', 'cab-meta-row');
+    const deviceClass =
+      game.platform === 'mobile'
+        ? 'cab-device cab-device-mobile'
+        : game.platform === 'pc'
+          ? 'cab-device cab-device-pc'
+          : 'cab-device';
     metaRow.append(
-      el('span', 'cab-device', game.device || 'PC'),
+      el('span', deviceClass, game.device || 'PC'),
       el('span', 'cab-updated', `UPD ${formatDate(game.updatedAt)}`),
     );
     deck.append(metaRow);
@@ -320,8 +337,45 @@
       return;
     }
 
-    for (const game of list) {
-      floor.append(buildCabinetCard(game));
+    const platformDefs =
+      state.platforms.length > 0
+        ? state.platforms
+        : [
+            { id: 'pc', badge: 'PC FLOOR', icon: '🖥', title: 'パソコン向きゲーム', description: '' },
+            { id: 'mobile', badge: 'MOBILE FLOOR', icon: '📱', title: 'スマホ向きゲーム', description: '' },
+          ];
+
+    for (const platform of platformDefs) {
+      const groupGames = list.filter((g) => g.platform === platform.id);
+      if (groupGames.length === 0) continue;
+
+      const section = el('section', 'floor-section');
+      section.setAttribute('data-platform', platform.id);
+      section.setAttribute('aria-label', platform.title);
+
+      const header = el('div', 'floor-header');
+      const headerMain = el('div', 'floor-header-main');
+      headerMain.append(el('span', 'floor-badge', `${platform.icon} ${platform.badge}`));
+
+      const headingGroup = el('div', 'floor-heading-group');
+      headingGroup.append(el('h2', 'floor-title', platform.title));
+      if (platform.description) {
+        headingGroup.append(el('p', 'floor-desc', platform.description));
+      }
+      headerMain.append(headingGroup);
+
+      header.append(
+        headerMain,
+        el('span', 'floor-count', `${groupGames.length} ${groupGames.length === 1 ? 'CABINET' : 'CABINETS'}`),
+      );
+
+      const grid = el('div', 'cabinet-grid');
+      for (const game of groupGames) {
+        grid.append(buildCabinetCard(game));
+      }
+
+      section.append(header, grid);
+      floor.append(section);
     }
   }
 
@@ -351,38 +405,45 @@
     if (btn) btn.disabled = true;
     hidePickBanner();
 
+    const gamesBySlug = new Map(list.map((g) => [g.slug, g]));
     const cards = Array.from(document.querySelectorAll('#arcade-floor .cabinet'));
-    cards.forEach((c) => c.classList.remove('is-picked', 'is-roulette'));
+    const entries = cards
+      .map((card) => ({ card, game: gamesBySlug.get(card.getAttribute('data-slug') || '') }))
+      .filter((entry) => Boolean(entry.game));
+    entries.forEach(({ card }) => card.classList.remove('is-picked', 'is-roulette'));
 
-    if (list.length === 1) {
-      const only = list[0];
-      state.pickedSlug = only.slug;
-      cards[0]?.classList.add('is-picked');
-      sfx.pick();
-      showPickBanner(only);
+    if (entries.length === 0) {
       state.isSpinning = false;
       if (btn) btn.disabled = false;
       return;
     }
 
-    const winnerIdx = Math.floor(Math.random() * list.length);
+    if (entries.length === 1) {
+      const { card, game } = entries[0];
+      state.pickedSlug = game.slug;
+      card.classList.add('is-picked');
+      sfx.pick();
+      showPickBanner(game);
+      state.isSpinning = false;
+      if (btn) btn.disabled = false;
+      return;
+    }
+
+    const winnerIdx = Math.floor(Math.random() * entries.length);
     const totalSteps = 12 + winnerIdx;
     let step = 0;
 
     function tick() {
-      const activeIdx = step % list.length;
-      cards.forEach((c, idx) => c.classList.toggle('is-roulette', idx === activeIdx));
+      const activeIdx = step % entries.length;
+      entries.forEach(({ card }, idx) => card.classList.toggle('is-roulette', idx === activeIdx));
       sfx.tick(step);
 
       if (step >= totalSteps) {
-        cards.forEach((c) => c.classList.remove('is-roulette'));
-        const winnerCard = cards[winnerIdx];
-        const winnerGame = list[winnerIdx];
+        entries.forEach(({ card }) => card.classList.remove('is-roulette'));
+        const { card: winnerCard, game: winnerGame } = entries[winnerIdx];
         state.pickedSlug = winnerGame.slug;
-        if (winnerCard) {
-          winnerCard.classList.add('is-picked');
-          winnerCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
+        winnerCard.classList.add('is-picked');
+        winnerCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         sfx.pick();
         showPickBanner(winnerGame);
         state.isSpinning = false;
@@ -561,6 +622,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const manifest = await res.json();
       state.categories = Array.isArray(manifest.categories) ? manifest.categories : [];
+      state.platforms = Array.isArray(manifest.platforms) ? manifest.platforms : [];
       state.games = Array.isArray(manifest.games) ? manifest.games : [];
       renderStatus();
       renderFilters();

@@ -58,7 +58,11 @@
             <div class="status-strip" aria-label="フロア稼働状況">
               <div class="stat-pill">
                 <span class="stat-dot stat-dot-cyan"></span>
-                <span>稼働中 <strong id="stat-total">6</strong>台</span>
+                <span>PC向き <strong id="stat-pc">3</strong>台</span>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-dot stat-dot-pink"></span>
+                <span>スマホ向き <strong id="stat-mobile">3</strong>台</span>
               </div>
               <div class="stat-pill">
                 <span class="stat-dot stat-dot-amber"></span>
@@ -100,9 +104,9 @@
           </div>
         </section>
 
-        <section class="arcade-floor" id="arcade-floor" aria-label="ゲーム筐体一覧">
+        <div class="arcade-floors" id="arcade-floor" aria-label="ゲーム筐体フロア">
           <div class="floor-loading" id="floor-loading">LOADING CABINETS...</div>
-        </section>
+        </div>
       </main>
 
       <footer class="arcade-footer">

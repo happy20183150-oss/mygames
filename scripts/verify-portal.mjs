@@ -148,6 +148,8 @@ async function main() {
 
     const desktopCheck = await page.evaluate(() => {
       const cards = Array.from(document.querySelectorAll('#arcade-floor .cabinet'));
+      const pcSection = document.querySelector('.floor-section[data-platform="pc"]');
+      const mobileSection = document.querySelector('.floor-section[data-platform="mobile"]');
       const thumbs = cards.map((card) => {
         const img = card.querySelector('.cab-screen img');
         return {
@@ -161,8 +163,18 @@ async function main() {
         .filter((c) => Boolean(c.querySelector('.badge-updating')))
         .map((c) => c.getAttribute('data-slug'))
         .sort();
+      const pcSlugs = pcSection
+        ? Array.from(pcSection.querySelectorAll('.cabinet')).map((c) => c.getAttribute('data-slug')).sort()
+        : [];
+      const mobileSlugs = mobileSection
+        ? Array.from(mobileSection.querySelectorAll('.cabinet')).map((c) => c.getAttribute('data-slug')).sort()
+        : [];
       return {
         cardCount: cards.length,
+        pcSlugs,
+        mobileSlugs,
+        pcTop: pcSection ? pcSection.getBoundingClientRect().top : null,
+        mobileTop: mobileSection ? mobileSection.getBoundingClientRect().top : null,
         thumbs,
         updatingSlugs,
         scrollW: document.documentElement.scrollWidth,
@@ -171,6 +183,18 @@ async function main() {
     });
 
     assert(desktopCheck.cardCount === 6, `Expected 6 cabinet cards, got ${desktopCheck.cardCount}`);
+    assert(
+      JSON.stringify(desktopCheck.pcSlugs) === JSON.stringify(['chrono-prism', 'dungeon-ledger', 'rob-run']),
+      `Unexpected PC floor slugs: ${JSON.stringify(desktopCheck.pcSlugs)}`,
+    );
+    assert(
+      JSON.stringify(desktopCheck.mobileSlugs) === JSON.stringify(['keiba-game', 'mochi-pop', 'parfait-parade']),
+      `Unexpected mobile floor slugs: ${JSON.stringify(desktopCheck.mobileSlugs)}`,
+    );
+    assert(
+      desktopCheck.pcTop !== null && desktopCheck.mobileTop !== null && desktopCheck.pcTop < desktopCheck.mobileTop,
+      `Desktop should show PC floor before mobile floor (pcTop=${desktopCheck.pcTop}, mobileTop=${desktopCheck.mobileTop})`,
+    );
     for (const t of desktopCheck.thumbs) {
       assert(t.hasImg && t.complete && t.naturalWidth > 100, `Thumbnail broken for ${t.slug}: ${JSON.stringify(t)}`);
     }
@@ -186,18 +210,47 @@ async function main() {
     await page.screenshot({ path: path.join(artifactsDir, 'portal-desktop.png'), fullPage: true });
 
     // 2. Portal Interactions
-    console.log('[verify] 2/5 Portal Interactions (filters, coin, modal)');
-    await page.click('[data-category="updating"]');
-    let visibleCount = await page.locator('#arcade-floor .cabinet').count();
-    assert(visibleCount === 2, `UPDATING filter expected 2 cards, got ${visibleCount}`);
+    console.log('[verify] 2/5 Portal Interactions (platform filters, coin, modal)');
+    await page.click('[data-category="mobile"]');
+    let filterState = await page.evaluate(() => ({
+      sections: Array.from(document.querySelectorAll('#arcade-floor .floor-section')).map((s) => s.getAttribute('data-platform')),
+      slugs: Array.from(document.querySelectorAll('#arcade-floor .cabinet')).map((c) => c.getAttribute('data-slug')).sort(),
+    }));
+    assert(
+      JSON.stringify(filterState.sections) === JSON.stringify(['mobile']) &&
+        JSON.stringify(filterState.slugs) === JSON.stringify(['keiba-game', 'mochi-pop', 'parfait-parade']),
+      `Mobile filter mismatch: ${JSON.stringify(filterState)}`,
+    );
 
-    await page.click('[data-category="action-3d"]');
-    visibleCount = await page.locator('#arcade-floor .cabinet').count();
-    assert(visibleCount === 2, `ACTION / 3D filter expected 2 cards, got ${visibleCount}`);
+    await page.click('[data-category="pc"]');
+    filterState = await page.evaluate(() => ({
+      sections: Array.from(document.querySelectorAll('#arcade-floor .floor-section')).map((s) => s.getAttribute('data-platform')),
+      slugs: Array.from(document.querySelectorAll('#arcade-floor .cabinet')).map((c) => c.getAttribute('data-slug')).sort(),
+    }));
+    assert(
+      JSON.stringify(filterState.sections) === JSON.stringify(['pc']) &&
+        JSON.stringify(filterState.slugs) === JSON.stringify(['chrono-prism', 'dungeon-ledger', 'rob-run']),
+      `PC filter mismatch: ${JSON.stringify(filterState)}`,
+    );
+
+    await page.click('[data-category="updating"]');
+    filterState = await page.evaluate(() => ({
+      slugs: Array.from(document.querySelectorAll('#arcade-floor .cabinet')).map((c) => c.getAttribute('data-slug')).sort(),
+    }));
+    assert(
+      JSON.stringify(filterState.slugs) === JSON.stringify(['dungeon-ledger', 'rob-run']),
+      `UPDATING filter mismatch: ${JSON.stringify(filterState)}`,
+    );
 
     await page.click('[data-category="all"]');
-    visibleCount = await page.locator('#arcade-floor .cabinet').count();
-    assert(visibleCount === 6, `ALL filter expected 6 cards, got ${visibleCount}`);
+    filterState = await page.evaluate(() => ({
+      sections: Array.from(document.querySelectorAll('#arcade-floor .floor-section')).length,
+      cards: document.querySelectorAll('#arcade-floor .cabinet').length,
+    }));
+    assert(
+      filterState.sections === 2 && filterState.cards === 6,
+      `ALL filter expected 2 sections & 6 cards, got ${JSON.stringify(filterState)}`,
+    );
 
     const beforeCredit = Number(await page.textContent('#credit-value'));
     await page.click('#btn-coin');
@@ -220,13 +273,23 @@ async function main() {
     console.log('[verify] 3/5 Portal Mobile (390x844)');
     await page.setViewportSize({ width: 390, height: 844 });
     await waitRaf(page, 400);
-    const mobileOverflow = await page.evaluate(() => ({
-      scrollW: document.documentElement.scrollWidth,
-      clientW: document.documentElement.clientWidth,
-    }));
+    const mobileCheck = await page.evaluate(() => {
+      const pcSection = document.querySelector('.floor-section[data-platform="pc"]');
+      const mobileSection = document.querySelector('.floor-section[data-platform="mobile"]');
+      return {
+        scrollW: document.documentElement.scrollWidth,
+        clientW: document.documentElement.clientWidth,
+        pcTop: pcSection ? pcSection.getBoundingClientRect().top : null,
+        mobileTop: mobileSection ? mobileSection.getBoundingClientRect().top : null,
+      };
+    });
     assert(
-      mobileOverflow.scrollW <= mobileOverflow.clientW + 1,
-      `Mobile horizontal overflow: scrollW=${mobileOverflow.scrollW}, clientW=${mobileOverflow.clientW}`,
+      mobileCheck.scrollW <= mobileCheck.clientW + 1,
+      `Mobile horizontal overflow: scrollW=${mobileCheck.scrollW}, clientW=${mobileCheck.clientW}`,
+    );
+    assert(
+      mobileCheck.mobileTop !== null && mobileCheck.pcTop !== null && mobileCheck.mobileTop < mobileCheck.pcTop,
+      `Mobile should show mobile floor before PC floor (mobileTop=${mobileCheck.mobileTop}, pcTop=${mobileCheck.pcTop})`,
     );
     await page.screenshot({ path: path.join(artifactsDir, 'portal-mobile.png'), fullPage: true });
     detach();

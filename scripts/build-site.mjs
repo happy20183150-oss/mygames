@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CATEGORIES, GAMES } from '../games.config.mjs';
+import { CATEGORIES, GAMES, PLATFORMS } from '../games.config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -129,6 +129,7 @@ function syncPortal() {
   const manifest = {
     generatedAt: new Date().toISOString(),
     categories: CATEGORIES,
+    platforms: PLATFORMS,
     games: GAMES.map((game) => {
       const thumbPath = path.join(distDir, 'thumbs', `${game.slug}.png`);
       return {
@@ -137,6 +138,7 @@ function syncPortal() {
         title: game.title,
         subtitle: game.subtitle,
         genre: game.genre,
+        platform: game.platform,
         category: game.category,
         status: game.status,
         statusNote: game.statusNote || null,
