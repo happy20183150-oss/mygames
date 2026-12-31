@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, SAVE_VERSION, STORAGE_KEY, makeRecordKey } from '../../src/shared/constants';
-import { loadSaveData, recordPlayResult, RhythmEngine, saveSaveData, TRACK_CATALOG } from '../../src/engine';
+import { getTrackSummary, loadSaveData, recordPlayResult, RhythmEngine, saveSaveData } from '../../src/engine';
 import type { PlayResult } from '../../src/shared/types';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -16,7 +16,7 @@ function mockStorage(json?: string) {
 }
 
 function result(partial: Partial<PlayResult> = {}): PlayResult {
-  const { track, charts } = TRACK_CATALOG[0];
+  const { track, charts } = getTrackSummary('neon-horizon')!;
   const engine = new RhythmEngine();
   engine.loadChart(track, charts.drift, { ...DEFAULT_SETTINGS, autoplay: true });
   engine.start();
@@ -85,7 +85,7 @@ it('rejects showcases, counts manual attempts and preserves personal achievement
 });
 
 it('keeps a run marked as assisted after autoplay is disabled', () => {
-  const { track, charts } = TRACK_CATALOG[0];
+  const { track, charts } = getTrackSummary('neon-horizon')!;
   const engine = new RhythmEngine();
   engine.loadChart(track, charts.drift, DEFAULT_SETTINGS);
   engine.start();

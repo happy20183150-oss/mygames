@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type KeyboardEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 import { ArrowLeft, Minus, Play, Plus, SlidersHorizontal } from 'lucide-react';
 import type { AppController, UIState } from '../shared/contracts';
 import {
@@ -55,10 +55,48 @@ const TrackCard = memo(function TrackCard({ summary, selected, record, onSelect 
   );
 });
 
+/** Depth of the rail's edge fades. Keep below `scroll-padding-block` so the selected card is never dimmed. */
+const EDGE_FADE_PX = 28;
+
+/** Keeps the selected card in view and fades only the rail edges that hide more cards. */
+function useTrackRail(selectedId: string, count: number): RefObject<HTMLDivElement | null> {
+  const rail = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const sync = () => {
+      const above = el.scrollTop;
+      const below = el.scrollHeight - el.clientHeight - above;
+      // the fade grows with the hidden distance, so it is exactly 0 at either end
+      const fade = (hidden: number) => `${Math.round(Math.min(EDGE_FADE_PX, Math.max(0, hidden)))}px`;
+      el.style.setProperty('--fade-top', fade(above));
+      el.style.setProperty('--fade-bottom', fade(below));
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', sync);
+      observer.disconnect();
+    };
+  }, [count]);
+
+  useEffect(() => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    rail.current?.querySelector('[data-selected=true]')
+      ?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+  }, [selectedId, count]);
+
+  return rail;
+}
+
 export function SongSelectOverlay({ controller, state }: { controller: AppController; state: UIState }) {
   const { tracks, settings, records } = state;
   const index = Math.max(0, tracks.findIndex((t) => t.track.id === state.selectedTrackId));
   const summary = tracks[index];
+  const rail = useTrackRail(state.selectedTrackId, tracks.length);
   if (!summary) return <main className="select" data-testid={TEST_IDS.selectOverlay} />;
   const { track } = summary;
   const difficulty = state.selectedDifficulty;
@@ -75,19 +113,22 @@ export function SongSelectOverlay({ controller, state }: { controller: AppContro
     e.stopPropagation();
     const next = (current + dir + items.length) % items.length;
     pick(items[next]);
-    e.currentTarget.querySelectorAll<HTMLElement>('[role=radio]')[next]?.focus();
+    e.currentTarget.querySelectorAll<HTMLElement>('[role=radio]')[next]?.focus({ preventScroll: true });
   };
 
   return (
     <main className="select" data-testid={TEST_IDS.selectOverlay} style={{ '--d': meta.color, '--dg': meta.glow } as CSSProperties}>
       <header className="select__top">
         <button type="button" className="btn btn--ghost" onClick={() => controller.goToTitle()} data-testid={TEST_IDS.selectBackBtn}><ArrowLeft size={16} /> BACK</button>
-        <h1>TRACK SELECT</h1>
+        <div className="select__heading">
+          <h1>TRACK SELECT</h1>
+          <span className="select__count">{String(tracks.length).padStart(2, '0')} TRACKS</span>
+        </div>
         <button type="button" className="btn btn--ghost" onClick={() => controller.openSettings()} data-testid={TEST_IDS.selectSettingsBtn}><SlidersHorizontal size={16} /> SETTINGS</button>
       </header>
 
       <div
-        className="select__tracks" role="radiogroup" aria-label="楽曲"
+        ref={rail} className="select__tracks" role="radiogroup" aria-label="楽曲"
         onKeyDown={rove(tracks, index, (t) => controller.selectTrack(t.track.id))}
       >
         {tracks.map((t) => (

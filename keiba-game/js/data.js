@@ -135,6 +135,8 @@
     middle: { id: 'middle', name: 'ミドルペース予想', hint: '流れは平均的。地力と仕掛けどころの勝負' },
     slow: { id: 'slow', name: 'スローペース予想', hint: '単騎逃げ濃厚。前で運ぶ馬の粘り込みに注意' }
   };
+  /** 逃げ馬が1頭もいないスロー予想で使う見立て */
+  const PACE_NO_LEADER_HINT = '逃げ馬不在。先行勢の出方次第でスローの瞬発力勝負';
 
   /**
    * kind: 'passive' = 観戦でも騎乗でも、条件を満たすと自動で発動（ムチでは発動しない）
@@ -333,7 +335,7 @@
     { id: 'carrot', own: true, title: 'ニンジン争奪戦', text: '{h}が隣の馬房のニンジンまで狙っている。', choices: [
       { label: '好きなだけどうぞ', effect: { condition: 1, fatigue: 12 }, done: '大満足で調子アップ。ただし体は少し重い' }, { label: '腹八分で', effect: { fatigue: -10 }, done: '軽めの食事で体がすっきりした' }] },
     { id: 'offer', own: true, title: 'ベテラン名手からの騎乗オファー', text: '「この馬、一度乗ってみたかったんだ」', choices: [
-      { label: '今回だけ任せる', effect: { cost: 500, pro: true }, done: '名手が手綱を取る。観戦のときだけ有効' }, { label: 'いつもの騎手と練習', effect: { gate: 1, fatigue: 6 }, done: '呼吸が合い、スタートが安定してきた' }] },
+      { label: '今回だけ任せる', effect: { cost: 500, pro: true }, done: '名手が手綱を取る。愛馬をAI騎手に任せる場合のみ有効（自分で乗ると無効）' }, { label: 'いつもの騎手と練習', effect: { gate: 1, fatigue: 6 }, done: '呼吸が合い、スタートが安定してきた' }] },
     { id: 'thanks', own: true, title: 'ファン感謝イベント', text: '{h}と写真を撮りたいファンの列ができている。', choices: [
       { label: '参加する', effect: { cash: 300, fatigue: 14 }, done: '謝礼¥300。人気者は少し気疲れした' }, { label: '静かに過ごす', effect: { fatigue: -12 }, done: '馬房でぐっすり。疲れが抜けた' }] },
     { id: 'spark', own: true, title: '併せ馬での覚醒', text: '先輩馬に並びかけた瞬間、{h}の目の色が変わった。', choices: [
@@ -355,7 +357,7 @@
 
   const KeibaData = {
     RACES, BRACKETS, COATS, NAME_HEADS, NAME_TAILS, NAME_SPECIALS, JOCKEYS, STYLES, STYLE_KEYS, STATS, GRADES,
-    CONDITIONS, WEATHERS, TRACKS, PACES, SKILLS, SKILL_KINDS, MARKS, BET_TYPES, BET_KEYS, COMMENTS, COMMENTARY, TITLES, ECONOMY,
+    CONDITIONS, WEATHERS, TRACKS, PACES, PACE_NO_LEADER_HINT, SKILLS, SKILL_KINDS, MARKS, BET_TYPES, BET_KEYS, COMMENTS, COMMENTARY, TITLES, ECONOMY,
     WINDS, distanceGrade, LEGENDS, RIVAL_TITLES, SIRES, NICKS, STABLE, TRAININGS, EVENTS
   };
 

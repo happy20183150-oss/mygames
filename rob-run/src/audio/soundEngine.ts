@@ -46,10 +46,6 @@ const SONG: Array<{ bass: number; pad: number[] }> = [
 ];
 const ARP = [0, 2, 1, 3, 2, 1, 3, 2];
 
-/** Seconds the HUD keeps a casino result hidden while reels or ball are moving. */
-const SLOTS_REVEAL = 1.0;
-const WHEEL_REVEAL = 2.2;
-
 const REVEAL_NOTES: Record<LootRarity, number[]> = {
   common: [520],
   uncommon: [659, 784],
@@ -78,8 +74,6 @@ class SoundEngine implements ISoundEngine {
   /** Context time of the next jukebox sixteenth; 0 while the music is off. */
   private songAt = 0;
   private floorChime = 0;
-  private spins = { slots: -1, wheel: -1, cards: 0 };
-  private quickReveal = false;
   private listener = { x: 0, z: 0, rx: 1, rz: 0 };
 
   /* ------------------------------ setup ------------------------------ */
@@ -603,8 +597,12 @@ class SoundEngine implements ISoundEngine {
           [330, 294, 247, 165].forEach((n, i) => this.tone(o, 'sawtooth', n, n * 0.98, i * 0.2, i === 3 ? 0.8 : 0.24, 0.12));
         }
         break;
+      case 'casino_sfx':
+        this.casinoSfx(g, e.kind);
+        break;
       case 'casino_result': {
-        const wait = this.quickReveal ? 0.2 : e.game === 'slots' ? SLOTS_REVEAL : e.game === 'roulette' ? WHEEL_REVEAL : 0.35;
+        // The simulation settles only once reels, cards and ball are at rest; leave their last clunk a beat
+        const wait = 0.08;
         const o = this.out(g, { gain: 1, pan: 0 }, wait + (e.jackpot ? 4 : 1.4));
         if (e.jackpot) {
           // Bells, a climbing fanfare and a hopper that will not stop paying
@@ -755,7 +753,6 @@ class SoundEngine implements ISoundEngine {
     const fl = Math.hypot(fx, fz) || 1;
     const p = s.player;
     const playing = s.phase === 'playing' || s.phase === 'looting';
-    this.quickReveal = s.settings.reduceMotion;
     const ear = playing ? p.pos : pos;
     this.listener = { x: ear.x, z: ear.z, rx: -fz / fl, rz: fx / fl };
     for (const e of events) this.onEvent(e);
@@ -913,10 +910,6 @@ class SoundEngine implements ISoundEngine {
   private updateCasino(g: Graph, s: GameSnapshot, on: boolean, dt: number): void {
     const now = g.ctx.currentTime;
     this.steer(g.floor, on ? 0.075 * (0.8 + 0.2 * Math.sin(now * 0.9) * Math.sin(now * 0.37)) : 0, { gain: 1, pan: 0 });
-    const c = s.casino;
-    const cards = c.bjPlayerHand.length + c.bjDealerHand.length;
-    const before = this.spins;
-    this.spins = { slots: c.slotsSpinId, wheel: c.rouletteSpinId, cards };
     if (!on) return;
 
     this.floorChime -= dt;
@@ -926,33 +919,102 @@ class SoundEngine implements ISoundEngine {
       const o = this.out(g, { gain: 0.22, pan: Math.random() * 1.4 - 0.7 }, 1);
       for (let i = 0; i < 4; i++) this.tone(o, 'triangle', root * [1, 1.25, 1.5, 2][i], root * [1, 1.25, 1.5, 2][i], i * 0.07, 0.24, 0.07);
     }
-    if (s.phase !== 'casino' || before.slots < 0) return;
-    if (c.slotsSpinId !== before.slots) {
-      const len = this.quickReveal ? 0.15 : SLOTS_REVEAL;
-      const o = this.out(g, { gain: 1, pan: 0 }, len + 0.4);
-      this.burst(o, 'bandpass', 900, 500, 2, 0, 0.1, 0.4);
-      for (let d = 0.05; d < len; d += 0.046) this.tone(o, 'square', 640 + (d * 900) % 340, 520, d, 0.018, 0.045);
-      // Reels clunk home one after another
-      for (const k of [0.5, 0.75, 1]) {
-        this.tone(o, 'triangle', 260, 120, len * k, 0.07, 0.35);
-        this.burst(o, 'bandpass', 1700, 900, 2, len * k, 0.04, 0.3);
+  }
+
+  /** Mechanical voices of the player's own table, fired by the simulation at the exact moment of contact. */
+  private casinoSfx(g: Graph, kind: Extract<GameEvent, { type: 'casino_sfx' }>['kind']): void {
+    const jitter = 0.96 + Math.random() * 0.08;
+    const voice = (len: number, gain = 1): GainNode => this.out(g, { gain, pan: 0 }, len);
+    switch (kind) {
+      case 'lever_pull': {
+        // Ratchet pawls clicking past, the spring winding up, a stop, then the arm flying home
+        const o = voice(1);
+        for (let i = 0; i < 8; i++) {
+          this.burst(o, 'bandpass', 2600 + i * 130, 1500, 5, i * 0.021, 0.018, 0.5);
+          this.tone(o, 'square', 340 + i * 22, 240, i * 0.021, 0.016, 0.07);
+        }
+        this.tone(o, 'sawtooth', 92, 178, 0, 0.18, 0.09);
+        this.tone(o, 'triangle', 170, 62, 0.175, 0.13, 0.55);
+        this.burst(o, 'lowpass', 1500, 260, 1, 0.175, 0.07, 0.5);
+        this.tone(o, 'triangle', 620, 940, 0.22, 0.3, 0.05);
+        this.tone(o, 'triangle', 131, 70, 0.35, 0.1, 0.34);
+        // Reels winding up behind the glass
+        this.burst(o, 'bandpass', 420, 1100, 2.5, 0.3, 0.5, 0.13, 0.12);
+        break;
       }
-    }
-    if (c.rouletteSpinId !== before.wheel) {
-      const len = this.quickReveal ? 0.2 : WHEEL_REVEAL;
-      const o = this.out(g, { gain: 1, pan: 0 }, len + 0.4);
-      this.burst(o, 'bandpass', 2300, 900, 1.6, 0, len * 0.8, 0.16, 0.1);
-      // Ball hopping across the frets, slower and slower
-      for (let d = len * 0.45, gap = 0.035; d < len; d += gap, gap *= 1.17) this.tone(o, 'square', 2300 + Math.random() * 700, 1700, d, 0.014, 0.1);
-      this.tone(o, 'triangle', 900, 520, len, 0.06, 0.24);
-    }
-    // A fresh deal lays four cards; the hand shrinks when a new one starts
-    const dealt = cards < before.cards ? cards : cards - before.cards;
-    if (dealt > 0) {
-      const o = this.out(g, { gain: 1, pan: 0 }, 1);
-      for (let i = 0; i < Math.min(6, dealt); i++) {
-        this.burst(o, 'bandpass', 2200, 5200, 1.1, i * 0.1, 0.07, 0.36, 0.012);
-        this.burst(o, 'lowpass', 900, 300, 0.8, i * 0.1 + 0.07, 0.035, 0.3);
+      case 'reel_stop': {
+        const o = voice(0.4);
+        this.tone(o, 'triangle', 215 * jitter, 74, 0, 0.12, 0.7);
+        this.tone(o, 'square', 118 * jitter, 60, 0, 0.05, 0.14);
+        this.burst(o, 'bandpass', 2100, 700, 1.6, 0, 0.045, 0.6);
+        this.burst(o, 'bandpass', 3400, 2400, 6, 0.052, 0.022, 0.26);
+        this.tone(o, 'sine', 1480 * jitter, 1460, 0.01, 0.16, 0.045);
+        break;
+      }
+      case 'coin_drop': {
+        // Each coin is a pair of inharmonic partials ringing off the steel tray
+        const o = voice(2.1);
+        for (let i = 0; i < 24; i++) {
+          const at = 0.02 + i * 0.055 + Math.random() * 0.045;
+          const f = 2500 + Math.random() * 2300;
+          const level = 0.1 * (1 - i / 34);
+          this.tone(o, 'sine', f, f * 0.995, at, 0.16, level);
+          this.tone(o, 'sine', f * 1.51, f * 1.5, at, 0.09, level * 0.6);
+          if (i % 2) this.burst(o, 'highpass', 5200, 6800, 1, at, 0.018, 0.12);
+        }
+        break;
+      }
+      case 'chip_place': {
+        const o = voice(0.4);
+        for (const [at, f, level] of [[0, 2350, 0.3], [0.068, 2820, 0.22]]) {
+          this.tone(o, 'triangle', f * jitter, f * 0.82, at, 0.042, level);
+          this.tone(o, 'sine', f * 1.72 * jitter, f * 1.6, at, 0.026, level * 0.5);
+          this.burst(o, 'bandpass', 4200, 2600, 2, at, 0.02, level * 1.3);
+        }
+        this.burst(o, 'lowpass', 520, 160, 0.8, 0, 0.06, 0.2);
+        break;
+      }
+      case 'card_slide': {
+        const o = voice(0.5);
+        this.burst(o, 'bandpass', 1700 * jitter, 4900, 0.8, 0, 0.2, 0.34, 0.05);
+        this.burst(o, 'highpass', 6200, 4200, 0.7, 0.03, 0.15, 0.09, 0.03);
+        this.burst(o, 'lowpass', 760, 260, 0.8, 0.29, 0.05, 0.3);
+        break;
+      }
+      case 'card_flip': {
+        const o = voice(0.5);
+        this.burst(o, 'bandpass', 1300, 3600, 1, 0, 0.1, 0.16, 0.05);
+        this.burst(o, 'bandpass', 3500 * jitter, 1500, 1.8, 0.1, 0.028, 0.75);
+        this.tone(o, 'triangle', 860, 330, 0.1, 0.03, 0.2);
+        this.burst(o, 'lowpass', 900, 260, 0.8, 0.34, 0.05, 0.34);
+        break;
+      }
+      case 'wheel_launch': {
+        // Ivory running round a wooden track: one low whoosh per orbit, slowing towards the drop
+        const o = voice(3.2);
+        this.burst(o, 'bandpass', 620, 380, 1.3, 0, 2.7, 0.2, 0.18);
+        this.burst(o, 'bandpass', 2600, 1300, 5, 0, 2.3, 0.1, 0.12);
+        this.tone(o, 'triangle', 142, 96, 0, 0.16, 0.34);
+        for (let at = 0.1, gap = 0.2; at < 2.3; at += gap, gap *= 1.1) this.burst(o, 'bandpass', 900, 520, 2.2, at, gap * 0.9, 0.12, gap * 0.4);
+        break;
+      }
+      case 'ball_tick': {
+        const o = voice(0.25);
+        this.tone(o, 'triangle', 3300 * jitter, 2500, 0, 0.028, 0.36);
+        this.tone(o, 'sine', 5400 * jitter, 5200, 0, 0.06, 0.12);
+        this.burst(o, 'highpass', 4600, 3600, 1, 0, 0.012, 0.34);
+        break;
+      }
+      case 'ball_drop': {
+        // Rattles between two frets and settles with a hollow knock
+        const o = voice(0.7);
+        for (const [at, level] of [[0, 0.4], [0.07, 0.24], [0.12, 0.15], [0.155, 0.09]]) {
+          this.tone(o, 'triangle', 1650 * jitter, 1050, at, 0.035, level);
+          this.burst(o, 'bandpass', 3000, 1900, 2.4, at, 0.018, level);
+        }
+        this.tone(o, 'sine', 330, 208, 0.16, 0.26, 0.38);
+        this.tone(o, 'triangle', 660, 430, 0.16, 0.13, 0.12);
+        break;
       }
     }
   }

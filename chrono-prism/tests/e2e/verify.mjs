@@ -164,9 +164,11 @@ async function main() {
 
     const trackIds = [
       'neon-horizon',
+      'mirage-arcade',
       'cybernetic-pulse',
       'astral-lattice',
       'quantum-fracture',
+      'seraphim-protocol',
       'event-horizon-zero',
     ];
     for (const id of trackIds) {
@@ -186,6 +188,16 @@ async function main() {
     await checkNoOverflow(page, 'select-drift');
     await page.screenshot({ path: path.join(artifactsDir, '02-select-drift.png') });
 
+    // 2b. Song select — new track #1 (mirage-arcade / hyper)
+    await page.click('[data-testid="track-card-mirage-arcade"]');
+    await page.click('[data-testid="diff-btn-hyper"]');
+    await page.waitForTimeout(900);
+    const mirageLevelText = await page.locator('[data-testid="select-level-badge"]').innerText();
+    const mirageNpsText = await page.locator('[data-testid="select-nps-value"]').innerText();
+    console.log('[select mirage]', { mirageLevelText, mirageNpsText });
+    await checkNoOverflow(page, 'select-mirage');
+    await page.screenshot({ path: path.join(artifactsDir, '02b-select-mirage.png') });
+
     // 3. Song select — ultra-hard (event-horizon-zero / singularity)
     await page.click('[data-testid="track-card-event-horizon-zero"]');
     await page.click('[data-testid="diff-btn-singularity"]');
@@ -198,6 +210,16 @@ async function main() {
     assert(singLv > driftLv, `Expected singularity level (${singLv}) > drift level (${driftLv})`);
     await checkNoOverflow(page, 'select-singularity');
     await page.screenshot({ path: path.join(artifactsDir, '03-select-singularity.png') });
+
+    // 3b. Song select — new track #2 (seraphim-protocol / singularity)
+    await page.click('[data-testid="track-card-seraphim-protocol"]');
+    await page.click('[data-testid="diff-btn-singularity"]');
+    await page.waitForTimeout(900);
+    const seraphimLevelText = await page.locator('[data-testid="select-level-badge"]').innerText();
+    const seraphimNpsText = await page.locator('[data-testid="select-nps-value"]').innerText();
+    console.log('[select seraphim]', { seraphimLevelText, seraphimNpsText });
+    await checkNoOverflow(page, 'select-seraphim');
+    await page.screenshot({ path: path.join(artifactsDir, '03b-select-seraphim.png') });
 
     // 4. Settings & Calibration modal
     await page.click('[data-testid="select-settings-btn"]');
@@ -221,7 +243,7 @@ async function main() {
     // 5. Real manual gameplay (neon-horizon / drift)
     await page.click('[data-testid="track-card-neon-horizon"]');
     await page.click('[data-testid="diff-btn-drift"]');
-    const autoplayPressed = await page.getAttribute('[data-testid="select-autoplay-toggle"]', 'aria-pressed');
+    const autoplayPressed = await page.getAttribute('[data-testid="select-autoplay-toggle"]', 'aria-checked');
     if (autoplayPressed === 'true') {
       await page.click('[data-testid="select-autoplay-toggle"]');
     }
@@ -270,10 +292,45 @@ async function main() {
     await page.click('[data-testid="pause-quit-btn"]');
     await page.waitForSelector('[data-testid="select-overlay"]', { timeout: 10000 });
 
-    // 6. Boss autoplay showcase (event-horizon-zero / singularity)
+    // 6. New track showcase (seraphim-protocol / singularity autoplay)
+    await page.click('[data-testid="track-card-seraphim-protocol"]');
+    await page.click('[data-testid="diff-btn-singularity"]');
+    const apSeraphim = await page.getAttribute('[data-testid="select-autoplay-toggle"]', 'aria-checked');
+    if (apSeraphim !== 'true') {
+      await page.click('[data-testid="select-autoplay-toggle"]');
+    }
+    await page.click('[data-testid="select-launch-btn"]');
+    await page.waitForSelector('[data-testid="hud-overlay"]', { timeout: 10000 });
+    const seraphimStart = Date.now();
+    let seraphimStats = null;
+    while (Date.now() - seraphimStart < 18000) {
+      seraphimStats = await page.evaluate(() => ({
+        t: window.__CHRONO_PRISM_DEBUG__.getSongTimeSec(),
+        combo: window.__CHRONO_PRISM_DEBUG__.getCombo(),
+        score: window.__CHRONO_PRISM_DEBUG__.getScore(),
+        accuracy: window.__CHRONO_PRISM_DEBUG__.getAccuracy(),
+        grade: window.__CHRONO_PRISM_DEBUG__.getGrade(),
+        visible: window.__CHRONO_PRISM_DEBUG__.getVisibleNoteCount(),
+      }));
+      if (seraphimStats.t >= 11.5 && seraphimStats.combo >= 15) break;
+      await page.waitForTimeout(250);
+    }
+    console.log('[gameplay seraphim]', seraphimStats);
+    assert(seraphimStats && seraphimStats.combo >= 15, `Expected combo >= 15 on Seraphim autoplay, got ${JSON.stringify(seraphimStats)}`);
+    assert(seraphimStats.score > 10000, `Expected score > 10000 on Seraphim autoplay, got ${JSON.stringify(seraphimStats)}`);
+    await checkNoOverflow(page, 'gameplay-seraphim');
+    await page.screenshot({ path: path.join(artifactsDir, '06b-gameplay-seraphim.png') });
+
+    // Quit back to select for boss showcase
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="pause-overlay"]', { timeout: 5000 });
+    await page.click('[data-testid="pause-quit-btn"]');
+    await page.waitForSelector('[data-testid="select-overlay"]', { timeout: 10000 });
+
+    // 6b. Boss autoplay showcase (event-horizon-zero / singularity)
     await page.click('[data-testid="track-card-event-horizon-zero"]');
     await page.click('[data-testid="diff-btn-singularity"]');
-    const ap2 = await page.getAttribute('[data-testid="select-autoplay-toggle"]', 'aria-pressed');
+    const ap2 = await page.getAttribute('[data-testid="select-autoplay-toggle"]', 'aria-checked');
     if (ap2 !== 'true') {
       await page.click('[data-testid="select-autoplay-toggle"]');
     }
@@ -285,6 +342,9 @@ async function main() {
     let bossStats = null;
     while (Date.now() - waitStart < 18000) {
       bossStats = await page.evaluate(() => ({
+        screen: window.__CHRONO_PRISM_DEBUG__.getScreen(),
+        track: window.__CHRONO_PRISM_DEBUG__.getSelectedTrackId(),
+        diff: window.__CHRONO_PRISM_DEBUG__.getSelectedDifficulty(),
         t: window.__CHRONO_PRISM_DEBUG__.getSongTimeSec(),
         combo: window.__CHRONO_PRISM_DEBUG__.getCombo(),
         score: window.__CHRONO_PRISM_DEBUG__.getScore(),

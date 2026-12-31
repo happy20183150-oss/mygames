@@ -1,25 +1,35 @@
 import * as THREE from 'three';
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT } from '../world/cityLayout';
-import type {
-  BackDoorSpec,
-  DecorativeBuildingSpec,
-  EnterableBuildingId,
-  EnterableBuildingSpec,
-  GameEvent,
-  GameSnapshot,
-  HeistNodeSpec,
-  HeistNodeState,
-  HeistNodeType,
-  InteriorPropSpec,
-  MapId,
-  PlayerState,
-  Vec3,
-  WallSegment
+import {
+  EUROPEAN_ROULETTE_WHEEL,
+  SLOT_DRUM_STOPS,
+  type BackDoorSpec,
+  type CasinoState,
+  type DecorativeBuildingSpec,
+  type EnterableBuildingId,
+  type EnterableBuildingSpec,
+  type GameEvent,
+  type GameSnapshot,
+  type HeistNodeSpec,
+  type HeistNodeState,
+  type HeistNodeType,
+  type InteriorPropSpec,
+  type MapId,
+  type PlayerState,
+  type PlayingCard,
+  type RouletteBetType,
+  type Vec3,
+  type WallSegment
 } from '../types/contracts';
 import {
+  BJ_FELT,
   GeometryBatch,
   MaterialLibrary,
   PartBuilder,
+  RED_NUMBERS,
+  ROTOR,
+  ROULETTE_FELT,
+  ROULETTE_ZONES,
   buildPistol,
   buildRifle,
   buildShotgun,
@@ -29,6 +39,7 @@ import {
   createRng,
   damp,
   disposeObject,
+  rouletteCell,
   type Rng,
   type SignStyle,
   type SurfaceKind
@@ -1167,12 +1178,14 @@ function buildSlotBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
       ctx.fillRect(14, 156, w - 28, 5);
       ctx.font = '900 34px "Arial Black", sans-serif';
       ctx.fillText('JACKPOT 50x', w / 2, 284);
-    }, 1.35)
+    }, 0.6)
   );
   const n = 7;
   const pitch = len / n;
   parts.box(p.color, x, bottom + tall / 2, z, 0.3, tall, len);
   for (const side of [-1, 1]) for (let i = 0; i < n; i++) {
+    // The middle place on the player's side belongs to the live `SlotRig`
+    if (side > 0 && i === 3) continue;
     const theme = (i + (side > 0 ? 0 : 2)) % 4;
     const tone = [0xff2f7a, 0x22c8ff, 0xffae2a, 0x9a5aff][theme];
     // Local +Z is the player's side
@@ -1190,8 +1203,11 @@ function buildSlotBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
       batch.box(chaseMaterials(lib)[i % 3], 0, 0.36, front + 0.005, w - 0.2, 0.42, 0.02, { cast: false });
       for (let k = 0; k < 4; k++) batch.cyl(lib.emissive([0xff4050, 0xffd84a, 0x3fe08a, 0x36c6ff][k], 1.6), -0.3 + k * 0.2, 0.905, front - 0.14, 0.045, 0.05, 0.03, 10, { rx: 0.25, cast: false });
       batch.cyl(neon, 0, tall + 0.16, front * 0.4, 0.07, 0.09, 0.26, 12, { cast: false });
-      parts.cyl(0xc9d2d8, w / 2 + 0.03, 1.1, front * 0.5, 0.018, 0.018, 0.42, 8);
-      parts.sphere(0xd32f3a, w / 2 + 0.03, 1.34, front * 0.5, 0.05);
+      // Its neighbour gives up a lever so the hero's arm can swing
+      if (side < 0 || i !== 4) {
+        parts.cyl(0xc9d2d8, w / 2 + 0.03, 1.1, front * 0.5, 0.018, 0.018, 0.42, 8);
+        parts.sphere(0xd32f3a, w / 2 + 0.03, 1.34, front * 0.5, 0.05);
+      }
       // Stool
       stool(parts, 0, front + 0.5, 0xa21f2f);
     });
@@ -1202,19 +1218,6 @@ function stool(parts: PartBuilder, x: number, z: number, tone: number, h = 0.62)
   parts.cyl(0xd8a13a, x, 0.03, z, 0.2, 0.23, 0.05, 16);
   parts.cyl(0xd8a13a, x, h / 2, z, 0.028, 0.028, h, 8);
   parts.cyl(tone, x, h + 0.03, z, 0.2, 0.19, 0.1, 18);
-}
-
-/** Printed felt; text faces the players on the south side. */
-function feltMaterial(lib: MaterialLibrary, key: string, w: number, h: number, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): THREE.MeshStandardMaterial {
-  return lib.canvas(`felt:${key}`, w, h, (ctx, cw, ch, rnd) => {
-    ctx.fillStyle = '#0f6b43';
-    ctx.fillRect(0, 0, cw, ch);
-    for (let i = 0; i < 5000; i++) {
-      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.05)';
-      ctx.fillRect(rnd() * cw, rnd() * ch, 2, 2);
-    }
-    draw(ctx, cw, ch);
-  }, 0.08);
 }
 
 const CHIP_TONES = [0xd32f3a, 0x2f6fd0, 0x1f9c62, 0x23202a, 0xf2ead8];
@@ -1236,61 +1239,46 @@ function buildBlackjackTable(lib: MaterialLibrary, batch: GeometryBatch, parts: 
     };
     batch.add(lib.surface('wood', 0x5a2f1c, 0.45), half(R, h - 0.05, 0.1), 0, 0, -d / 2);
     batch.box(lib.surface('wood', 0x5a2f1c, 0.45), 0, h - 0.05, -d / 2, w, 0.1, 0.16);
-    const felt = feltMaterial(lib, 'blackjack', 1024, 512, (ctx, cw, ch) => {
-      ctx.strokeStyle = '#f0cf7a';
-      ctx.fillStyle = '#f0cf7a';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 4;
-      ctx.font = '800 46px Georgia, serif';
-      ctx.fillText('BLACKJACK PAYS 3 TO 2', cw / 2, ch * 0.4);
-      ctx.font = 'italic 700 26px Georgia, serif';
-      ctx.fillText('Dealer must stand on 17', cw / 2, ch * 0.5);
-      for (let i = 0; i < 5; i++) {
-        const a = Math.PI * (0.16 + 0.17 * i);
-        ctx.beginPath();
-        ctx.arc(cw / 2 + Math.cos(a) * cw * 0.37, Math.sin(a) * ch * 0.76, 36, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    });
     const top = new THREE.CircleGeometry(R - 0.16, 48, Math.PI, Math.PI);
     const uv = top.getAttribute('uv');
     // The half disc only covers the lower half of its UV square
     for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) * 2);
     top.scale(1, sz, 1);
     top.rotateX(-Math.PI / 2);
-    batch.add(felt, top, 0, h + 0.004, -d / 2 + 0.06, { keepUv: true, cast: false });
+    batch.add(lib.blackjackFelt(), top, 0, h + 0.004, -d / 2 + 0.06, { keepUv: true, cast: false });
     const rail = new THREE.TorusGeometry(R - 0.07, 0.085, 10, 48, Math.PI);
     rail.rotateX(Math.PI / 2);
     rail.scale(1, 1, sz);
     parts.add(rail, 0x3a1016, 0, h + 0.02, -d / 2);
     for (const s of [-1, 0, 1]) parts.cyl(0x4a2415, s * 1.3, (h - 0.1) / 2, -0.25, 0.16, 0.3, h - 0.1, 14);
     parts.box(0xd8a13a, 0, 0.05, -0.25, 3.4, 0.08, 0.6);
-    // Shoe, chip tray, dealt cards
-    parts.box(0x17141a, 1.55, h + 0.09, -d / 2 + 0.32, 0.22, 0.18, 0.36, { ry: -0.3 });
-    parts.box(0x2a2430, 0, h + 0.02, -d / 2 + 0.2, 1.3, 0.05, 0.24);
-    for (let i = 0; i < 9; i++) for (let k = 0; k < 5; k++) parts.cyl(CHIP_TONES[i % 5], -0.54 + i * 0.135, h + 0.07, -d / 2 + 0.13 + k * 0.034, 0.05, 0.05, 0.028, 12, { rx: Math.PI / 2 });
-    const card = (cx: number, cz: number, ry: number, red: boolean): void => {
-      parts.box(0xfdfbf4, cx, h + 0.012, cz, 0.13, 0.006, 0.19, { ry });
-      parts.box(red ? 0xd32f3a : 0x1a1a22, cx, h + 0.0165, cz, 0.045, 0.004, 0.06, { ry: ry + 0.78 });
-    };
-    for (let i = 0; i < 5; i++) {
+    // Brass shoe on the dealer's right (west), its mouth towards the middle of the table
+    batch.at(SHOE.x - 0.16, h, -0.86, -0.5, () => {
+      const brass = lib.gold();
+      batch.box(lib.flat(0x1a0d10, 0.35, 0.2), 0, 0.1, -0.02, 0.27, 0.17, 0.42, { rx: 0.12 });
+      for (const s of [-1, 1]) batch.box(brass, s * 0.145, 0.11, -0.02, 0.022, 0.22, 0.46, { rx: 0.12 });
+      batch.box(brass, 0, 0.215, -0.08, 0.3, 0.02, 0.34, { rx: 0.12 });
+      batch.box(brass, 0, 0.03, 0.22, 0.31, 0.05, 0.05);
+      batch.box(lib.flat(0xfffaf0, 0.6), 0, 0.085, 0.2, 0.25, 0.1, 0.012, { rx: -0.6 });
+    });
+    // Chip tray in front of the dealer
+    parts.box(0x2a2430, 0.6, h + 0.02, -d / 2 + 0.2, 1.1, 0.05, 0.24);
+    for (let i = 0; i < 7; i++) for (let k = 0; k < 5; k++) parts.cyl(CHIP_TONES[i % 5], 0.18 + i * 0.14, h + 0.07, -d / 2 + 0.13 + k * 0.034, 0.05, 0.05, 0.028, 12, { rx: Math.PI / 2 });
+    // Two sloping rails hold the hands up to the camera
+    for (const { x, z } of [HANDS.player, HANDS.dealer]) {
+      const len = CARD_GAP * 4 + CARD.w + 0.1;
+      const cx = x - CARD.w / 2 - 0.05 + len / 2;
+      batch.box(lib.flat(0x34101a, 0.55, 0.05), cx, h + 0.018 + (CARD.h / 2) * Math.sin(CARD_TILT), z, len, 0.018, CARD.h + 0.03, { rx: CARD_TILT });
+      const lip = z + (CARD.h / 2 + 0.02) * Math.cos(CARD_TILT);
+      batch.box(lib.gold(), cx, h + 0.022, lip, len, 0.04, 0.016);
+    }
+    // Neighbouring places; the middle one is where the player stands
+    for (const i of [0, 1, 3, 4]) {
       const a = Math.PI * (0.16 + 0.17 * i);
-      const cx = Math.cos(a) * R * 0.62;
-      const cz = -d / 2 + Math.sin(a) * d * 0.64;
-      card(cx - 0.05, cz, 0.12, i % 2 === 0);
-      card(cx + 0.06, cz - 0.05, -0.1, i % 3 === 0);
-      chipStack(parts, Math.cos(a) * R * 0.77, h, -d / 2 + Math.sin(a) * d * 0.8, 3 + (i * 2) % 5, CHIP_TONES[i % 5]);
       stool(parts, Math.cos(a) * (R + 0.45), -d / 2 + Math.sin(a) * (d + 0.5), 0x8c1626, 0.66);
     }
-    card(-0.1, -d / 2 + 0.55, 0, false);
-    parts.box(0x8c1626, 0.07, h + 0.012, -d / 2 + 0.55, 0.13, 0.006, 0.19);
   });
 }
-
-/** Local offset of the wheel from the roulette table's centre. */
-const ROULETTE_WHEEL_Z = -2.05;
-const RED_NUMBERS: ReadonlySet<number> = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
-const WHEEL_ORDER = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
 
 function buildRouletteTable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
   const { x: w, y: h, z: d } = p.size;
@@ -1302,102 +1290,567 @@ function buildRouletteTable(lib: MaterialLibrary, batch: GeometryBatch, parts: P
       parts.cyl(0x4a2415, s * (w / 2 - 0.2), (h - 0.1) / 2, k * (d / 2 - 0.2), 0.1, 0.15, h - 0.1, 12);
       parts.cyl(0xd8a13a, s * (w / 2 - 0.2), 0.08, k * (d / 2 - 0.2), 0.17, 0.18, 0.14, 12);
     }
-    // Number grid runs along Z, numbers readable from the west
-    const felt = feltMaterial(lib, 'roulette', 1024, 512, (ctx, cw, ch) => {
-      const x0 = 96;
-      const cell = (cw - x0 - 24) / 12;
-      const rowH = 98;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#f4e6bc';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = '800 44px Georgia, serif';
-      for (let n = 1; n <= 36; n++) {
-        const cx = x0 + Math.floor((n - 1) / 3) * cell;
-        const cy = 30 + (2 - ((n - 1) % 3)) * rowH;
-        ctx.fillStyle = RED_NUMBERS.has(n) ? '#b3182b' : '#16141a';
-        ctx.fillRect(cx, cy, cell, rowH);
-        ctx.strokeRect(cx, cy, cell, rowH);
-        ctx.fillStyle = '#fff8e6';
-        ctx.fillText(String(n), cx + cell / 2, cy + rowH / 2);
-      }
-      ctx.fillStyle = '#138a4e';
-      ctx.fillRect(20, 30, x0 - 20, rowH * 3);
-      ctx.strokeRect(20, 30, x0 - 20, rowH * 3);
-      ctx.fillStyle = '#fff8e6';
-      ctx.fillText('0', 58, 30 + rowH * 1.5);
-      ctx.font = '700 30px Georgia, serif';
-      ['1 - 12', '13 - 24', '25 - 36'].forEach((t, i) => {
-        ctx.strokeRect(x0 + i * cell * 4, 30 + rowH * 3, cell * 4, 66);
-        ctx.fillText(t, x0 + (i + 0.5) * cell * 4, 63 + rowH * 3);
-      });
-      ['EVEN', 'RED', 'BLACK', 'ODD'].forEach((t, i) => {
-        ctx.strokeRect(x0 + i * cell * 3, 96 + rowH * 3, cell * 3, 66);
-        ctx.fillText(t, x0 + (i + 0.5) * cell * 3, 129 + rowH * 3);
-      });
-    });
-    const top = new THREE.PlaneGeometry(d * 0.62, w - 0.5);
+    // Printed layout south of the wheel, readable from the west
+    const top = new THREE.PlaneGeometry(ROULETTE_FELT.w, ROULETTE_FELT.d);
     top.rotateX(-Math.PI / 2);
-    batch.add(felt, top, 0, h + 0.005, d * 0.14, { ry: -Math.PI / 2, keepUv: true, cast: false });
+    batch.add(lib.rouletteFelt(), top, FELT.x - p.pos.x, h + 0.009, FELT.z - p.pos.z, { ry: -Math.PI / 2, keepUv: true, cast: false });
     batch.box(lib.flat(0x0f6b43, 0.95), 0, h + 0.001, 0, w - 0.3, 0.006, d - 0.3, { cast: false });
     for (const s of [-1, 1]) {
       parts.box(0x3a1016, s * (w / 2 - 0.05), h + 0.03, 0, 0.16, 0.13, d);
       parts.box(0x3a1016, 0, h + 0.03, s * (d / 2 - 0.05), w, 0.13, 0.16);
     }
-    // Fixed bowl around the spinning rotor
-    batch.cyl(wood, 0, h + 0.07, ROULETTE_WHEEL_Z, 0.98, 0.86, 0.16, 40);
-    batch.add(lib.gold(), new THREE.TorusGeometry(0.96, 0.035, 8, 44), 0, h + 0.15, ROULETTE_WHEEL_Z, { rx: Math.PI / 2 });
-    for (const [cx, cz, n, t] of [[-0.6, 0.5, 5, 0], [0.3, 1.4, 3, 1], [0.7, 0.2, 7, 2], [-0.2, 2.1, 4, 3], [-0.9, 1.7, 6, 0], [0.9, 2.3, 9, 1], [1.05, 2.3, 7, 2]]) chipStack(parts, cx, h + 0.008, cz, n, CHIP_TONES[t]);
-    for (const k of [-0.6, 0.7, 2]) stool(parts, -w / 2 - 0.45, k, 0x8c1626, 0.66);
+    // Skirt under the tilted bowl of `RouletteRig`
+    batch.cyl(lib.flat(0x3a170b, 0.4, 0.1), WHEEL.x - p.pos.x, h + 0.02, WHEEL.z - p.pos.z, 1.0, 1.08, 0.06, 48);
+    // The house bank along the dealer's rail
+    for (let i = 0; i < 6; i++) chipStack(parts, 1.22, h + 0.008, -0.55 + i * 0.16, 5 + ((i * 3) % 4), CHIP_TONES[i % 5]);
+    stool(parts, -w / 2 - 0.45, 2.5, 0x8c1626, 0.66);
   });
 }
 
-/** The part of the wheel that turns: numbered pockets, cone, gold turret. Origin at its hub. */
-function buildRouletteRotor(lib: MaterialLibrary): THREE.Group {
-  const g = new THREE.Group();
-  const face = lib.canvas('roulette-rotor', 512, 512, (ctx, w) => {
-    const c = w / 2;
-    ctx.fillStyle = '#5a2f1c';
-    ctx.fillRect(0, 0, w, w);
-    const step = (Math.PI * 2) / 37;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    WHEEL_ORDER.forEach((n, i) => {
-      const a = i * step;
-      ctx.fillStyle = n === 0 ? '#138a4e' : RED_NUMBERS.has(n) ? '#c21a2e' : '#141218';
-      ctx.beginPath();
-      ctx.moveTo(c, c);
-      ctx.arc(c, c, c * 0.98, a, a + step);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#e2b04a';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.save();
-      ctx.translate(c, c);
-      ctx.rotate(a + step / 2);
-      ctx.translate(c * 0.87, 0);
-      ctx.rotate(Math.PI / 2);
-      ctx.fillStyle = '#fff8e6';
-      ctx.font = '800 24px Georgia, serif';
-      ctx.fillText(String(n), 0, 0);
-      ctx.restore();
+/* ------------------------------------------------------------------ */
+/* Golden Palm hero machines: live rigs driven by `snapshot.casino`    */
+/* ------------------------------------------------------------------ */
+
+const TAU = Math.PI * 2;
+const smooth = (a: number, b: number, v: number): number => {
+  const k = clamp01((v - a) / (b - a));
+  return k * k * (3 - 2 * k);
+};
+
+/** Slot cabinet frame: +Z looks at the player (world east), +X is world north. */
+const SLOT = { x: -13.5, z: -2, yaw: Math.PI / 2 } as const;
+const DRUM = { r: 0.36, w: 0.3, pitch: 0.325, y: 1.42, z: 0.42 } as const;
+/** Lever on the cabinet's south flank, the side the camera looks past the player's shoulder at. */
+const LEVER = { x: -0.7, y: 1.02, z: 0.84, len: 0.58, rest: -0.05, swing: 1.3 } as const;
+const BJ = { x: 0, y: 1, z: -6.5 } as const;
+/** Mouth of the card shoe, on the dealer's right hand side (world west). */
+const SHOE = { x: -1.1, y: 1.17, z: -7.2 } as const;
+const CARD = { w: 0.3, h: 0.425, t: 0.006 } as const;
+const CARD_TILT = 0.42;
+/** Where each hand's first card lies, table space. */
+const HANDS = { player: { x: -0.42, z: 0.28 }, dealer: { x: -0.42, z: -0.7 } } as const;
+const CARD_GAP = 0.25;
+const MAX_HAND = 12;
+/** Hub of the roulette wheel. The whole bowl leans a little towards the player. */
+const WHEEL = { x: 12.35, y: 1.3, z: -3.55, tilt: 0.28 } as const;
+/** World radius of the ball track, i.e. `rouletteBallRadius === 1`. */
+const BALL_TRACK = 0.965;
+const BALL_R = 0.036;
+const FELT = { x: 12.35, y: 1.012, z: -0.55 } as const;
+
+/** What the HUD is about to stake while nothing is spinning; the chips on the felt follow it. */
+export const rouletteStake: { zone: RouletteBetType; bet: number } = { zone: 'red', bet: 100 };
+
+/** World position of the lever's knob, for the hand that pulls it. */
+export function slotLeverKnob(pull: number, out: THREE.Vector3): THREE.Vector3 {
+  const a = LEVER.rest + pull * LEVER.swing;
+  return out.set(SLOT.x + LEVER.z + Math.sin(a) * LEVER.len, LEVER.y + Math.cos(a) * LEVER.len, SLOT.z - LEVER.x);
+}
+
+export function rouletteChipSpot(zone: RouletteBetType, out: THREE.Vector3): THREE.Vector3 {
+  const z = ROULETTE_ZONES[zone];
+  // Beside the print, so the label stays readable
+  const u = (z.u0 + z.u1) / 2 + (zone === 'green' ? 0 : (z.u1 - z.u0) * 0.3);
+  const v = zone === 'green' ? 0.45 : z.v0 + (z.v1 - z.v0) * 0.26;
+  return out.set(FELT.x + v - ROULETTE_FELT.d / 2, FELT.y, FELT.z + u - ROULETTE_FELT.w / 2);
+}
+
+/** Spots other layers aim at: hands, coins and sparkle. */
+export const CASINO_SPOTS = {
+  coinChute: { x: SLOT.x + 0.93, y: 0.74, z: SLOT.z },
+  coinTray: 0.56,
+  shoe: SHOE,
+  bjBet: { x: BJ.x + BJ_FELT.bet.x, y: BJ.y + 0.12, z: BJ.z + BJ_FELT.bet.z },
+  bjCards: { x: BJ.x + 0.1, y: BJ.y + 0.25, z: BJ.z + 0.1 },
+  bjHole: { x: BJ.x + HANDS.dealer.x + CARD_GAP, y: BJ.y + 0.2, z: BJ.z + HANDS.dealer.z },
+  wheel: WHEEL
+} as const;
+
+/** Denominations match the chips in the HUD tray. */
+const DENOMS: Array<{ from: number; tone: number; count: number }> = [
+  { from: 0, tone: 0x2c5fa8, count: 4 },
+  { from: 500, tone: 0xb3243a, count: 5 },
+  { from: 2000, tone: 0x1d8a56, count: 7 },
+  { from: 10000, tone: 0x7440b0, count: 9 },
+  { from: 50000, tone: 0x1b1c22, count: 12 }
+];
+const CHIP_H = 0.026;
+
+/** A stack of clay chips that grows with the stake and drops onto its spot. */
+class ChipPile {
+  readonly group = new THREE.Group();
+  private readonly stacks: THREE.Mesh[];
+  private readonly target = new THREE.Vector3();
+  private amount = 0;
+  private drop = 0;
+
+  constructor(lib: MaterialLibrary) {
+    this.stacks = DENOMS.map(({ tone, count }) => {
+      const pb = new PartBuilder();
+      for (let i = 0; i < count; i++) {
+        const ox = Math.sin(i * 2.7) * 0.006;
+        const oz = Math.cos(i * 4.1) * 0.006;
+        const y = (i + 0.5) * CHIP_H;
+        pb.cyl(tone, ox, y, oz, 0.095, 0.095, CHIP_H - 0.003, 28);
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * TAU + i * 0.5;
+          pb.box(0xfff8e8, ox + Math.cos(a) * 0.084, y, oz + Math.sin(a) * 0.084, 0.026, CHIP_H - 0.001, 0.034, { ry: -a });
+        }
+      }
+      const top = count * CHIP_H;
+      pb.cyl(0xfff8e8, 0, top - 0.001, 0, 0.064, 0.064, 0.004, 24);
+      pb.cyl(tone, 0, top, 0, 0.054, 0.054, 0.005, 24);
+      pb.cyl(0xf0c04a, 0, top + 0.001, 0, 0.03, 0.03, 0.005, 6);
+      const m = pb.mesh(lib.painted(0.42, 0.02));
+      this.group.add(m);
+      return m;
     });
-    ctx.fillStyle = '#7a4526';
-    ctx.beginPath();
-    ctx.arc(c, c, c * 0.6, 0, Math.PI * 2);
-    ctx.fill();
-  }, 0.12);
-  const disc = new THREE.CircleGeometry(0.83, 48);
-  disc.rotateX(-Math.PI / 2);
-  const b = new GeometryBatch();
-  b.add(face, disc, 0, 0, 0, { keepUv: true, cast: false });
-  b.add(lib.surface('wood', 0x7a4526, 0.4), new THREE.ConeGeometry(0.5, 0.14, 32), 0, 0.07, 0, { cast: false });
-  b.cyl(lib.gold(), 0, 0.2, 0, 0.035, 0.06, 0.24, 14);
-  for (let i = 0; i < 2; i++) b.box(lib.gold(), 0, 0.26, 0, 0.42, 0.022, 0.022, { ry: (i * Math.PI) / 2 });
-  for (let i = 0; i < 4; i++) b.add(lib.gold(), new THREE.SphereGeometry(0.035, 10, 8), Math.cos((i * Math.PI) / 2) * 0.21, 0.26, Math.sin((i * Math.PI) / 2) * 0.21);
-  b.build(g);
-  return g;
+    this.group.visible = false;
+  }
+
+  /** Moves the pile towards `to`; a fresh stake falls in from just above. */
+  update(amount: number, to: THREE.Vector3, dt: number): void {
+    if (amount !== this.amount) {
+      if (this.amount === 0) this.group.position.copy(to);
+      this.amount = amount;
+      this.drop = 0.22;
+      const pick = DENOMS.reduce((best, d, i) => (amount >= d.from ? i : best), 0);
+      this.stacks.forEach((s, i) => (s.visible = i === pick));
+    }
+    this.group.visible = amount > 0;
+    if (amount <= 0) return;
+    this.drop = Math.max(0, this.drop - dt * 1.1);
+    const p = this.target.copy(this.group.position);
+    const x = damp(p.x, to.x, 13, dt);
+    const z = damp(p.z, to.z, 13, dt);
+    // Hop over the rails between two zones
+    const hop = Math.min(0.12, Math.hypot(to.x - x, to.z - z) * 0.4);
+    this.group.position.set(x, to.y + hop + this.drop, z);
+  }
+}
+
+/**
+ * Open drum around local X. A surface point at drum angle `f` faces the player (+Z) exactly when
+ * rotation.x === f, because rotating by t moves it to angle f - t. Stop k is centred on f = k * 2PI/10
+ * and samples v = (f + half a stop) / 2PI, which is the k-th cell of `slotReel()` from the bottom.
+ */
+function drumGeometry(): THREE.BufferGeometry {
+  const seg = SLOT_DRUM_STOPS * 8;
+  const half = Math.PI / SLOT_DRUM_STOPS;
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= seg; i++) {
+    const f = (i / seg) * TAU - half;
+    for (const s of [-1, 1]) {
+      pos.push((s * DRUM.w) / 2, Math.sin(f) * DRUM.r, Math.cos(f) * DRUM.r);
+      nor.push(0, Math.sin(f), Math.cos(f));
+      uv.push((s + 1) / 2, i / seg);
+    }
+    if (i < seg) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  return geo;
+}
+
+/** Rounded playing card lying flat: group 0 is the face (+Y, top edge at -Z), group 1 the back and edges. */
+function cardGeometry(): THREE.BufferGeometry {
+  const { w, h, t } = CARD;
+  const r = 0.02;
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2 + r, -h / 2);
+  s.lineTo(w / 2 - r, -h / 2);
+  s.absarc(w / 2 - r, -h / 2 + r, r, -Math.PI / 2, 0, false);
+  s.lineTo(w / 2, h / 2 - r);
+  s.absarc(w / 2 - r, h / 2 - r, r, 0, Math.PI / 2, false);
+  s.lineTo(-w / 2 + r, h / 2);
+  s.absarc(-w / 2 + r, h / 2 - r, r, Math.PI / 2, Math.PI, false);
+  s.lineTo(-w / 2, -h / 2 + r);
+  s.absarc(-w / 2 + r, -h / 2 + r, r, Math.PI, Math.PI * 1.5, false);
+  const src = new THREE.ExtrudeGeometry(s, { depth: t, bevelEnabled: false, curveSegments: 5 });
+  src.translate(0, 0, -t / 2);
+  const p = src.getAttribute('position');
+  const n = src.getAttribute('normal');
+  const faces: number[] = [];
+  const rest: number[] = [];
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i += 3) {
+    const nz = n.getZ(i);
+    (nz > 0.5 ? faces : rest).push(i, i + 1, i + 2);
+    for (let k = i; k < i + 3; k++) {
+      const u = p.getX(k) / w + 0.5;
+      // The back is read after the card has turned over sideways, so it runs the other way
+      uv[k * 2] = nz > 0.5 ? u : nz < -0.5 ? 1 - u : 0.01;
+      uv[k * 2 + 1] = Math.abs(nz) > 0.5 ? p.getY(k) / h + 0.5 : 0.01;
+    }
+  }
+  src.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  src.setIndex([...faces, ...rest]);
+  src.clearGroups();
+  src.addGroup(0, faces.length, 0);
+  src.addGroup(faces.length, rest.length, 1);
+  src.rotateX(-Math.PI / 2);
+  return src;
+}
+
+/** Marquee outline: straight shoulders under a shallow arch. */
+function crownShape(w: number, shoulder: number, rise: number): THREE.Shape {
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2, 0);
+  s.lineTo(w / 2, 0);
+  s.lineTo(w / 2, shoulder);
+  s.quadraticCurveTo(0, shoulder + rise * 2, -w / 2, shoulder);
+  s.lineTo(-w / 2, 0);
+  return s;
+}
+
+/** Slot cabinet with three real drums and a pull arm. */
+class SlotRig {
+  readonly group = new THREE.Group();
+  private readonly drums: THREE.Mesh[] = [];
+  private readonly lever = new THREE.Group();
+  private readonly bulbs: THREE.MeshStandardMaterial[];
+  private readonly payline: THREE.MeshStandardMaterial;
+  private readonly marquee: THREE.MeshStandardMaterial;
+
+  constructor(lib: MaterialLibrary) {
+    this.group.position.set(SLOT.x, 0, SLOT.z);
+    this.group.rotation.y = SLOT.yaw;
+    const wine = 0x7a0f26;
+    const dark = 0x2a0610;
+    const steel = 0xe9eef2;
+    const body = new PartBuilder();
+    const chrome = new PartBuilder();
+    const batch = new GeometryBatch();
+    const lo = DRUM.y - 0.28;
+    const hi = DRUM.y + 0.28;
+
+    // Carcass: everything but the reel window
+    body.box(dark, 0, 0.06, 0.42, 1.16, 0.12, 0.8);
+    body.box(wine, 0, 0.48, 0.42, 1.2, 0.74, 0.84);
+    body.box(dark, 0, 1.42, 0.02, 1.2, 1.2, 0.04);
+    for (const s of [-1, 1]) body.box(wine, s * 0.55, 1.44, 0.41, 0.1, 1.18, 0.82);
+    body.box(wine, 0, (0.84 + lo) / 2, 0.4, 1.02, lo - 0.84, 0.8);
+    body.box(wine, 0, (hi + 2.03) / 2, 0.4, 1.02, 2.03 - hi, 0.8);
+    body.box(0xf4e3bd, 0, 0.44, 0.843, 0.9, 0.24, 0.01);
+    body.box(wine, 0, 0.44, 0.85, 0.84, 0.18, 0.01);
+    this.group.add(body.mesh(lib.painted(0.26, 0.35)));
+
+    // Bright trim, window bezel, tray
+    for (const y of [0.13, 0.86, 2.03]) chrome.box(steel, 0, y, 0.425, 1.24, 0.035, 0.87);
+    for (const s of [-1, 1]) {
+      chrome.cyl(steel, s * 0.6, 1.44, 0.82, 0.024, 0.024, 1.16, 12);
+      chrome.box(steel, s * 0.505, DRUM.y, 0.815, 0.03, 0.62, 0.05);
+      chrome.box(steel, 0, DRUM.y + s * 0.295, 0.815, 1.04, 0.03, 0.05);
+      chrome.box(steel, s * 0.1625, DRUM.y, 0.79, 0.016, 0.56, 0.02);
+      chrome.box(steel, s * 0.42, 0.585, 0.94, 0.03, 0.12, 0.2);
+    }
+    chrome.box(steel, 0, 0.53, 0.94, 0.86, 0.025, 0.2);
+    chrome.box(steel, 0, 0.58, 1.035, 0.86, 0.11, 0.025);
+    chrome.box(steel, 0, 0.75, 0.85, 0.44, 0.17, 0.03);
+    // Lever hub
+    chrome.cyl(steel, LEVER.x + 0.045, LEVER.y, LEVER.z, 0.085, 0.085, 0.11, 20, { rz: Math.PI / 2 });
+    chrome.box(steel, LEVER.x + 0.08, LEVER.y, LEVER.z - 0.1, 0.05, 0.2, 0.24);
+    this.group.add(chrome.mesh(lib.chrome()));
+    batch.box(lib.flat(0x0a0406, 0.8), 0, 0.745, 0.866, 0.36, 0.11, 0.01, { cast: false });
+    [0xffd23c, 0x37d67a, 0xff3b5c].forEach((c, i) => batch.cyl(lib.emissive(c, 1.4), -0.24 + i * 0.24, 0.99, 0.806, 0.055, 0.06, 0.03, 20, { rx: Math.PI / 2, cast: false }));
+
+    // Lamps behind the glass wash the drums from above and below
+    for (const s of [-1, 1]) batch.box(lib.emissive(0xfff0cc, 1.5), 0, DRUM.y + s * 0.27, 0.765, 0.98, 0.014, 0.02, { cast: false });
+    const drum = drumGeometry();
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(drum, lib.slotReel());
+      m.position.set((i - 1) * DRUM.pitch, DRUM.y, DRUM.z);
+      m.receiveShadow = true;
+      this.drums.push(m);
+      this.group.add(m);
+    }
+    this.payline = lib.material('slot-payline', () => new THREE.MeshStandardMaterial({ color: 0xff1a30, emissive: 0xff1a30, emissiveIntensity: 1.8, roughness: 0.4 }));
+    batch.box(this.payline, 0, DRUM.y, 0.8, 0.99, 0.012, 0.006, { cast: false });
+    for (const s of [-1, 1]) batch.add(this.payline, new THREE.ConeGeometry(0.035, 0.06, 3), s * 0.475, DRUM.y, 0.815, { rz: (s * Math.PI) / 2, cast: false });
+    const glass = lib.material('slot-glass', () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, roughness: 0.03, metalness: 0.2, depthWrite: false }));
+    batch.add(glass, new THREE.PlaneGeometry(0.98, 0.56), 0, DRUM.y, 0.822, { keepUv: true, cast: false, receive: false });
+
+    // Marquee crown
+    this.marquee = lib.slotMarquee();
+    const crown = crownShape(1.24, 0.34, 0.24);
+    const back = new THREE.ExtrudeGeometry(crown, { depth: 0.3, bevelEnabled: false, curveSegments: 20 });
+    batch.add(lib.gold(), back, 0, 2.05, 0.46);
+    const face = new THREE.ShapeGeometry(crownShape(1.14, 0.31, 0.22), 20);
+    const fp = face.getAttribute('position');
+    const fuv = face.getAttribute('uv');
+    for (let i = 0; i < fuv.count; i++) fuv.setXY(i, fp.getX(i) / 1.14 + 0.5, fp.getY(i) / 0.53);
+    batch.add(this.marquee, face, 0, 2.07, 0.772, { keepUv: true, cast: false });
+
+    this.bulbs = [0, 1, 2].map((i) =>
+      lib.material(`slot-bulb:${i}`, () => new THREE.MeshStandardMaterial({ color: 0xffe2a0, emissive: 0xffc04a, emissiveIntensity: 1.5, roughness: 0.35 }))
+    );
+    crown.getSpacedPoints(42).slice(0, 42).forEach((p, i) => batch.add(this.bulbs[i % 3], new THREE.SphereGeometry(0.024, 10, 7), p.x * 0.96, 2.065 + p.y * 0.96, 0.782, { cast: false }));
+    for (const s of [-1, 1]) for (let i = 0; i < 9; i++) batch.add(this.bulbs[(i + (s > 0 ? 1 : 0)) % 3], new THREE.SphereGeometry(0.018, 10, 7), s * 0.552, 1.12 + i * 0.076, 0.826, { cast: false });
+    batch.build(this.group);
+
+    // Pull arm; positive rotation.x brings the knob down towards the player
+    const arm = new PartBuilder();
+    arm.cyl(steel, 0, LEVER.len / 2, 0, 0.017, 0.024, LEVER.len, 14);
+    arm.sphere(steel, 0, 0, 0, 0.05);
+    this.lever.add(arm.mesh(lib.chrome()));
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.068, 24, 18), lib.material('slot-knob', () => new THREE.MeshPhysicalMaterial({ color: 0xd0102c, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08, emissive: 0x5a0410, emissiveIntensity: 0.6 })));
+    knob.position.y = LEVER.len;
+    knob.castShadow = true;
+    this.lever.add(knob);
+    this.lever.position.set(LEVER.x, LEVER.y, LEVER.z);
+    this.group.add(this.lever);
+  }
+
+  update(c: CasinoState, t: number): void {
+    this.drums.forEach((d, i) => (d.rotation.x = c.slotsReelAngles[i] % TAU));
+    this.lever.rotation.x = LEVER.rest + c.slotsLeverPull * LEVER.swing;
+    const win = clamp01(c.slotsWinGlow);
+    this.bulbs.forEach((m, i) => {
+      if (win > 0) {
+        const on = (Math.floor(t * 14) + i) % 3 === 0;
+        m.emissive.setHex((Math.floor(t * 7) + i) % 2 ? 0xff2f9a : 0xffc42a);
+        m.emissiveIntensity = on ? 5.5 : 1;
+      } else {
+        m.emissive.setHex(0xffc04a);
+        m.emissiveIntensity = 0.7 + 1.5 * Math.max(0, Math.cos(t * 2.2 - (i * TAU) / 3)) ** 2;
+      }
+    });
+    this.marquee.emissiveIntensity = 0.5 + win * (0.5 + 0.4 * Math.sin(t * 22));
+    this.payline.emissiveIntensity = win > 0 ? 2.4 + 1.8 * Math.sin(t * 20) : 1.8;
+  }
+}
+
+interface TableCard {
+  mesh: THREE.Mesh;
+  key: string;
+  x: number;
+}
+
+/** Cards that leave the shoe, land in a fan and turn over; chips in the betting circle. */
+class BlackjackRig {
+  readonly group = new THREE.Group();
+  private readonly hands: Record<'player' | 'dealer', TableCard[]> = { player: [], dealer: [] };
+  private readonly bet: ChipPile;
+  private readonly second: ChipPile;
+  private readonly payout: ChipPile;
+  private readonly spot = new THREE.Vector3();
+  private readonly shoe = new THREE.Vector3(SHOE.x - BJ.x, SHOE.y - BJ.y, SHOE.z - BJ.z);
+  /** The hole card as drawn; a bust reveals it at once, but the card still has to turn. */
+  private flip = 0;
+
+  constructor(private readonly lib: MaterialLibrary) {
+    this.group.position.set(BJ.x, BJ.y, BJ.z);
+    const geo = cardGeometry();
+    for (const who of ['player', 'dealer'] as const) for (let i = 0; i < MAX_HAND; i++) {
+      const mesh = new THREE.Mesh(geo, [lib.cardBack(), lib.cardBack()]);
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.hands[who].push({ mesh, key: '', x: 0 });
+    }
+    [this.bet, this.second, this.payout] = [new ChipPile(lib), new ChipPile(lib), new ChipPile(lib)];
+    this.group.add(this.bet.group, this.second.group, this.payout.group);
+  }
+
+  private lay(who: 'player' | 'dealer', cards: readonly PlayingCard[], anim: readonly number[], dt: number): void {
+    const home = HANDS[who];
+    const gap = Math.min(CARD_GAP, (CARD_GAP * 4) / Math.max(1, cards.length - 1));
+    this.hands[who].forEach((slot, i) => {
+      const card = cards[i];
+      const a = card ? anim[i] ?? 1 : 0;
+      slot.mesh.visible = card !== undefined && a > 0;
+      if (!card) {
+        slot.key = '';
+        return;
+      }
+      const key = card.rank + card.suit;
+      const x = home.x + i * gap;
+      if (slot.key !== key) {
+        slot.key = key;
+        slot.x = x;
+        slot.mesh.material = [this.lib.cardFace(card), this.lib.cardBack()];
+      }
+      slot.x = damp(slot.x, x, 12, dt);
+      const hole = who === 'dealer' && i === 1;
+      const e = smooth(0, 1, a);
+      // Dealt cards show their face on the way in; the hole card keeps it down until the reveal
+      const shown = hole ? this.flip : smooth(0.4, 0.92, a);
+      const lift = Math.sin(a * Math.PI) * 0.2 + (hole ? Math.sin(this.flip * Math.PI) * 0.24 : 0);
+      const rest = 0.035 + (CARD.h / 2) * Math.sin(CARD_TILT) + i * 0.008;
+      const { mesh } = slot;
+      mesh.position.set(
+        THREE.MathUtils.lerp(this.shoe.x, slot.x, e),
+        THREE.MathUtils.lerp(this.shoe.y, rest, e) + lift,
+        THREE.MathUtils.lerp(this.shoe.z, home.z, e)
+      );
+      mesh.rotation.set(CARD_TILT * e, THREE.MathUtils.lerp(-0.9, (1 - i) * 0.035, e), Math.PI * (1 - shown));
+    });
+  }
+
+  update(c: CasinoState, dt: number): void {
+    const want = c.bjDealerHand.length < 2 ? 0 : clamp01(c.bjHoleFlipProgress);
+    this.flip = want < this.flip ? want : Math.min(want, this.flip + dt / 0.3);
+    this.lay('player', c.bjPlayerHand, c.bjPlayerCardAnim, dt);
+    this.lay('dealer', c.bjDealerHand, c.bjDealerCardAnim, dt);
+
+    const { bet, double } = BJ_FELT;
+    const settled = c.bjPhase === 'settled';
+    const lost = settled && c.bjStatus === 'lose';
+    const won = settled && (c.bjStatus === 'win' || c.bjStatus === 'blackjack');
+    const stake = c.bjPhase === 'idle' ? 0 : c.bjBet / (c.bjDoubled ? 2 : 1);
+    const put = (pile: ChipPile, amount: number, x: number, z: number): void => {
+      // A lost stake is raked in to the dealer's tray
+      if (lost) this.spot.set(0.75, 0.05, -0.98);
+      else this.spot.set(x, 0.006, z);
+      pile.update(amount, this.spot, lost ? dt * 0.35 : dt);
+    };
+    put(this.bet, stake, bet.x, bet.z);
+    put(this.second, c.bjDoubled ? stake : 0, double.x, double.z);
+    put(this.payout, won ? stake : 0, bet.x - 0.42, bet.z + 0.03);
+  }
+}
+
+/** Bowl, spinning rotor, ivory ball and the lit betting layout. */
+class RouletteRig {
+  readonly group = new THREE.Group();
+  private readonly rotor = new THREE.Group();
+  private readonly ball: THREE.Mesh;
+  private readonly win: THREE.Mesh;
+  private readonly winMat: THREE.MeshBasicMaterial;
+  private readonly frames = new Map<RouletteBetType, THREE.Mesh>();
+  private readonly dolly: THREE.Mesh;
+  private readonly chips: ChipPile;
+  private readonly spot = new THREE.Vector3();
+
+  constructor(lib: MaterialLibrary) {
+    const bowl = new THREE.Group();
+    bowl.position.set(WHEEL.x, WHEEL.y, WHEEL.z);
+    bowl.rotation.z = WHEEL.tilt;
+    this.group.add(bowl);
+    const wood = lib.material('roulette-bowl', () => new THREE.MeshPhysicalMaterial({ color: 0x6b2c14, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.12, side: THREE.DoubleSide }));
+    const batch = new GeometryBatch();
+    const lathe = (pts: Array<[number, number]>): THREE.BufferGeometry => new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 72);
+    batch.add(wood, lathe([[0.94, -0.5], [1.02, -0.05], [1.06, 0.04], [1.06, 0.14], [1.045, 0.17], [1.025, 0.175], [1.01, 0.15], [1.003, 0.11], [0.95, 0.085], [0.87, 0.012], [0.845, -0.03]]), 0, 0, 0);
+    const brass = lib.material('roulette-brass', () => new THREE.MeshStandardMaterial({ color: 0xf2c14e, roughness: 0.2, metalness: 0.9, emissive: 0x6a4204, emissiveIntensity: 0.45 }));
+    for (const [r, y, tube] of [[1.035, 0.178, 0.014], [1.006, 0.135, 0.008], [0.856, 0.012, 0.009]]) batch.add(brass, new THREE.TorusGeometry(r, tube, 8, 90), 0, y, 0, { rx: Math.PI / 2, cast: false });
+    for (let i = 0; i < 8; i++) {
+      const a = ((i + 0.5) / 8) * TAU;
+      const d = new THREE.OctahedronGeometry(0.05);
+      if (i % 2) d.scale(1, 0.32, 0.42);
+      else d.scale(0.42, 0.32, 1);
+      d.rotateZ(0.5);
+      batch.add(brass, d, Math.cos(a) * 0.908, 0.056, Math.sin(a) * 0.908, { ry: -a, cast: false });
+    }
+    batch.build(bowl);
+
+    // Rotor: local angle grows clockwise seen from above, x = cos, z = sin
+    const spin = new GeometryBatch();
+    const disc = new THREE.CircleGeometry(ROTOR.rim, 74);
+    disc.rotateX(-Math.PI / 2);
+    spin.add(lib.rouletteRotor(), disc, 0, 0, 0, { keepUv: true, cast: false });
+    const step = TAU / EUROPEAN_ROULETTE_WHEEL.length;
+    const mid = (ROTOR.ring + ROTOR.pocket) / 2;
+    for (let i = 0; i < EUROPEAN_ROULETTE_WHEEL.length; i++) {
+      const a = (i + 0.5) * step;
+      spin.box(brass, Math.cos(a) * mid, 0.014, Math.sin(a) * mid, ROTOR.ring - ROTOR.pocket, 0.028, 0.006, { ry: -a, cast: false });
+    }
+    for (const r of [ROTOR.ring, ROTOR.pocket]) spin.add(brass, new THREE.TorusGeometry(r, 0.007, 6, 74), 0, 0.012, 0, { rx: Math.PI / 2, cast: false });
+    spin.add(wood, lathe([[ROTOR.pocket, 0.0], [ROTOR.pocket - 0.01, 0.03], [0.32, 0.065], [0.12, 0.11], [0.08, 0.12]]), 0, 0, 0, { cast: false });
+    spin.add(brass, lathe([[0.1, 0.1], [0.085, 0.13], [0.045, 0.15], [0.035, 0.2], [0.06, 0.225], [0.04, 0.25], [0.022, 0.27], [0, 0.3]]), 0, 0, 0);
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      spin.box(brass, Math.cos(a) * 0.12, 0.205, Math.sin(a) * 0.12, 0.2, 0.02, 0.024, { ry: -a });
+      spin.add(brass, new THREE.SphereGeometry(0.034, 14, 10), Math.cos(a) * 0.23, 0.205, Math.sin(a) * 0.23);
+    }
+    spin.build(this.rotor);
+    // Gilt frame around the winning pocket
+    this.winMat = new THREE.MeshBasicMaterial({ color: 0xffd54a, transparent: true, toneMapped: false, depthWrite: false, side: THREE.DoubleSide });
+    const frame = new GeometryBatch();
+    for (const [r0, r1] of [[ROTOR.rim - 0.014, ROTOR.rim], [ROTOR.pocket, ROTOR.pocket + 0.014]]) {
+      const arc = new THREE.RingGeometry(r0, r1, 8, 1, -step / 2, step);
+      arc.rotateX(-Math.PI / 2);
+      frame.add(this.winMat, arc, 0, 0.032, 0, { keepUv: true, cast: false, receive: false });
+    }
+    for (const s of [-0.5, 0.5]) {
+      const r = (ROTOR.rim + ROTOR.pocket) / 2;
+      frame.box(this.winMat, Math.cos(s * step) * r, 0.032, Math.sin(s * step) * r, ROTOR.rim - ROTOR.pocket, 0.003, 0.012, { ry: -s * step, cast: false, receive: false });
+    }
+    [this.win] = frame.build(this.rotor);
+    bowl.add(this.rotor);
+
+    this.ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 18), lib.material('ivory-ball', () => new THREE.MeshPhysicalMaterial({ color: 0xfffdf2, roughness: 0.12, clearcoat: 1, emissive: 0xfff2d8, emissiveIntensity: 0.4 })));
+    this.ball.castShadow = true;
+    bowl.add(this.ball);
+
+    // Layout glow: one frame per zone
+    for (const [type, z] of Object.entries(ROULETTE_ZONES) as Array<[RouletteBetType, (typeof ROULETTE_ZONES)[RouletteBetType]]>) {
+      const fb = new GeometryBatch();
+      const uc = (z.u0 + z.u1) / 2 - ROULETTE_FELT.w / 2;
+      const vc = (z.v0 + z.v1) / 2 - ROULETTE_FELT.d / 2;
+      const du = z.u1 - z.u0;
+      const dv = z.v1 - z.v0;
+      const o = { cast: false, receive: false };
+      for (const s of [-0.5, 0.5]) {
+        fb.box(this.winMat, vc, 0, uc + s * du, dv + 0.035, 0.012, 0.035, o);
+        fb.box(this.winMat, vc + s * dv, 0, uc, 0.035, 0.012, du + 0.035, o);
+      }
+      const [m] = fb.build(this.group);
+      m.position.set(FELT.x, FELT.y + 0.006, FELT.z);
+      m.visible = false;
+      this.frames.set(type, m);
+    }
+    const marker = new PartBuilder();
+    marker.cyl(0xf6d27a, 0, 0.05, 0, 0.022, 0.05, 0.1, 18);
+    marker.sphere(0xf6d27a, 0, 0.115, 0, 0.03);
+    this.dolly = marker.mesh(lib.chrome());
+    this.chips = new ChipPile(lib);
+    this.group.add(this.dolly, this.chips.group);
+  }
+
+  update(c: CasinoState, t: number, dt: number): void {
+    // Clockwise angles from above are negative turns about +Y
+    this.rotor.rotation.y = -c.rouletteWheelAngle;
+    const r = c.rouletteBallRadius * BALL_TRACK;
+    // Never let the ball sink into the sloping bowl between track and rotor
+    const slope = clamp01((r - 0.87) / (0.95 - 0.87)) * 0.085;
+    this.ball.position.set(Math.cos(c.rouletteBallAngle) * r, BALL_R + Math.max(c.rouletteBallHeight, slope), Math.sin(c.rouletteBallAngle) * r);
+
+    const n = c.rouletteNumber;
+    const settled = c.roulettePhase === 'settled' && n !== null;
+    this.winMat.opacity = 0.72 + 0.28 * Math.sin(t * 8);
+    this.win.visible = this.dolly.visible = settled;
+    for (const [type, m] of this.frames) m.visible = settled && zoneWins(type, n);
+    if (settled) {
+      this.win.rotation.y = -(EUROPEAN_ROULETTE_WHEEL as readonly number[]).indexOf(n) * (TAU / EUROPEAN_ROULETTE_WHEEL.length);
+      const cell = rouletteCell(n);
+      this.dolly.position.set(FELT.x + cell.v - ROULETTE_FELT.d / 2, FELT.y, FELT.z + cell.u - ROULETTE_FELT.w / 2);
+    }
+    const rolling = c.roulettePhase === 'spinning' || c.roulettePhase === 'dropping';
+    const zone = rolling && c.rouletteBetType ? c.rouletteBetType : rouletteStake.zone;
+    this.chips.update(rolling ? c.rouletteBet : rouletteStake.bet, rouletteChipSpot(zone, this.spot), dt);
+  }
+}
+
+function zoneWins(type: RouletteBetType, n: number): boolean {
+  switch (type) {
+    case 'green': return n === 0;
+    case 'red': return RED_NUMBERS.has(n);
+    case 'black': return n > 0 && !RED_NUMBERS.has(n);
+    case 'even': return n > 0 && n % 2 === 0;
+    case 'odd': return n % 2 === 1;
+    case 'low12': return n >= 1 && n <= 12;
+    case 'mid12': return n >= 13 && n <= 24;
+    case 'high12': return n >= 25;
+  }
 }
 
 /** Cocktail bar with a mirrored, underlit back shelf. Local +Z faces the guests. */
@@ -5407,10 +5860,9 @@ export class CityVisuals {
   private tier: HouseTier = 0;
   private readonly kit: HomeKit;
   private readonly yacht: THREE.Group;
-  private readonly rotor: THREE.Group;
-  private readonly ball: THREE.Mesh;
-  private rotorSpeed = 0.5;
-  private spinId = 0;
+  private readonly slots: SlotRig;
+  private readonly blackjack: BlackjackRig;
+  private readonly roulette: RouletteRig;
   /** Seconds the slot bank keeps celebrating. */
   private party = 0;
   private readonly chase: THREE.MeshStandardMaterial[];
@@ -5430,7 +5882,11 @@ export class CityVisuals {
     this.homePalms = new PalmGrove(lib, createRng(77), [[-17, 9.5], [-12.4, 14.6], [17.4, 2.2], [-19, -6], [19.4, 15.6]]);
     this.kit = new HomeKit(lib);
     this.homeGroup.add(this.homePalms.group, this.kit.group);
-    [this.rotor, this.ball] = this.buildCasino(lib);
+    this.buildCasino(lib);
+    this.slots = new SlotRig(lib);
+    this.blackjack = new BlackjackRig(lib);
+    this.roulette = new RouletteRig(lib);
+    this.casinoGroup.add(this.slots.group, this.blackjack.group, this.roulette.group);
 
     const rnd = createRng(1987);
     const batch = new GeometryBatch();
@@ -5562,23 +6018,24 @@ export class CityVisuals {
     return rack;
   }
 
-  private buildCasino(lib: MaterialLibrary): [THREE.Group, THREE.Mesh] {
+  private buildCasino(lib: MaterialLibrary): void {
     const batch = new GeometryBatch();
     const parts = new PartBuilder();
     const rnd = createRng(777);
-    const rotor = buildRouletteRotor(lib);
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 10), lib.flat(0xffffff, 0.2));
     for (const b of CASINO_LAYOUT.enterableBuildings) {
       const roof = buildCasinoHall(lib, batch, parts, b, rnd);
       this.roofs.push({ map: 'casino', spec: b, group: roof });
       this.casinoGroup.add(roof);
-      const table = b.interiorProps.find((p) => p.kind === 'roulette_table');
-      if (table) rotor.position.set(table.pos.x, table.pos.y + table.size.y / 2 + 0.16, table.pos.z + ROULETTE_WHEEL_Z);
     }
     batch.build(this.casinoGroup);
     parts.buildInto(this.casinoGroup, lib.painted(0.55, 0.12));
-    this.casinoGroup.add(rotor, ball);
-    return [rotor, ball];
+  }
+
+  /** Poses the three gaming rigs exactly as the simulation describes them. */
+  updateCasino(casino: CasinoState, t: number, dt: number): void {
+    this.slots.update(casino, t);
+    this.blackjack.update(casino, dt);
+    this.roulette.update(casino, t, dt);
   }
 
   setMap(map: MapId): void {
@@ -5604,17 +6061,6 @@ export class CityVisuals {
     }
     if (this.map === 'home') this.kit.update(s, events, t, dt);
     else if (this.map === 'casino') {
-      if (s.casino.rouletteSpinId !== this.spinId) {
-        this.spinId = s.casino.rouletteSpinId;
-        this.rotorSpeed = 9;
-      }
-      this.rotorSpeed = damp(this.rotorSpeed, 0.5, 0.8, dt);
-      this.rotor.rotation.y += this.rotorSpeed * dt;
-      // The ball runs against the wheel, then drops into the pockets and rides along
-      const fast = clamp01((this.rotorSpeed - 0.9) / 3);
-      const r = 0.6 + fast * 0.27;
-      const a = this.rotor.rotation.y * (fast > 0 ? -1.7 : -1) + 0.4;
-      this.ball.position.set(this.rotor.position.x + Math.cos(a) * r, this.rotor.position.y + 0.035 + fast * 0.05, this.rotor.position.z + Math.sin(a) * r);
       for (const e of events) if (e.type === 'casino_result' && e.delta > 0) this.party = e.jackpot ? 5 : 1.6;
       this.party = Math.max(0, this.party - dt);
     } else {

@@ -598,7 +598,7 @@ test('壊れたv2データ: 不正な愛馬・殿堂・ライバル・できご�
 test('パドック: 注目馬は印だけに反映され、閉じる・開き直すと前の描画は必ず破棄される', () => {
   const storage = createStorage(v2Save()); const h = createHarness(storage); const before = storage.getItem(KEY);
   h.app.openPaddock(); h.app.openPaddock(); assert.deepEqual(h.paddocks.map((p) => p.destroyed), [true, false]);
-  h.app.toggleMark(3); assert.deepEqual(plain(h.app.ui.marks), [3]); assert.ok(h.getEl('bet-picks').innerHTML.includes('eye-dot'));
+  h.app.toggleMark(3); assert.deepEqual(plain(h.app.ui.marks), [h.app.getRace().horses[3].name]); assert.ok(h.getEl('bet-picks').innerHTML.includes('eye-dot'));
   h.app.toggleMark(3); assert.deepEqual(plain(h.app.ui.marks), []);
   h.app.closePaddock(); assert.equal(h.paddocks[1].destroyed, true); assert.equal(h.getEl('dlg-paddock').open, false);
   assert.equal(storage.getItem(KEY), before);
@@ -614,4 +614,194 @@ test('画面: 新聞の列は9つのまま、index.html に必要なIDと読み�
   for (const m of APP_SRC.matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(has.has(m[1]), m[1]);
   const h = createHarness(createStorage(v2Save())); h.app.buyHorse(0);
   assert.equal(h.getEl('entries').innerHTML.split('</tr>')[0].match(/<td/g).length, 9);
+});
+
+/* ================================================================== *
+ * Ver 2.0 レビュー指摘の回帰テスト
+ * ================================================================== */
+const quota = (storage) => { const { setItem } = storage; storage.setItem = () => { throw new Error('QuotaExceededError'); }; return () => { storage.setItem = setItem; }; };
+const banner = (h) => (h.getEl('banner').hidden ? '' : h.getEl('banner-text').textContent);
+const playOut = (h) => { h.app.startRace(); h.app.skipRace(); };
+
+test('M1 初期化: 遊んだあとでも保存され、古いタブ扱いにならず、再読み込みしても初期状態のまま', () => {
+  const storage = createStorage(v2Save()); const h = createHarness(storage);
+  h.app.buyHorse(1); playOut(h); h.app.nextRace(); const { rev } = saved(storage); assert.ok(rev > 5);
+  h.app.resetAll();
+  let st = plain(h.app.getState());
+  assert.equal(st.rev, rev + 1); assert.equal(st.bankroll, 10000); assert.equal(st.owned, null); assert.equal(st.raceIndex, 0); assert.equal(st.stats.races, 0);
+  assert.equal(banner(h), ''); assert.deepEqual(saved(storage), st); assert.deepEqual(plain(createHarness(storage).app.getState()), st);
+  assert.equal(h.app.buyHorse(0), true, '初期化後もそのまま遊べる'); playOut(h); assert.equal(saved(storage).stats.races, 1);
+  h.app.nextRace(); st = plain(h.app.getState()); const before = storage.getItem(KEY); quota(storage);
+  h.app.resetAll();
+  assert.deepEqual(plain(h.app.getState()), st, '書けなければ初期化しない'); assert.equal(storage.getItem(KEY), before); assert.ok(banner(h).includes('初期化できませんでした'));
+});
+
+test('M2 同名衝突: Astraの再現手順（皐月賞 seed1/run123 → ダービー seed60 の無料馬 → run7）で名前も戦績も混ざらない', () => {
+  const storage = createStorage(v2Save({ v: 2, raceIndex: 1, raceSeed: 1 })); const h = createHarness(storage);
+  const seeds = [123, 60, 7]; const real = h.E.randomSeed; h.E.randomSeed = () => (seeds.length ? seeds.shift() : real());
+  playOut(h); h.app.nextRace(); let st = plain(h.app.getState());
+  assert.equal(st.raceIndex, 2); assert.equal(st.raceSeed, 60);
+  const old = h.S.scout(1, 60)[0].horse; assert.ok(st.rivals.some((r) => r.name === old.name), '予約なしなら衝突する組み合わせ');
+  assert.equal(h.app.buyHorse(0), true); st = plain(h.app.getState()); const mine = st.owned;
+  assert.ok(!st.rivals.some((r) => r.name === mine.name)); assert.deepEqual(Object.assign({}, mine, { name: '' }), Object.assign(plain(old), { name: '' }), '変わるのは名前だけ');
+  assert.ok(h.app.getRace().horses.some((x) => x.rival)); assert.equal(new Set(h.app.getRace().horses.map((x) => x.name)).size, 8);
+  const { rivals } = st; playOut(h); const race = h.app.getRace(); const order = plain(h.app.getRun().outcome.res.order);
+  st = plain(h.app.getState()); assert.equal(st.owned.form[2], order.indexOf(race.ownedIdx) + 1); assert.equal(st.owned.record.runs, 1);
+  for (const r of rivals) {
+    const now = st.rivals.find((x) => x.name === r.name); if (!now) continue;
+    const at = order.findIndex((i) => race.horses[i].rival && race.horses[i].name === r.name);
+    assert.deepEqual(now.form, at < 0 ? r.form : r.form.concat(at + 1).slice(-3)); assert.deepEqual(now.stats, r.stats);
+  }
+  assert.ok(!st.rivals.some((r) => r.name === mine.name));
+});
+
+test('M3 保存失敗: 既存セーブがあるのに書けないときは、購入も発走も取り消して画面と保存を一致させる', () => {
+  const storage = createStorage(v2Save()); const h = createHarness(storage); const mem = plain(h.app.getState()); const disk = storage.getItem(KEY); const restore = quota(storage);
+  assert.equal(h.app.buyHorse(1), false); assert.deepEqual(plain(h.app.getState()), mem); assert.equal(storage.getItem(KEY), disk); assert.equal(banner(h), '保存に失敗したため操作を取り消しました');
+  h.app.togglePick(0); h.app.addTicket(); h.app.startRace();
+  assert.equal(h.app.getPhase(), 'card'); assert.equal(h.app.getRun(), null); assert.deepEqual(plain(h.app.getState()), mem); assert.equal(h.app.ui.tickets.length, 1, '買い目は残る');
+  assert.equal(banner(h), '保存に失敗したため発走できませんでした'); assert.equal(storage.getItem(KEY), disk);
+  restore(); h.app.startRace(); assert.equal(h.app.getPhase(), 'racing'); assert.ok(saved(storage).activeRace);
+
+  // 精算だけ書けなかったとき：警告し、保存できるまで次へ進めない
+  const fix = quota(storage); h.app.skipRace(); const done = plain(h.app.getState());
+  assert.equal(h.app.getPhase(), 'result'); assert.ok(banner(h).includes('結果の保存に失敗しました')); assert.ok(h.getEl('dlg-result').innerHTML.includes('結果の保存に失敗しました')); assert.ok(saved(storage).activeRace);
+  h.app.nextRace(); assert.equal(h.app.getPhase(), 'result'); assert.equal(h.getEl('btn-next').disabled, false);
+  fix(); h.app.nextRace(); assert.equal(h.app.getPhase(), 'card'); assert.equal(banner(h), '');
+  assert.equal(saved(storage).activeRace, null); assert.equal(saved(storage).bankroll, done.bankroll); assert.deepEqual(saved(storage), plain(h.app.getState()));
+});
+
+test('M3 保存自体ができない環境: 警告は1回だけで、メモリ上で最後まで遊べる', () => {
+  for (const getItem of [() => null, () => { throw new Error('SecurityError'); }]) {
+    const storage = createStorage(); storage.getItem = getItem; quota(storage); const h = createHarness(storage);
+    assert.ok(banner(h).includes('保存できません')); h.getEl('banner-close').click();
+    assert.equal(h.app.buyHorse(0), true); playOut(h); h.app.nextRace();
+    assert.equal(h.app.getPhase(), 'card'); assert.equal(h.app.getState().raceIndex, 1); assert.equal(h.app.getState().owned.record.runs, 1); assert.equal(banner(h), '');
+  }
+});
+
+test('M4 壊れたセーブの組み合わせでも起動し、残高を守る', () => {
+  const src = createHarness(createStorage(v2Save())); const raceSeed = seedForEvent(src, (e) => e.id === 'memo'); src.app.buyHorse(1); const owned = plain(src.app.getState().owned);
+  const key = '1:0:' + raceSeed; const memo = { key, id: 'memo', resolved: true, choiceIdx: 0 }; const active = { raceIndex: 0, raceSeed, runSeed: 9, ride: -1, tickets: [], staked: 0 }; const evil = { toString: null };
+  const load = (x) => createHarness(createStorage(v2Save(Object.assign({ v: 2, bankroll: 54300, raceSeed }, x))));
+
+  let h = load({ activeRace: active, eventState: memo });
+  assert.equal(h.app.getPhase(), 'card'); assert.equal(h.app.getState().activeRace, null); assert.equal(h.app.getState().bankroll, 54300); assert.equal(h.app.getState().eventState.resolved, true); assert.equal(h.app.getRace().v2, true);
+  const rival = Object.assign({}, owned, { best: 2000, title: evil });
+  h = load({ rivals: [rival], hallOfFame: [Object.assign({}, owned, { coat: evil })], owned: Object.assign({}, owned, { skill: evil }), eventState: { key, id: evil, resolved: true, choiceIdx: 0 }, activeRace: Object.assign({}, active, { gen: 2, tickets: [{ type: evil, picks: [0], stake: 100 }], staked: 100 }) });
+  let st = plain(h.app.getState()); assert.equal(st.bankroll, 54300); assert.deepEqual([st.rivals, st.hallOfFame, st.owned, st.activeRace], [[], [], null, null]);
+  assert.equal(plain(load({ rivals: [Object.assign({}, rival, { title: 'derby' })] }).app.getState()).rivals.length, 1, '正しいライバルは残す');
+
+  // 名手の権利は、解決済みの依頼があるときだけ
+  const offer = { key, id: 'offer', resolved: true, choiceIdx: 0 }; const pro = (x) => { const g = load(Object.assign({ owned, ownedEntered: true }, x)); return [g.app.getState().proJockeyBonus, g.app.getRace().horses[g.app.getRace().ownedIdx].pro, g.app.getState().bankroll]; };
+  assert.deepEqual(pro({ proJockeyBonus: true, eventState: memo }), [false, false, 54300]); assert.deepEqual(pro({ proJockeyBonus: true }), [false, false, 54300]);
+  assert.deepEqual(pro({ proJockeyBonus: true, eventState: Object.assign({}, offer, { resolved: false }) }), [false, false, 54300]); assert.deepEqual(pro({ eventState: offer }), [true, true, 54300]);
+
+  // v1 で発走したレースの再開中に保存しても、次の起動で無効にならない。できごとボタンは出さない
+  const storage = createStorage(v2Save({ raceSeed, activeRace: active, eventState: memo })); h = createHarness(storage);
+  assert.equal(h.app.getPhase(), 'racing'); assert.equal(h.getEl('btn-event').hidden, true);
+  h.getEl('btn-mute').click(); const again = createHarness(storage); assert.equal(again.app.getPhase(), 'racing'); assert.equal(again.app.getState().activeRace.gen, 1);
+  again.app.skipRace(); assert.equal(saved(storage).v, 2); again.app.nextRace(); assert.equal(again.app.getRace().v2, true);
+});
+
+/** 本物の renderer.js のパドックを動かし、描かれた馬番の円の中心を記録する */
+function createPaddockLab(w, h, dpr, scale) {
+  let depth = 0; let frame = null; let badges = []; let onClick = null; const picked = [];
+  const base = { save() { depth++; }, restore() { depth--; }, fillText(t, x, y) { if (!depth && /^[1-8]$/.test(t)) badges.push({ i: +t - 1, x, y: y - 0.5 }); } };
+  const ctx2d = new Proxy(base, { get: (t, k) => (k in t ? t[k] : /Gradient$/.test(String(k)) ? () => ({ addColorStop() {} }) : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
+  const canvas = { clientWidth: w, clientHeight: h, width: 0, height: 0, getContext: () => ctx2d, getBoundingClientRect: () => ({ left: 13, top: 37, width: w * scale, height: h * scale }), addEventListener: (t, f) => { onClick = f; }, removeEventListener() {} };
+  const win = { document: {}, devicePixelRatio: dpr, requestAnimationFrame: (f) => { frame = f; return 1; }, cancelAnimationFrame() {} }; win.window = win; vm.createContext(win);
+  for (const src of [DATA_SRC, STABLE_SRC, ENGINE_SRC, RENDERER_SRC]) vm.runInContext(src, win);
+  const paddock = win.KeibaRenderer.createPaddock(canvas, { onPick: (i) => picked.push(i) });
+  return {
+    win, paddock, picked, canvas, draw: (now) => { badges = []; frame(now); return badges; },
+    click: (x, y) => { picked.length = 0; onClick({ clientX: 13 + x * scale, clientY: 37 + y * scale }); return picked.slice(); }
+  };
+}
+
+test('M5 パドック: 描かれた馬番の中心を押すと、どの大きさでも必ずその馬が選ばれる', () => {
+  for (const [w, h, dpr, scale] of [[296, 270, 3, 1], [396, 320, 2, 1], [860, 400, 1, 1], [396, 320, 2, 0.75], [860, 400, 1, 1.4]]) {
+    const lab = createPaddockLab(w, h, dpr, scale); const race = lab.win.KeibaEngine.generateRace({ raceIndex: 4, seed: 3, v2: true, samples: 20 }); lab.paddock.start(race);
+    let wrong = 0; let clicks = 0; let now = 1000;
+    for (let f = 0; f < 1500; f++) {                        // 約75秒＝ほぼ1周ぶん
+      const badges = lab.draw(now); now += 50; if (f % 5) continue;
+      assert.equal(badges.length, 8);
+      for (const b of badges) { clicks++; const got = lab.click(b.x, b.y); if (got.length !== 1 || got[0] !== b.i) wrong++; }
+    }
+    assert.equal(clicks, 2400); assert.equal(wrong, 0, [w, h, dpr, scale].join('x') + ' 誤選択 ' + wrong + '/' + clicks);
+    assert.deepEqual(lab.click(-50, -50), []);
+    const front = lab.draw(now).at(-1); assert.deepEqual(lab.click(front.x, front.y + 45), [front.i], '手前の馬体でも選べる');
+    lab.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 }); assert.deepEqual(lab.click(10, 10), []);
+  }
+});
+
+test('騎乗中断: 内部の着順が1着でも、愛馬の勝利・3着内には数えず、出走と疲れだけを残す', () => {
+  const src = createHarness(createStorage(v2Save())); src.app.buyHorse(2);   // 無操作でも勝つことがある強い馬にしておく
+  const owned = Object.assign(plain(src.app.getState().owned), { stats: { speed: 95, stamina: 95, burst: 95, guts: 95 }, apt: { turf: 'S', dirt: 'B', heavy: 'S' }, best: 1200, condition: 'best', gate: 3 });
+  const storage = createStorage(v2Save({ v: 2, owned, ownedEntered: true })); const h = createHarness(storage); const own = h.app.getRace().ownedIdx; const before = plain(h.app.getState().owned);
+  const runSeed = seedForRank(h, (r) => r === 1, true); h.E.randomSeed = () => runSeed;
+  h.app.ui.mode = 'ride'; h.app.ui.rideIdx = own; h.app.startRace();
+  const cut = createHarness(storage); const st = plain(cut.app.getState());
+  assert.equal(cut.app.getRun().outcome.res.order[0], own, '内部では1着'); assert.equal(cut.app.getPhase(), 'result');
+  assert.deepEqual(st.owned.record, { runs: 1, wins: 0, top3: 0, prize: 0 }); assert.equal(st.stats.ownedRuns, 1); assert.equal(st.stats.ownedWins, 0);
+  assert.equal(st.owned.fatigue, before.fatigue + 30); assert.deepEqual(st.owned.form, before.form); assert.deepEqual(saved(storage), st);
+});
+
+test('注目馬・騎乗馬の選択は馬について回る: 休養・再出走・調教をしても別の馬に移らない', () => {
+  const h = createHarness(createStorage(v2Save())); h.app.buyHorse(1); const own = h.app.getRace().ownedIdx; const { name } = h.app.getState().owned; const other = (own + 3) % 8; const otherName = h.app.getRace().horses[other].name;
+  const tagged = () => [...h.getEl('entries').innerHTML.matchAll(/data-mark="(\d)"><span class="tag eye"/g)].map((m) => +m[1]);
+  h.app.toggleMark(other); h.app.toggleMark(own); h.app.ui.rideIdx = other;
+  assert.equal(h.app.trainHorse('wood'), true); assert.deepEqual(tagged(), [other, own].sort()); assert.equal(h.app.ui.watchIdx, own); assert.equal(h.app.ui.rideIdx, other);
+  h.app.setEntered(false); assert.notEqual(h.app.getRace().horses[own].name, name); assert.deepEqual(tagged(), [other], '入れ替わった馬に印が移らない'); assert.equal(h.app.ui.rideIdx, other); assert.equal(h.app.getRace().horses[other].name, otherName);
+  h.app.setEntered(true); assert.deepEqual(tagged(), [other, own].sort());
+  h.app.startRace(); h.app.skipRace(); h.app.nextRace(); assert.deepEqual(plain(h.app.ui.marks), [], '次のレースでは白紙');
+});
+
+test('人気の情報: 確定時点の表示1番人気と一致し、以後は騎乗馬を切り替えても他馬の気配を覗けない', () => {
+  const h = createHarness(createStorage(v2Save({ raceSeed: 12 }))); assert.equal(h.app.getState().eventState.id, 'fans');   // 騎乗補正で1番人気が入れ替わる出走表
+  const race = h.app.getRace();
+  const base = race.horses.find((x) => x.popularity === 1).idx;
+  let shiftRide = -1; let shiftFav = -1;
+  for (let i = 0; i < 8; i++) {
+    const { win } = h.E.rideOdds(race, i);
+    const fav = race.horses.reduce((a, b) => (win[b.idx] < win[a.idx] ? b : a)).idx;
+    if (fav !== base) { shiftRide = i; shiftFav = fav; break; }
+  }
+  assert.ok(shiftRide >= 0, '騎乗補正で1番人気が変わる馬が存在する');
+  h.app.ui.mode = 'ride'; h.app.ui.rideIdx = shiftRide; h.app.setType('win');
+  assert.equal(h.app.chooseEvent(0), true);
+  const frozen = h.app.getState().eventState.summary;
+  assert.ok(frozen.includes(race.horses[shiftFav].number + '番' + race.horses[shiftFav].name), frozen);
+  const btnHtml = h.getEl('btn-event').innerHTML;
+  for (let i = -1; i < 8; i++) {
+    h.app.ui.mode = i < 0 ? 'watch' : 'ride'; h.app.ui.rideIdx = Math.max(0, i); h.app.setType('win');
+    assert.equal(h.getEl('btn-event').innerHTML, btnHtml, '確定後は騎乗馬を切り替えても情報が変化しない');
+  }
+});
+
+test('名手の依頼とパドックの案内: 休養中の注意、読み上げ用の手がかり、レース後の答え合わせ', () => {
+  const src = createHarness(createStorage(v2Save())); src.app.buyHorse(1); const owned = plain(src.app.getState().owned);
+  const raceSeed = seedForEvent(src, (e) => e.id === 'offer', { owned }); const h = createHarness(createStorage(v2Save({ v: 2, raceSeed, owned, ownedEntered: false })));
+  const dlg = () => h.getEl('dlg-info').innerHTML; h.app.showEvent(); assert.ok(dlg().includes('※現在休養中。出走させると有効'));
+  h.app.setEntered(true); h.app.showEvent(); assert.ok(!dlg().includes('休養中'));
+  assert.equal(h.app.chooseEvent(0), true); assert.ok(h.getEl('btn-event').innerHTML.includes('愛馬をAI騎手に任せる場合のみ有効（自分で乗ると無効）'));
+
+  h.app.openPaddock(); const labels = [...h.getEl('paddock-nums').innerHTML.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]); const { horses } = h.app.getRace(); const at = (k) => horses.find((x) => x.paddock === k).idx;
+  assert.equal(labels.length, 8); assert.ok(labels[at('hot')].includes('毛づや')); assert.ok(labels[at('tense')].includes('汗')); assert.equal(labels.filter((l) => l.includes('目立った様子はない')).length, 6);
+  assert.ok(!h.getEl('paddock-nums').innerHTML.replace(/aria-label="[^"]+"/g, '').includes('毛づや'), '画面には答えを出さない'); h.app.closePaddock();
+  const plainIdx = horses.find((x) => !x.paddock).idx; for (const i of [at('hot'), at('tense'), plainIdx]) h.app.toggleMark(i);
+  assert.ok(!h.getEl('entries').innerHTML.includes('気配抜群')); playOut(h);
+  const html = h.getEl('dlg-result').innerHTML; assert.equal(html.split('パドック答え合わせ').length, 2);
+  for (const [i, t] of [[at('hot'), '気配抜群'], [at('tense'), 'イレ込み気味'], [plainIdx, '普段通り']]) assert.ok(html.includes(horses[i].name + '：' + t), t);
+  h.app.nextRace(); playOut(h); assert.ok(!h.getEl('dlg-result').innerHTML.includes('パドック答え合わせ'), '注目馬がいなければ出さない');
+});
+
+test('配色: 能力評価の文字は新聞のどの地色でも 4.5:1 以上、フォーカスの二重線は明暗どちらでも 3:1 以上', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8');
+  const lum = (c) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  const v = (n) => css.match(new RegExp('--' + n + ': (#[0-9a-f]{6})'))[1]; const light = [v('paper'), v('paper-2'), '#fffaf0', '#fdeeb9', '#fffdf6', '#f4fbf4'];
+  for (const g of 'SABCD') { const color = css.match(new RegExp('\\.g' + g + ' \\{ color: (#[0-9a-f]{6})'))[1]; for (const bg of light) assert.ok(ratio(color, bg) >= 4.5, g + ' ' + bg + ' ' + ratio(color, bg).toFixed(2)); }
+  assert.match(css, /:focus-visible \{ outline: 3px solid var\(--gold\); outline-offset: 2px; box-shadow: 0 0 0 2px var\(--ink\) !important; \}/);
+  for (const bg of light.concat(v('turf-950'), v('turf-900'), v('turf-800'), v('turf-700'), '#8f1418')) assert.ok(Math.max(ratio(v('gold'), bg), ratio(v('ink'), bg)) >= 3, bg);
 });

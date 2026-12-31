@@ -1,10 +1,12 @@
 import { CORE_LANES, DIFFICULTY_META, DIFFICULTY_ORDER } from '../shared/constants';
 import type { CameraCue, ChartNote, ChartStats, CompiledChart, DifficultyId, InputChannel, TrackScore } from '../shared/types';
 
-const levels = [
-  [2, 5, 8, 12, 15], [2, 5, 9, 12, 16], [3, 6, 10, 13, 16],
-  [3, 6, 10, 13, 17], [4, 7, 11, 14, 18],
-];
+interface ChartStyle {
+  levels: [number, number, number, number, number];
+  motifs: number[][];
+  rightFirst: boolean;
+  accents?: 'funk' | 'cathedral';
+}
 const patterns = [
   [0, 1, 2, 3, 2, 1, 0, 2], // stairs
   [1, 2, 1, 2, 0, 3, 0, 3], // alternating pairs
@@ -12,6 +14,33 @@ const patterns = [
   [0, 3, 1, 2, 3, 0, 2, 1],
   [2, 0, 3, 1, 2, 1, 3, 0],
 ];
+
+// Preserve the original two-bar motif rotations independently of catalog order.
+function rotation(start: number) {
+  return patterns.slice(start).concat(patterns.slice(0, start));
+}
+
+const styles: Record<string, ChartStyle> = {
+  'neon-horizon': { levels: [2, 5, 8, 12, 15], motifs: rotation(0), rightFirst: false },
+  'mirage-arcade': {
+    levels: [2, 5, 9, 12, 15], rightFirst: true, accents: 'funk',
+    motifs: [[1, 0, 1, 2, 3, 2, 1, 3], [0, 1, 3, 2, 1, 0, 2, 1], [2, 3, 2, 1, 0, 1, 2, 0]],
+  },
+  'cybernetic-pulse': { levels: [2, 5, 9, 12, 16], motifs: rotation(1), rightFirst: true },
+  'astral-lattice': { levels: [3, 6, 10, 13, 16], motifs: rotation(2), rightFirst: false },
+  'quantum-fracture': { levels: [3, 6, 10, 13, 17], motifs: rotation(3), rightFirst: true },
+  'seraphim-protocol': {
+    levels: [4, 7, 11, 14, 17], rightFirst: false, accents: 'cathedral',
+    motifs: [[0, 1, 2, 3, 2, 1], [3, 2, 1, 0, 1, 2, 3, 0], [0, 1, 2, 3, 1, 2, 3, 2, 1, 0]],
+  },
+  'event-horizon-zero': { levels: [4, 7, 11, 14, 18], motifs: rotation(4), rightFirst: false },
+};
+
+function styleFor({ id, bpm }: TrackScore) {
+  if (Object.hasOwn(styles, id)) return styles[id];
+  return styles[bpm >= 198 ? 'seraphim-protocol' : bpm >= 175 ? 'quantum-fracture'
+    : bpm >= 155 ? 'astral-lattice' : bpm >= 135 ? 'cybernetic-pulse' : 'neon-horizon'];
+}
 
 interface Pulse {
   timeSec: number;
@@ -105,8 +134,9 @@ function statistics(notes: ChartNote[], duration: number, level: number): ChartS
 
 function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficulty: DifficultyId): CompiledChart {
   const tier = DIFFICULTY_ORDER.indexOf(difficulty);
-  const song = [124, 142, 164, 185, 212].indexOf(track.bpm);
-  const variant = Math.max(0, song);
+  const { levels, motifs, rightFirst, accents } = styleFor(track);
+  const funk = accents === 'funk';
+  const cathedral = accents === 'cathedral';
   const candidates: ChartNote[] = [];
   const cameraCues: CameraCue[] = [];
   const power = [0.11, 0.2, 0.48, 0.73, 1][tier];
@@ -137,7 +167,9 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
       const even = t % 2 === 0;
       const ending = pos >= grid.length - 16;
       const impact = down && (hot || build || bar === 0);
-      const accent = down || (hot && snare);
+      const pickup = funk && hot && t === (bar % 2 ? 14 : 6);
+      const finale = cathedral && name === 'FINAL' && t === 8 && bar % 2 === 0;
+      const accent = down || pickup || finale || (hot && snare);
       if ((build || name === 'BRIDGE') && ending && t >= 14) continue;
       if (name === 'OUTRO' && ending && t > 0) continue;
 
@@ -149,6 +181,8 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
       }
 
       const slam = tier >= 1 && (
+        (tier >= 2 && pickup && bar % 4 === 3) ||
+        (tier >= 3 && finale) ||
         (impact && (bar % (tier >= 3 ? 1 : 2) === 0) && !calm) ||
         (tier >= 2 && down && !calm && bar % 4 === 0) ||
         (tier === 4 && hot && t === 8 && bar % 2 === 1)
@@ -158,20 +192,24 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
         if (pos > 0) cue('zoomPulse', timeSec, 4 * step, 0.6);
       }
 
-      const dual = tier >= 3 && hot && bar % 4 === 3 && t === 8;
+      const arch = cathedral && ((hot && bar % 4 === 2 && t === 6) ||
+        (name === 'BRIDGE' && bar === 6 && down));
+      const dual = tier >= 3 && (cathedral ? arch : hot && bar % 4 === 3 && t === 8);
       const ribbon = tier >= 2 && (
         (!calm && bar % 2 === 1 && t === 0) ||
         (name === 'BRIDGE' && bar % 2 === 0 && t === 0) ||
-        (tier >= 3 && hot && bar % 2 === 0 && t === 6) ||
-        (tier === 4 && !calm && bar % 4 === 2 && t === 12)
+        ((funk || tier >= 3) && hot && bar % 2 === 0 && t === 6) ||
+        (tier === 4 && !calm && bar % 4 === 2 && t === 12 && !(hot && accents))
       );
       if (dual) {
-        add('railL', 6);
-        add('railR', 6);
-        cue('tunnelWarp', timeSec, 8 * step, 0.72);
+        const span = arch ? (calm ? 14 : 9) : 6;
+        add('railL', span);
+        add('railR', span);
+        cue('tunnelWarp', timeSec, (span + 2) * step, 0.72);
       } else if (ribbon) {
-        const right = (Math.floor(bar / 2) + variant + (t ? 1 : 0)) % 2;
-        const length = calm ? 12 : t === 12 ? 3 : tier === 2 ? 8 : 5;
+        const right = (Math.floor(bar / 2) + Number(rightFirst) + (t ? 1 : 0)) % 2;
+        const sweep = funk && hot && (tier === 2 || bar % 4 !== 3);
+        const length = calm ? 12 : t === 12 ? 3 : sweep ? 9 : tier === 2 ? 8 : 5;
         add(right ? 'railR' : 'railL', length);
         cue(right ? 'tiltRight' : 'tiltLeft', timeSec, (length + 1) * step);
       }
@@ -182,18 +220,24 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
       let key: boolean;
       if (tier === 0) key = t % 8 === 0 || (hot && quarter && (bar % 2 === 1 || !!snare));
       else if (tier === 1) key = calm ? t % 8 === 0 || (quarter && melody)
-        : quarter || (even && (melody || (hot && !!kick)));
+        : quarter || (even && (melody || (hot && !!kick))) || (funk && melody && t === 11);
       else if (tier === 2) key = calm ? quarter || melody
         : (even && (quarter || hot || !!bass || !!kick || build)) || melody || !!snare;
-      else if (tier === 3) key = calm ? even && (quarter || !!bass || melody) || melody
+      else if (cathedral && !calm) {
+        // Leave the kick/bass ostinato under the hymn. Follow the full cascade
+        // at cadences, opening up to longer runs in the second half of FINAL.
+        const run = tier === 3 ? hot && bar % 4 === 2
+          : (hot && (bar % 4 !== 0 || (name === 'FINAL' && bar >= 8))) || (build && bar % 2 === 1);
+        key = even || melody || !!snare || (run && !!arp) || (tier === 4 && !!bass && t % 4 === 3);
+      } else if (tier === 3) key = calm ? even && (quarter || !!bass || melody) || melody
         : even || melody || !!kick || !!bass || !!snare || (hot && bar % 4 === 2);
       else key = calm ? even || melody || !!bass
         : even || melody || !!bass || !!snare || !!kick || !!arp || (bar % 2 === 1);
       if (!key || (tier === 1 && slam && bar !== 0) || (tier === 3 && dual)) continue;
 
-      const pattern = patterns[(Math.floor(bar / 2) + variant + (hot ? 1 : 0)) % patterns.length];
+      const pattern = motifs[(Math.floor(bar / 2) + (hot ? 1 : 0)) % motifs.length];
       let lane = pattern[laneIndex++ % pattern.length];
-      if (melody && tier < 3) lane = Math.min(3, Math.floor((lead - 64) / 6));
+      if (melody && tier < 3 && (!accents || calm)) lane = Math.min(3, Math.floor((lead - 64) / 6));
       if (bar % 2) lane = 3 - lane;
       if (lane === previousLane) lane = (lane + 2) % 4;
       previousLane = lane;
@@ -204,6 +248,7 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
         (tier >= 3 && !hot && t === 4 && bar % 2 === 0);
       add(CORE_LANES[lane], hold ? (tier < 2 ? 6 : calm ? 9 : 5) : 0);
       const chord = tier >= 2 && !dual && (
+        (tier >= 3 && (pickup || finale)) ||
         (hot && down && bar % 2 === 0) ||
         (tier >= 3 && !calm && snare && quarter && (tier === 4 || t === 12)) ||
         (tier === 4 && (slam || (hot && t === 6) || (calm && down)))
@@ -215,7 +260,7 @@ function compile(track: TrackScore, parsed: ReturnType<typeof phrases>, difficul
   return {
     trackId: track.id, difficulty, difficultyLabel: DIFFICULTY_META[difficulty].label,
     notes, cameraCues: cameraCues.sort((a, b) => a.timeSec - b.timeSec),
-    stats: statistics(notes, track.durationSec, levels[variant][tier]),
+    stats: statistics(notes, track.durationSec, levels[tier]),
   };
 }
 

@@ -163,7 +163,9 @@
     const nige = horses.filter((h) => h.style === '逃げ').length;
     const senko = horses.filter((h) => h.style === '先行').length;
     const id = nige >= 3 ? 'high' : nige === 2 ? (senko >= 3 ? 'high' : 'middle') : senko >= 4 ? 'middle' : 'slow';
-    return Object.assign({ frontRunners: nige }, Data.PACES[id]);
+    const pace = Object.assign({ frontRunners: nige }, Data.PACES[id]);
+    if (!nige && id === 'slow') pace.hint = Data.PACE_NO_LEADER_HINT;
+    return pace;
   }
 
   /** 見た目上の地力（スピード指数・近走成績・短評に使用） */
@@ -255,6 +257,7 @@
    * 愛馬の枠はシードだけで決まり、気配・ライバル・伝説馬は必ずほかの枠に入る（出否を切り替えても他馬の情報は動かない）
    */
   function applySpecials(race, o) {
+    race.v2 = true;
     const tag = race.id + ':' + race.seed;
     const rng = createRng('special:' + tag);
     const slots = rng.shuffle(race.horses.map((h) => h.idx));
@@ -266,9 +269,13 @@
     const free = slots.slice(1);
     const pool = Data.LEGENDS.filter((l) => l.races.includes(race.id));
     const visit = rng.chance(LEGEND_RATE); const guest = pool.length ? rng.pick(pool) : null;
-    const legend = o.legend === null ? null : byId(Data.LEGENDS, o.legend) || (visit ? guest : null);
+    // 同じ名前の主役は1頭だけ（愛馬 → 伝説馬 → ライバルの順に優先）。古いセーブに重複が残っていても戦績が混ざらない
+    const stars = new Set(o.owned ? [o.owned.name] : []);
+    const claim = (h) => !stars.has(h.name) && !!stars.add(h.name);
+    const invited = o.legend === null ? null : byId(Data.LEGENDS, o.legend) || (visit ? guest : null);
+    const legend = invited && claim(invited) ? invited : null;
     if (legend) race.legendIdx = enterHorse(race, free.shift(), legend, { legend: true, tag: '伝説', epithet: legend.epithet }).idx;
-    for (const r of pickRivals(o.rivals, race.info)) enterHorse(race, free.shift(), r, { rival: true, tag: Data.RIVAL_TITLES[r.title].name });
+    for (const r of pickRivals((o.rivals || []).filter(claim), race.info)) enterHorse(race, free.shift(), r, { rival: true, tag: Data.RIVAL_TITLES[r.title].name });
     if (o.owned) {
       race.ownedIdx = enterHorse(race, slots[0], o.owned, {
         owned: true, tag: '★愛馬', condition: byId(Data.CONDITIONS, o.owned.condition), lateRisk: o.owned.lateRisk, pro: !!o.owned.pro
@@ -282,7 +289,7 @@
     // 主役たちと同じ名前の一般馬は改名する
     const taken = new Set([].concat(o.reserved || [], Data.LEGENDS.map((l) => l.name), race.horses.filter((h) => h.tag).map((h) => h.name)));
     for (const h of race.horses) {
-      while (!h.tag && taken.has(h.name)) h.name = rng.pick(Data.NAME_HEADS) + rng.pick(Data.NAME_TAILS);
+      while (!h.tag && (taken.has(h.name) || h.name.length > 10)) h.name = rng.pick(Data.NAME_HEADS) + rng.pick(Data.NAME_TAILS);
       taken.add(h.name);
     }
   }
@@ -497,7 +504,7 @@
    * 馬券
    * ------------------------------------------------------------------ */
   function validatePicks(type, picks) {
-    const def = Object.prototype.hasOwnProperty.call(Data.BET_TYPES, type) ? Data.BET_TYPES[type] : null;
+    const def = typeof type === 'string' && Object.prototype.hasOwnProperty.call(Data.BET_TYPES, type) ? Data.BET_TYPES[type] : null;
     if (!def) return { ok: false, error: '馬券の種類が正しくありません' };
     if (!Array.isArray(picks) || picks.length !== def.picks) return { ok: false, error: def.picks + '頭選んでください' };
     for (const p of picks) if (!Number.isInteger(p) || p < 0 || p > 7) return { ok: false, error: '存在しない馬番です' };

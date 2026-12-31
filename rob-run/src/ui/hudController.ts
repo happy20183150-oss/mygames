@@ -16,7 +16,6 @@ import {
   type LootRarity,
   type MapId,
   type PlayerState,
-  type PlayingCard,
   type RouletteBetType,
   type ShopCategory,
   type ShopItemSpec,
@@ -24,6 +23,7 @@ import {
   type ToolId,
   type WeaponId
 } from '../types/contracts';
+import { rouletteStake } from '../visuals/cityBuilder';
 import { Minimap } from './minimap';
 
 /* ------------------------------------------------------------------ */
@@ -668,9 +668,6 @@ const GAMES: Array<{ id: CasinoGameKind; label: string }> = [
   { id: 'blackjack', label: 'ブラックジャック' },
   { id: 'roulette', label: 'ルーレット' }
 ];
-/** Reel faces and returns as the simulation pays them. */
-const REEL_FACES = ['🍒', '🍋', '🔔', '💎', '7️⃣'];
-const PAYTABLE: Array<[string, string]> = [['7️⃣ 7️⃣ 7️⃣', '25x'], ['💎 💎 💎', '12x'], ['🔔 / 🍋 / 🍒 が3つ', '5x'], ['同じ絵柄が2つ', '2x']];
 const ROULETTE_BETS: Array<{ type: RouletteBetType; label: string; pays: string }> = [
   { type: 'red', label: '赤', pays: '2x' },
   { type: 'black', label: '黒', pays: '2x' },
@@ -679,56 +676,41 @@ const ROULETTE_BETS: Array<{ type: RouletteBetType; label: string; pays: string 
   { type: 'low12', label: '1-12', pays: '3x' },
   { type: 'mid12', label: '13-24', pays: '3x' },
   { type: 'high12', label: '25-36', pays: '3x' },
-  { type: 'green', label: '緑(0)', pays: '14x' }
+  { type: 'green', label: '緑0', pays: '14x' }
 ];
-const WHEEL = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
-const REDS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
-const WHEEL_SIZE = 230;
-const COLOR_LABEL = { red: '赤', black: '黒', green: '緑' } as const;
+/** Seconds a result ribbon stays above the bar. */
+const RIBBON_SEC = 4.2;
 
-/** Vegas gold on emerald. Outcomes arrive at once, so results wait for the reels and the ball to settle. */
-class CasinoPanel {
-  readonly root = h('section', 'rr-modal rr-casino');
+/** Low bar along the bottom edge. The machines, cards and wheel in the world tell the story; this only takes the bets. */
+class CasinoBar {
+  readonly root = h('section', 'rr-casino');
   private readonly cash = h('strong');
   private readonly tabs = new Map<CasinoGameKind, HTMLButtonElement>();
-  private readonly pages: Record<CasinoGameKind, HTMLElement> = { slots: h('div', 'rr-table is-slots'), blackjack: h('div', 'rr-table is-bj'), roulette: h('div', 'rr-table is-roulette') };
+  private readonly pages: Record<CasinoGameKind, HTMLElement> = { slots: h('div', 'rr-play'), blackjack: h('div', 'rr-play'), roulette: h('div', 'rr-play is-roulette') };
   private readonly chips = new Map<number, HTMLButtonElement>();
-  private readonly result = h('p', 'rr-result');
-  private bet = CHIPS[0];
-  private readonly actions: HTMLButtonElement[] = [];
-  /* slots */
-  private readonly reels = [h('span'), h('span'), h('span')];
-  private readonly reelBox = h('div', 'rr-reels');
-  private readonly spinBtn: HTMLButtonElement;
-  private slotsSeen: number | null = null;
-  /* blackjack */
-  private readonly dealer = h('div', 'rr-hand');
-  private readonly mine = h('div', 'rr-hand');
-  private readonly dealerTotal = h('b');
+  private readonly ribbon = h('p', 'rr-ribbon');
+  private readonly leverBtn: HTMLButtonElement;
+  private readonly score = h('div', 'rr-score');
   private readonly myTotal = h('b');
+  private readonly dealerTotal = h('b');
   private readonly dealBtn: HTMLButtonElement;
   private readonly hitBtn: HTMLButtonElement;
   private readonly standBtn: HTMLButtonElement;
   private readonly doubleBtn: HTMLButtonElement;
-  /* roulette */
-  private readonly wheel = h('canvas', 'rr-wheel');
-  private readonly badge = h('div', 'rr-number');
-  private readonly past = h('div', 'rr-past');
-  private wheelSeen: number | null = null;
-  private wheelFrom = 0;
-  private wheelTo = 0;
-  private wheelDrawn = NaN;
-  /** Result stays hidden until this moment. */
-  private revealAt = 0;
-  private spinStart = 0;
-  private shownCash = 0;
+  private readonly zones = new Map<RouletteBetType, HTMLButtonElement>();
+  private readonly spinBtn: HTMLButtonElement;
+  private bet = CHIPS[0];
+  private zone: RouletteBetType = 'red';
+  private ribbonUntil = 0;
 
-  constructor(private readonly cb: HudCallbacks) {
+  constructor(cb: HudCallbacks) {
     dialog(this.root, 'ゴールデンパームカジノ');
-    const nav = h('div', 'rr-tabs');
+    // The world stays visible and live behind the bar
+    this.root.removeAttribute('aria-modal');
+    const nav = h('div', 'rr-pills');
     nav.setAttribute('role', 'tablist');
     for (const g of GAMES) {
-      const b = h('button', 'rr-tab', g.label);
+      const b = h('button', 'rr-pill', g.label);
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.addEventListener('click', () => {
@@ -738,10 +720,14 @@ class CasinoPanel {
       this.tabs.set(g.id, b);
       nav.append(b);
     }
-    const tray = h('div', 'rr-chiptray', h('span', '', 'ベット'));
+    const tray = h('div', 'rr-chiptray');
+    tray.setAttribute('role', 'group');
+    tray.setAttribute('aria-label', 'ベット額');
     CHIPS.forEach((v, i) => {
-      const b = h('button', `rr-chip is-c${i}`, money(v));
+      const b = h('button', `rr-chip is-c${i}`, v >= 1000 ? `$${v / 1000}K` : `$${v}`);
       b.type = 'button';
+      b.setAttribute('aria-label', `ベット ${money(v)}`);
+      b.title = money(v);
       b.addEventListener('click', () => {
         b.blur();
         this.bet = v;
@@ -750,222 +736,117 @@ class CasinoPanel {
       tray.append(b);
     });
 
-    this.spinBtn = button('スピン', 'is-gold is-large', () => cb.onPlaySlots(this.bet));
-    this.reelBox.append(...this.reels.map((r) => h('div', 'rr-reel', r)));
-    const pay = h('dl', 'rr-paytable');
-    for (const [faces, x] of PAYTABLE) pay.append(h('div', '', h('dt', '', faces), h('dd', '', x)));
-    this.pages.slots.append(h('div', 'rr-slots-main', this.reelBox, this.spinBtn), pay);
+    this.leverBtn = button('レバーを引く', 'is-gold', () => cb.onPlaySlots(this.bet));
+    this.pages.slots.append(this.leverBtn);
 
+    this.score.append(h('span', '', 'あなた: ', this.myTotal), h('span', '', 'ディーラー: ', this.dealerTotal));
     this.dealBtn = button('ディール', 'is-gold', () => cb.onBjStart(this.bet));
-    this.hitBtn = button('ヒット', '', cb.onBjHit);
+    this.hitBtn = button('ヒット', 'is-gold', cb.onBjHit);
     this.standBtn = button('スタンド', '', cb.onBjStand);
     this.doubleBtn = button('ダブル', '', cb.onBjDouble);
-    this.pages.blackjack.append(
-      h('div', 'rr-seat', h('div', 'rr-seat-head', 'ディーラー', this.dealerTotal), this.dealer),
-      h('div', 'rr-seat', h('div', 'rr-seat-head', 'あなた', this.myTotal), this.mine),
-      h('div', 'rr-bj-actions', this.dealBtn, this.hitBtn, this.standBtn, this.doubleBtn)
-    );
+    this.pages.blackjack.append(this.score, this.dealBtn, this.hitBtn, this.standBtn, this.doubleBtn);
 
-    const bets = h('div', 'rr-bets');
+    const bets = h('div', 'rr-zones');
+    bets.setAttribute('role', 'group');
+    bets.setAttribute('aria-label', '賭け先');
     for (const o of ROULETTE_BETS) {
-      const b = button(o.label, `rr-bet is-${o.type}`, () => cb.onPlayRoulette(this.bet, o.type));
+      const b = button(o.label, `rr-zone is-${o.type}`, () => {
+        this.zone = o.type;
+      });
       b.append(h('small', '', o.pays));
-      this.actions.push(b);
+      this.zones.set(o.type, b);
       bets.append(b);
     }
-    this.pages.roulette.append(h('div', 'rr-wheelbox', this.wheel, this.badge), h('div', 'rr-roulette-side', h('p', 'rr-hint', '賭け先を押すと、選んだチップで回転'), bets, this.past));
+    this.spinBtn = button('スピン', 'is-gold', () => cb.onPlayRoulette(this.bet, this.zone));
+    this.pages.roulette.append(bets, this.spinBtn);
 
-    this.result.setAttribute('role', 'status');
-    const close = button('', 'is-ghost', cb.onCloseCasino);
-    close.append('席を立つ ', h('kbd', '', 'Esc'));
+    this.ribbon.setAttribute('role', 'status');
+    this.ribbon.hidden = true;
+    const close = button('席を立つ', 'is-ghost', cb.onCloseCasino);
+    close.append(' ', h('kbd', '', 'Esc'));
     this.root.append(
-      h('div', 'rr-sheet rr-casino-sheet', h('header', 'rr-sheet-head', h('h2', '', 'GOLDEN PALM'), h('div', 'rr-wallet', h('span', '', '所持金'), this.cash), close), nav, ...Object.values(this.pages), this.result, tray)
+      this.ribbon,
+      h('div', 'rr-casino-bar',
+        h('div', 'rr-casino-row', nav, h('div', 'rr-bank', h('span', '', '所持金'), this.cash), close),
+        h('div', 'rr-casino-row', tray, ...Object.values(this.pages)))
     );
   }
 
   open(): void {
-    // Whatever was on the reels before counts as already seen
-    this.slotsSeen = this.wheelSeen = null;
-    this.revealAt = 0;
+    this.ribbonUntil = 0;
+  }
+
+  /** The verdict in the machine's own words; the simulation only sends it once everything has come to rest. */
+  announce(e: Extract<GameEvent, { type: 'casino_result' }>, s: GameSnapshot): void {
+    const c = s.casino;
+    const sum = e.delta === 0 ? '±$0' : `${e.delta > 0 ? '+' : '−'}${money(Math.abs(e.delta))}`;
+    let word = e.delta > 0 ? 'WIN!' : e.delta < 0 ? 'ハズレ' : '引き分け';
+    if (e.jackpot) word = 'JACKPOT!';
+    else if (e.game === 'blackjack' && c.bjStatus !== 'idle' && c.bjStatus !== 'playing') {
+      word = { win: 'YOU WIN!', blackjack: 'BLACKJACK!', lose: c.bjPlayerTotal > 21 ? 'BUST' : 'ディーラーの勝ち', push: 'PUSH' }[c.bjStatus];
+    } else if (e.game === 'roulette' && c.rouletteNumber !== null && c.rouletteColor) word = `${c.rouletteNumber} ${c.rouletteColor.toUpperCase()}`;
+    this.ribbon.replaceChildren(h('b', '', word), h('span', '', sum));
+    const big = e.jackpot === true || (e.game === 'blackjack' && c.bjStatus === 'blackjack');
+    this.ribbon.className = `rr-ribbon ${e.delta > 0 ? 'is-win' : e.delta < 0 ? 'is-lose' : ''}${big ? ' is-big' : ''}`;
+    // Restart the entrance when two results follow each other
+    this.ribbon.hidden = true;
+    void this.ribbon.offsetWidth;
+    this.ribbonUntil = performance.now() + RIBBON_SEC * 1000;
   }
 
   update(s: GameSnapshot): void {
     const c = s.casino;
     const p = s.player;
-    const now = performance.now();
-    const quick = s.settings.reduceMotion;
-    if (this.slotsSeen === null || this.wheelSeen === null) {
-      this.slotsSeen = c.slotsSpinId;
-      this.wheelSeen = c.rouletteSpinId;
-      this.shownCash = p.cash;
-      if (c.rouletteNumber !== null) this.wheelFrom = this.wheelTo = this.angleFor(c.rouletteNumber);
-    }
-    if (c.slotsSpinId !== this.slotsSeen) {
-      this.slotsSeen = c.slotsSpinId;
-      this.spinStart = now;
-      this.revealAt = now + (quick ? 150 : 1000);
-    }
-    if (c.rouletteSpinId !== this.wheelSeen && c.rouletteNumber !== null) {
-      this.wheelSeen = c.rouletteSpinId;
-      this.spinStart = now;
-      this.revealAt = now + (quick ? 200 : 2200);
-      this.wheelFrom = this.wheelTo % (Math.PI * 2);
-      const land = this.angleFor(c.rouletteNumber);
-      this.wheelTo = land + Math.PI * 2 * (quick ? 1 : 4);
-      while (this.wheelTo - this.wheelFrom < Math.PI * 2) this.wheelTo += Math.PI * 2;
-    }
-    const spinning = now < this.revealAt;
-    // The purse must not spoil the ending
-    if (!spinning) this.shownCash = p.cash;
-    setText(this.cash, money(this.shownCash));
+    const locked = c.busy || c.bjActive;
+    if (c.busy) this.ribbonUntil = 0;
+    show(this.ribbon, performance.now() < this.ribbonUntil);
+    setText(this.cash, money(p.cash));
+
+    // The chips on the 3D felt follow whatever is picked here
+    rouletteStake.zone = this.zone;
+    rouletteStake.bet = this.bet;
 
     for (const [id, b] of this.tabs) {
-      toggle(b, 'is-active', id === c.activeGame);
-      b.setAttribute('aria-selected', String(id === c.activeGame));
-      enable(b, id === c.activeGame || (!c.bjActive && !spinning));
+      const active = id === c.activeGame;
+      toggle(b, 'is-active', active);
+      b.setAttribute('aria-selected', String(active));
+      enable(b, active || !locked);
     }
     for (const g of GAMES) show(this.pages[g.id], g.id === c.activeGame);
     for (const [v, b] of this.chips) {
       toggle(b, 'is-on', v === this.bet);
       b.setAttribute('aria-pressed', String(v === this.bet));
-      enable(b, !c.bjActive && !spinning && v <= p.cash);
+      enable(b, !locked && v <= p.cash);
     }
-    const ready = !spinning && !c.bjActive && p.cash >= this.bet;
+    const poor = !locked && p.cash < this.bet;
+    const ready = !locked && !poor;
 
-    if (c.activeGame === 'slots') this.updateSlots(s, now, spinning, ready);
-    else if (c.activeGame === 'blackjack') this.updateBlackjack(s, ready);
-    else this.updateRoulette(s, now, spinning, ready);
-
-    let line = spinning ? '' : c.lastMessage;
-    let tone = spinning || c.lastMessage === '' ? '' : c.lastDelta > 0 ? 'is-win' : c.lastDelta < 0 ? 'is-lose' : '';
-    if (!spinning && c.activeGame === 'blackjack' && c.bjStatus !== 'idle' && !c.bjActive && c.lastMessage !== '') {
-      const word = { idle: '', playing: '', win: '勝ち！', blackjack: 'ブラックジャック！', lose: '負け', push: '引き分け' }[c.bjStatus];
-      line = c.lastDelta === 0 ? `${word}　賭け金を返却` : `${word}　${c.lastDelta > 0 ? '+' : '−'}${money(Math.abs(c.lastDelta))}`;
-    } else if (!spinning && c.activeGame === 'roulette' && c.rouletteNumber !== null && c.rouletteColor && c.lastDelta !== 0) {
-      line = `${c.rouletteNumber} ${COLOR_LABEL[c.rouletteColor]}　${c.lastDelta > 0 ? '的中！ +' : 'ハズレ −'}${money(Math.abs(c.lastDelta))}`;
+    if (c.activeGame === 'slots') {
+      setText(this.leverBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'レバーを引く');
+      enable(this.leverBtn, ready);
+    } else if (c.activeGame === 'blackjack') {
+      const turn = c.bjPhase === 'player_turn';
+      const offer = c.bjPhase === 'idle' || c.bjPhase === 'settled';
+      show(this.score, c.bjPlayerHand.length > 0);
+      setText(this.myTotal, String(c.bjPlayerTotal));
+      setText(this.dealerTotal, c.bjDealerHand.length === 0 ? '–' : c.bjDealerHoleHidden ? `${c.bjDealerVisibleTotal} + ?` : String(c.bjDealerVisibleTotal));
+      show(this.dealBtn, !turn);
+      for (const b of [this.hitBtn, this.standBtn, this.doubleBtn]) {
+        show(b, turn);
+        enable(b, !c.busy);
+      }
+      setText(this.dealBtn, offer ? (poor ? '所持金不足' : 'ディール') : c.bjPhase === 'dealing' ? '配っています…' : 'ディーラーの番…');
+      enable(this.dealBtn, offer && ready);
+      enable(this.doubleBtn, turn && !c.busy && c.bjPlayerHand.length === 2 && p.cash >= c.bjBet);
+    } else {
+      for (const [type, b] of this.zones) {
+        toggle(b, 'is-on', type === this.zone);
+        b.setAttribute('aria-pressed', String(type === this.zone));
+        enable(b, !locked);
+      }
+      setText(this.spinBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'スピン');
+      enable(this.spinBtn, ready);
     }
-    if (line === '' && !spinning && p.cash < CHIPS[0]) {
-      line = `最低ベットは${money(CHIPS[0])}。所持金が足りない`;
-      tone = 'is-lose';
-    }
-    setText(this.result, line || '\u00a0');
-    for (const t of ['is-win', 'is-lose']) toggle(this.result, t, t === tone);
-  }
-
-  private updateSlots(s: GameSnapshot, now: number, spinning: boolean, ready: boolean): void {
-    const span = this.revealAt - this.spinStart;
-    this.reels.forEach((r, i) => {
-      const stop = this.spinStart + span * (0.5 + i * 0.25);
-      const rolling = spinning && now < stop;
-      setText(r, rolling ? REEL_FACES[(Math.floor(now / 65) + i * 2) % REEL_FACES.length] : s.casino.slotsReels[i]);
-      toggle(r.parentElement as HTMLElement, 'is-rolling', rolling);
-    });
-    toggle(this.reelBox, 'is-win', !spinning && s.casino.lastDelta > 0);
-    setText(this.spinBtn, spinning ? '回転中…' : `スピン ${money(this.bet)}`);
-    enable(this.spinBtn, ready);
-  }
-
-  private hand(el: HTMLElement, cards: readonly PlayingCard[], hideFrom: number): void {
-    const key = cards.map((c, i) => (i >= hideFrom ? '?' : c.rank + c.suit)).join(' ');
-    if (el.dataset.key === key) return;
-    const before = el.dataset.key ? el.dataset.key.split(' ') : [];
-    el.dataset.key = key;
-    el.replaceChildren(...cards.map((c, i) => {
-      const hidden = i >= hideFrom;
-      // Only cards that were not on the table yet slide in
-      const fresh = before[i] !== (hidden ? '?' : c.rank + c.suit) ? ' is-new' : '';
-      if (hidden) return h('div', `rr-playing is-back${fresh}`);
-      const red = c.suit === '♥' || c.suit === '♦';
-      return h('div', `rr-playing${red ? ' is-red' : ''}${fresh}`, h('b', '', c.rank), h('i', '', c.suit));
-    }));
-  }
-
-  private updateBlackjack(s: GameSnapshot, ready: boolean): void {
-    const c = s.casino;
-    const live = c.bjActive;
-    this.hand(this.dealer, c.bjDealerHand, live ? 1 : Infinity);
-    this.hand(this.mine, c.bjPlayerHand, Infinity);
-    const up = c.bjDealerHand[0]?.value ?? 0;
-    setText(this.dealerTotal, c.bjDealerHand.length === 0 ? '–' : live ? `${up} + ?` : String(c.bjDealerTotal));
-    setText(this.myTotal, c.bjPlayerHand.length === 0 ? '–' : String(c.bjPlayerTotal));
-    show(this.dealBtn, !live);
-    for (const b of [this.hitBtn, this.standBtn, this.doubleBtn]) show(b, live);
-    setText(this.dealBtn, `ディール ${money(this.bet)}`);
-    enable(this.dealBtn, ready);
-    enable(this.doubleBtn, live && c.bjPlayerHand.length === 2 && s.player.cash >= c.bjBet);
-    if (live) setText(this.doubleBtn, `ダブル +${money(c.bjBet)}`);
-  }
-
-  /** Rotation that brings a number under the pointer at twelve o'clock. */
-  private angleFor(n: number): number {
-    return Math.PI * 2 - (WHEEL.indexOf(n) / WHEEL.length) * Math.PI * 2;
-  }
-
-  private updateRoulette(s: GameSnapshot, now: number, spinning: boolean, ready: boolean): void {
-    const c = s.casino;
-    const k = spinning ? (now - this.spinStart) / (this.revealAt - this.spinStart) : 1;
-    this.drawWheel(this.wheelFrom + (this.wheelTo - this.wheelFrom) * (1 - Math.pow(1 - k, 3)));
-    const settled = !spinning && c.rouletteNumber !== null;
-    setText(this.badge, settled ? String(c.rouletteNumber) : '');
-    for (const col of ['red', 'black', 'green'] as const) toggle(this.badge, `is-${col}`, settled && c.rouletteColor === col);
-    if (settled && c.rouletteColor && this.past.dataset.spin !== String(c.rouletteSpinId)) {
-      this.past.dataset.spin = String(c.rouletteSpinId);
-      this.past.prepend(h('span', `is-${c.rouletteColor}`, String(c.rouletteNumber)));
-      while (this.past.childElementCount > 9) this.past.lastElementChild?.remove();
-    }
-    for (const b of this.actions) enable(b, ready);
-  }
-
-  private drawWheel(angle: number): void {
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
-    if (Math.abs(angle - this.wheelDrawn) < 1e-4 && this.wheel.width === Math.round(WHEEL_SIZE * dpr)) return;
-    this.wheelDrawn = angle;
-    this.wheel.width = this.wheel.height = Math.round(WHEEL_SIZE * dpr);
-    const g = this.wheel.getContext('2d');
-    if (!g) return;
-    const r = WHEEL_SIZE / 2;
-    g.setTransform(dpr, 0, 0, dpr, r * dpr, r * dpr);
-    const disc = (radius: number, fill: string): void => {
-      g.beginPath();
-      g.arc(0, 0, radius, 0, Math.PI * 2);
-      g.fillStyle = fill;
-      g.fill();
-    };
-    disc(r - 1, '#5a3413');
-    disc(r - 8, '#d9ab4c');
-    const step = (Math.PI * 2) / WHEEL.length;
-    g.save();
-    g.rotate(angle);
-    g.font = '700 10px system-ui, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    WHEEL.forEach((n, i) => {
-      g.save();
-      g.rotate(i * step);
-      g.beginPath();
-      g.moveTo(0, 0);
-      g.arc(0, 0, r - 10, -Math.PI / 2 - step / 2, -Math.PI / 2 + step / 2);
-      g.closePath();
-      g.fillStyle = n === 0 ? '#138a55' : REDS.has(n) ? '#b81f30' : '#17181d';
-      g.fill();
-      g.strokeStyle = 'rgba(232,190,100,0.6)';
-      g.lineWidth = 0.7;
-      g.stroke();
-      g.fillStyle = '#ffffff';
-      g.fillText(String(n), 0, -r + 21);
-      g.restore();
-    });
-    g.restore();
-    disc(r - 44, '#3c2410');
-    disc(r - 47, '#0d4a34');
-    // Pointer
-    g.beginPath();
-    g.moveTo(-8, -r + 1);
-    g.lineTo(8, -r + 1);
-    g.lineTo(0, -r + 15);
-    g.closePath();
-    g.fillStyle = '#fff3d0';
-    g.fill();
   }
 }
 
@@ -1095,7 +976,7 @@ class HudController implements IHudController {
   /* modals */
   private readonly inventory: InventoryPanel;
   private readonly search: SearchPanel;
-  private readonly casino: CasinoPanel;
+  private readonly casino: CasinoBar;
   private readonly shop = h('section', 'rr-modal rr-shop');
   private readonly shopCash = h('strong');
   private readonly shopTitle = h('h2');
@@ -1123,7 +1004,7 @@ class HudController implements IHudController {
     this.titlePanel = new SettingsPanel(cb);
     this.inventory = new InventoryPanel(cb);
     this.search = new SearchPanel(cb);
-    this.casino = new CasinoPanel(cb);
+    this.casino = new CasinoBar(cb);
     this.pausePanel = new SettingsPanel(cb);
     const slot = (key: string, label: string): StealthSlot => {
       const value = h('b');
@@ -1441,6 +1322,7 @@ class HudController implements IHudController {
     this.lastFrame = now;
     if (s.phase !== this.phase) this.enterPhase(s.phase, s.shopMode);
     this.handleEvents(events);
+    for (const e of events) if (e.type === 'casino_result') this.casino.announce(e, s);
 
     for (const b of this.muteBtns) {
       setText(b, isMuted ? 'サウンド：オフ' : 'サウンド：オン');
@@ -1483,7 +1365,8 @@ class HudController implements IHudController {
     show(this.titleSettings, false);
     if (phase === 'shop') this.selectTab(shopMode === 'garage' ? 'garage' : 'all');
     show(this.titleScreen, phase === 'title');
-    show(this.game, phase !== 'title');
+    // At the tables only the bar remains: the machines are the interface
+    show(this.game, phase !== 'title' && phase !== 'casino');
     show(this.search.root, phase === 'looting');
     show(this.inventory.root, phase === 'inventory');
     show(this.casino.root, phase === 'casino');
@@ -1494,7 +1377,7 @@ class HudController implements IHudController {
     show(this.over, phase === 'gameover');
     const live = phase === 'playing' || phase === 'looting';
     toggle(this.game, 'is-dimmed', !live);
-    toggle(this.toasts, 'is-low', !live && phase !== 'title');
+    toggle(this.toasts, 'is-low', !live && phase !== 'title' && phase !== 'casino');
     if (this.resetArmed) this.disarmReset();
     // Focus the dialog itself, never a button: a held Space or E must not pick a choice.
     const sheet = {

@@ -934,6 +934,7 @@ class WorldRenderer implements IWorldRenderer {
     this.city.updateGlass(snapshot.brokenGlassIds);
     this.city.updateNodes(snapshot, t, title ? undefined : snapshot.player.pos);
     this.city.updateLive(snapshot, events, t, actorDt);
+    if (snapshot.currentMap === 'casino') this.city.updateCasino(snapshot.casino, t, actorDt);
     this.entities.update(snapshot, events, t, actorDt, this.daylight.night);
     this.vfx.update(snapshot, events, this.entities.muzzle, t, actorDt, this.height * this.renderer.getPixelRatio(), !frozen);
 

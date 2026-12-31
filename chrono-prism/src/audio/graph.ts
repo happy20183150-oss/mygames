@@ -60,12 +60,12 @@ export function makeDriveCurve(amount: number): Curve {
   return curve;
 }
 
-/** Transparent below 0.75, then bends smoothly towards 0.98. Input is pre-scaled by 1/4 to cover ±4. */
+/** Transparent below 0.75, then bends smoothly towards 0.95, so no sum of voices can exceed it. Input is pre-scaled by 1/4 to cover ±4. */
 function makeCeilingCurve(): Curve {
   const n = 4097;
   const curve = new Float32Array(n);
   const knee = 0.75;
-  const room = 0.98 - knee;
+  const room = 0.95 - knee;
   for (let i = 0; i < n; i++) {
     const x = ((i / (n - 1)) * 2 - 1) * 4;
     const a = Math.abs(x);

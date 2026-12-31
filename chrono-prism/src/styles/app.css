@@ -145,13 +145,48 @@
 }
 .select__top { grid-area: top; display: flex; align-items: center; justify-content: space-between; margin: 0 -8px; }
 .select__top h1 { font: 700 16px/1 var(--tech); letter-spacing: 0.1em; color: var(--ink-2); }
-.select__tracks { grid-area: tracks; display: grid; grid-template-rows: repeat(5, minmax(0, 116px)); gap: 9px; align-content: center; min-height: 0; }
+.select__heading { display: flex; align-items: center; gap: 12px; }
+.select__count { padding: 4px 8px; font: 700 12px/1 var(--tech); letter-spacing: 0.06em; font-variant-numeric: tabular-nums; color: var(--ink-2); background: var(--glass); box-shadow: inset 0 0 0 1px var(--line); }
+/* Scrolling rail. The paddings hold the selected card's 14px shift plus its 22px glow inside the
+   clip box; the negative margins give that room back so cards still align with the grid column. */
+.select__tracks {
+  --bar: 4px;
+  --glow: 22px;
+  --out: 40px;
+  --thumb: color-mix(in srgb, var(--p) 30%, rgba(142, 156, 192, 0.42));
+  grid-area: tracks;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  margin: 0 calc(-1 * var(--out)) 0 -20px;
+  padding: var(--glow) 36px var(--glow) 20px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 34px;
+  scrollbar-gutter: stable;
+  /* layer 1 keeps the scrollbar solid, layer 2 fades the cards; both fades are 0px at rest */
+  -webkit-mask: linear-gradient(#000, #000) right / var(--bar) 100% no-repeat, linear-gradient(transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent) left / calc(100% - var(--bar)) 100% no-repeat;
+  mask: linear-gradient(#000, #000) right / var(--bar) 100% no-repeat, linear-gradient(transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent) left / calc(100% - var(--bar)) 100% no-repeat;
+}
+.select__tracks::-webkit-scrollbar { width: var(--bar); }
+.select__tracks::-webkit-scrollbar-track { margin-block: var(--glow); background: linear-gradient(90deg, transparent 1px, rgba(160, 190, 255, 0.12) 1px 3px, transparent 3px); }
+.select__tracks::-webkit-scrollbar-thumb { border-radius: 2px; background: var(--thumb); }
+.select__tracks::-webkit-scrollbar-thumb:hover, .select__tracks::-webkit-scrollbar-thumb:active { background: color-mix(in srgb, var(--p) 72%, #8e9cc0); box-shadow: 0 0 8px var(--p); }
+/* the standard properties switch ::-webkit-scrollbar off, so only engines without it get them */
+@supports not selector(::-webkit-scrollbar) {
+  .select__tracks { --bar: 8px; scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; }
+}
+/* auto margins centre a short list yet, unlike justify-content, never push a long one out of reach */
+.select__tracks > :first-child { margin-top: auto; }
+.select__tracks > :last-child { margin-bottom: auto; }
 .track {
   position: relative;
   display: grid !important;
   grid-template-columns: 5px minmax(0, 1fr) auto;
+  flex: 0 0 auto;
   gap: 14px;
-  min-height: 0;
+  height: 94px;
   padding: 0 14px 0 0 !important;
   text-align: left;
   background: rgba(8, 12, 28, 0.66) !important;
@@ -162,7 +197,7 @@
 .track[data-selected='true'] {
   transform: translateX(14px);
   background: color-mix(in srgb, var(--c1) 17%, rgba(8, 12, 28, 0.86)) !important;
-  box-shadow: inset 0 0 0 1.5px var(--c1), 0 0 30px color-mix(in srgb, var(--c1) 28%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--c1), 0 0 var(--glow) color-mix(in srgb, var(--c1) 32%, transparent);
 }
 .track__bar { background: linear-gradient(var(--c1), var(--c2)); }
 .track__text { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
@@ -428,6 +463,7 @@
 
 /* ---------- compact heights & motion ---------- */
 @media (max-height: 700px) {
+  .track { height: 74px; }
   .track__genre { display: none; }
   .detail__desc p { display: none; }
   .title__tagline { margin-top: 16px !important; }
@@ -435,6 +471,7 @@
 @media (max-width: 1100px) {
   .select { grid-template: 'top top' 52px 'tracks detail' minmax(0, 1fr) / minmax(220px, 0.62fr) minmax(0, 1fr); column-gap: 26px; }
   .select, .result { overflow-y: auto; scrollbar-width: none; }
+  .select__tracks { --out: 22px; }
   .detail { max-height: none; }
   .mods { flex-wrap: wrap; }
   .detail__charts { grid-template-columns: 1fr; }
@@ -447,7 +484,8 @@
   .title__strip { gap: 10px; }
   .strip-group > span { display: none; }
   .select { grid-template: 'top' 52px 'tracks' auto 'detail' auto / minmax(0, 1fr); row-gap: 14px; }
-  .select__tracks { grid-template-rows: none; grid-auto-rows: 78px; }
+  .select__tracks { --out: 20px; height: 470px; padding-right: 20px; }
+  .track { height: 78px; }
   .track[data-selected='true'] { transform: none; }
   .diff span { font-size: 9px; }
   .result { grid-template-columns: 1fr; align-items: start; }

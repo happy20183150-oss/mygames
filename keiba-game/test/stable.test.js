@@ -226,3 +226,55 @@ test('互換: v2 を指定しない出走表には Ver 2.0 の要素が入らな
   const race = E.generateRace({ raceIndex: 5, seed: 1, samples: 20 });
   assert.equal(race.wind, '無風'); assert.equal(race.ownedIdx, -1); assert.equal(race.legendIdx, -1); assert.ok(race.horses.every((h) => !h.tag && !h.paddock)); assert.deepEqual(E.headlines(race), []);
 });
+
+/* ---------- Ver 2.0 レビュー指摘の回帰テスト ---------- */
+test('馬名の予約: スカウト・配合とも、ライバル・伝説馬・殿堂馬と同じ名前にならず、変わるのは名前だけ', () => {
+  let renamed = 0;
+  for (let i = 0; i < 200; i++) {
+    const free = S.scout(1, i); const reserved = free.map((c) => c.horse.name); const list = S.scout(1, i, reserved);
+    assert.deepEqual(list, S.scout(1, i, reserved)); assert.equal(new Set(reserved.concat(list.map((c) => c.horse.name))).size, 6);
+    list.forEach((c, k) => { checkHorse(c.horse); assert.deepEqual(Object.assign(copy(c), { horse: Object.assign({}, c.horse, { name: '' }) }), Object.assign(copy(free[k]), { horse: Object.assign({}, free[k].horse, { name: '' }) })); });
+    const parent = free[1].horse; const sire = S.partners(1, i)[0]; const foal = S.breed(parent, sire, 1, i); const other = S.breed(parent, sire, 1, i, [foal.name]);
+    assert.ok(![foal.name, parent.name].includes(other.name)); checkHorse(other); renamed++; assert.deepEqual(Object.assign({}, other, { name: '' }), Object.assign({}, foal, { name: '' }));
+    const head = Data.NAME_HEADS.find((x) => parent.name.startsWith(x)); assert.ok(other.name.startsWith(head), '冠名は受け継ぐ');
+  }
+  assert.equal(renamed, 200); assert.deepEqual(S.scout(1, 60, ['ムカンケイ']), S.scout(1, 60), '衝突しなければ従来どおり');
+});
+
+test('同名のセーブが残っていても、出走表に同じ名前は並ばず、愛馬・伝説馬の着順がライバルに付かない', () => {
+  for (let i = 0; i < 30; i++) {
+    const race = make(4, i, { legend: null }); const [a, b] = S.updateRivals([], race, [0, 1, 2, 3, 4, 5, 6, 7]).map((r) => Object.assign(r, { best: 2000, age: 5, apt: { turf: 'A', dirt: 'A', heavy: 'A' } }));
+    const own = S.raceEntry(horse({ name: a.name }), 'k');
+    const x = make(4, i, { rivals: [a, Object.assign(copy(b), { name: 'オウゴンノアサ' }), b, copy(b)], owned: own, legend: 'ogon', reserved: [a.name, b.name] });
+    assert.equal(new Set(x.horses.map((h) => h.name)).size, 8); assert.equal(x.horses[x.ownedIdx].name, a.name); assert.deepEqual(x.horses.filter((h) => h.rival).map((h) => h.name), [b.name]);
+    const order = [x.ownedIdx].concat(x.horses.map((h) => h.idx).filter((k) => k !== x.ownedIdx)); const next = S.updateRivals([a, b], x, order);
+    assert.deepEqual(next.find((r) => r.name === a.name), a, '愛馬の1着は同名ライバルの成績にならない');
+  }
+  const y = make(5, 1, { legend: 'ogon', owned: S.raceEntry(horse({ name: 'オウゴンノアサ' }), 'k') }); assert.equal(y.legendIdx, -1); assert.equal(new Set(y.horses.map((h) => h.name)).size, 8);
+});
+
+test('情報文: パドックや出走馬の情報が欠けていても例外にならず、無難な文を返す。人気は渡された順位に従う', () => {
+  const legacy = E.generateRace({ raceIndex: 0, seed: 1, samples: 20 }); const kinds = new Set(Data.EVENTS.flatMap((e) => e.choices.map((c) => c.effect.clue).filter(Boolean)));
+  for (const clue of kinds) for (const race of [legacy, Object.assign({}, legacy, { horses: [] }), Object.assign({}, legacy, { horses: legacy.horses.slice(0, 1) })]) { const t = S.clueText(clue, race); assert.ok(t.length > 5 && !/undefined|NaN/.test(t), clue + ' ' + t); }
+  for (const clue of ['hot', 'hotPair', 'tensePair', 'dark']) assert.equal(S.clueText(clue, legacy), '特別な気配はつかめなかった');
+  const race = make(0, 1); const pop = race.horses.map((h) => 9 - h.popularity); const last = race.horses.find((h) => h.popularity === 8);
+  assert.ok(S.clueText('fav', race, pop).startsWith('1番人気' + last.number + '番' + last.name)); assert.ok(!S.clueText('fav', race).includes(last.name));
+});
+
+test('保存データの検証: 文字列であるべき項目にオブジェクトが入っていても例外にならない', () => {
+  const evil = { toString: null }; const good = Object.assign(copy(horse()), { best: 2000, title: 'derby' });
+  assert.equal(S.sanitizeRivals([good]).length, 1); for (const k of ['title', 'coat', 'skill', 'name', 'style', 'sex']) assert.deepEqual(S.sanitizeRivals([Object.assign({}, good, { [k]: evil })]), [], k);
+  assert.equal(S.sanitizeEvent({ key: 'k', id: evil, resolved: true, choiceIdx: 0 }, 'k'), null); assert.equal(S.sanitizeEvent({ key: evil, id: 'memo' }, 'k'), null);
+});
+
+test('騎乗中断の愛馬: 出走数と疲れだけが増え、勝利・3着内・近走・賞金は変わらない', () => {
+  const h = horse({ fatigue: 20 }); const form = h.form.slice(); S.afterRace(h, 'k', 1, 0, true);
+  assert.deepEqual(h.record, { runs: 1, wins: 0, top3: 0, prize: 0 }); assert.equal(h.fatigue, 50); assert.deepEqual(h.form, form);
+});
+
+test('展開予想: 逃げ馬がいないスロー予想で「単騎逃げ濃厚」と言わない', () => {
+  const field = (nige, senko) => Array.from({ length: 8 }, (_, i) => ({ style: i < nige ? '逃げ' : i < nige + senko ? '先行' : '差し' }));
+  for (let senko = 0; senko <= 8; senko++) assert.ok(!E.predictPace(field(0, senko)).hint.includes('単騎逃げ濃厚'), '先行' + senko);
+  assert.equal(E.predictPace(field(0, 2)).hint, '逃げ馬不在。先行勢の出方次第でスローの瞬発力勝負'); assert.equal(E.predictPace(field(0, 2)).id, 'slow');
+  assert.ok(E.predictPace(field(1, 2)).hint.includes('単騎逃げ濃厚')); assert.ok(Data.PACES.slow.hint.includes('単騎逃げ濃厚'), '元データは書き換えない');
+});

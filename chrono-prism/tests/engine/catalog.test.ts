@@ -1,23 +1,95 @@
 import { describe, expect, it } from 'vitest';
 import { buildAllTracks, buildChartsForTrack, getTrackSummary, TRACK_CATALOG } from '../../src/engine';
 import { ALL_CHANNELS, CORE_LANES, DIFFICULTY_ORDER } from '../../src/shared/constants';
-import type { ChartNote, InputChannel } from '../../src/shared/types';
+import type { ChartNote, InputChannel, SynthVoice } from '../../src/shared/types';
 
-it('publishes five reproducible scores and resolves catalog IDs', () => {
-  expect(TRACK_CATALOG.map(({ track }) => track.bpm)).toEqual([124, 142, 164, 185, 212]);
+const expected: Record<string, { leads: SynthVoice[]; levels: number[] }> = {
+  'neon-horizon': { leads: ['leadCrystal'], levels: [2, 5, 8, 12, 15] },
+  'mirage-arcade': { leads: ['leadCrystal', 'leadArtcore'], levels: [2, 5, 9, 12, 15] },
+  'cybernetic-pulse': { leads: ['leadCyber'], levels: [2, 5, 9, 12, 16] },
+  'astral-lattice': { leads: ['leadArtcore'], levels: [3, 6, 10, 13, 16] },
+  'quantum-fracture': { leads: ['leadArtcore', 'leadHyper'], levels: [3, 6, 10, 13, 17] },
+  'seraphim-protocol': { leads: ['leadArtcore', 'leadCrystal', 'leadHyper'], levels: [4, 7, 11, 14, 17] },
+  'event-horizon-zero': { leads: ['leadHyper'], levels: [4, 7, 11, 14, 18] },
+};
+
+it('publishes seven reproducible scores and 35 charts in BPM order', () => {
+  expect(TRACK_CATALOG.map(({ track }) => track.id)).toEqual(Object.keys(expected));
+  expect(TRACK_CATALOG.map(({ track }) => track.bpm)).toEqual([124, 132, 142, 164, 185, 198, 212]);
+  expect(TRACK_CATALOG.flatMap(({ charts }) => Object.keys(charts))).toHaveLength(35);
   expect(buildAllTracks()).toEqual(TRACK_CATALOG.map(entry => entry.track));
   expect(getTrackSummary('absent')).toBeUndefined();
+  expect(getTrackSummary('seraphim-protocol')!.track.bpmDisplay).toBe('198');
   const boss = getTrackSummary('event-horizon-zero')!.track;
   expect(boss.bpmDisplay).toEqual('212 (106 HALF)');
   expect(boss.sections.map(section => section.bpm)).toEqual([212, 212, 212, 212, 106, 212, 212]);
 });
 
 const inRange = (n: number, min: number, max: number) => n >= min && n <= max;
-const leadVoices = [
-  ['leadCrystal'], ['leadCyber'], ['leadArtcore'], ['leadArtcore', 'leadHyper'], ['leadHyper'],
-];
-const levels = [[2, 4], [5, 7], [8, 11], [12, 14], [15, 18]];
-for (const [song, { track, charts }] of TRACK_CATALOG.entries()) {
+
+it('uses the track ID for chart style and falls back by tempo for unknown songs', () => {
+  const { track, charts } = getTrackSummary('mirage-arcade')!;
+  expect(buildChartsForTrack({ ...track, bpm: 212 })).toEqual(charts);
+  const fallback = buildChartsForTrack({ ...track, id: 'future-song', bpm: 180 });
+  expect(DIFFICULTY_ORDER.map(d => fallback[d].stats.level)).toEqual(expected['quantum-fracture'].levels);
+});
+
+it.each([
+  { id: 'mirage-arcade', maxSec: 86, intervals: [3, 4, 8, 9] },
+  { id: 'seraphim-protocol', maxSec: 88, intervals: [7, 12] },
+])('$id scores distinct hooks with harmonized choruses and a new final cadence', ({ id, maxSec, intervals }) => {
+  const { track } = getTrackSummary(id)!;
+  const [primary, counter, climax] = expected[id].leads;
+  expect(inRange(track.durationSec, 78, maxSec)).toBe(true);
+  function line(section: string, voice: SynthVoice) {
+    const { startSec, endSec } = track.sections.find(s => s.name === section)!;
+    return track.synthEvents.filter(e => e.voice === voice && e.timeSec >= startSec && e.timeSec < endSec);
+  }
+  const drop = line('DROP', primary);
+  const final = line('FINAL', climax ?? primary);
+  expect(drop.slice(0, 8).map(e => e.midi)).not.toEqual(line('VERSE', primary).slice(0, 8).map(e => e.midi));
+  expect(final.slice(-6).map(e => e.midi)).not.toEqual(drop.slice(-6).map(e => e.midi));
+  for (const [section, lead] of [['DROP', drop], ['FINAL', final]] as const) {
+    const answer = line(section, counter);
+    expect(answer.length).toBeGreaterThan(16);
+    expect(answer.every(e => lead.some(n => n.timeSec === e.timeSec && intervals.includes(n.midi! - e.midi!)))).toBe(true);
+  }
+});
+
+it('syncopates the disco bass, hats, rail sweeps and slams', () => {
+  const { track, charts } = getTrackSummary('mirage-arcade')!;
+  const step = 15 / track.bpm;
+  const start = track.sections.find(s => s.name === 'VERSE')!.startSec;
+  const bar = track.synthEvents.filter(e => e.timeSec >= start && e.timeSec < start + 16 * step);
+  expect(bar.filter(e => e.voice === 'hihatOpen').map(e => Math.round((e.timeSec - start) / step))).toEqual([2, 6, 10, 14]);
+  expect(bar.some(e => e.voice === 'snare' && e.velocity < 0.3)).toBe(true);
+  expect(bar.find(e => e.voice === 'bassAcid')!.midi! - bar.find(e => e.voice === 'bassSub')!.midi!).toBe(12);
+  const drop = track.sections.find(s => s.name === 'DROP')!;
+  const notes = charts.hyper.notes.filter(n => n.timeSec >= drop.startSec && n.timeSec < drop.endSec);
+  expect(notes.some(n => n.kind === 'rail' && n.durationSec >= 8 * step)).toBe(true);
+  expect(notes.some(n => n.kind === 'slam' && Math.round((n.timeSec - drop.startSec) / step) % 4 === 2)).toBe(true);
+});
+
+it('drives the trance drop in sixteenths and rebuilds from a kick-free bridge into dual rails and chord slams', () => {
+  const { track, charts } = getTrackSummary('seraphim-protocol')!;
+  const step = 15 / track.bpm;
+  const bar = track.synthEvents.filter(e => e.timeSec >= track.previewStartSec && e.timeSec < track.previewStartSec + 16 * step);
+  expect(bar.filter(e => e.voice.startsWith('bass'))).toHaveLength(12);
+  expect(bar.filter(e => e.voice === 'arpPluck')).toHaveLength(16);
+  const bridge = track.sections.find(s => s.name === 'BRIDGE')!;
+  const events = track.synthEvents.filter(e => e.timeSec >= bridge.startSec && e.timeSec < bridge.endSec);
+  expect(events.some(e => e.voice === 'kick')).toBe(false);
+  expect(events.filter(e => e.voice === 'snare').length).toBeGreaterThan(16);
+  const final = track.sections.find(s => s.name === 'FINAL')!;
+  const notes = charts.singularity.notes.filter(n => n.timeSec >= final.startSec && n.timeSec < final.endSec);
+  expect(notes.some(n => n.channel === 'railL' && n.durationSec >= 8 * step &&
+    notes.some(r => r.timeSec === n.timeSec && r.channel === 'railR' && r.durationSec === n.durationSec))).toBe(true);
+  expect(notes.some(n => n.kind === 'slam' &&
+    notes.filter(k => k.timeSec === n.timeSec && CORE_LANES.includes(k.channel)).length >= 2)).toBe(true);
+});
+
+for (const { track, charts } of TRACK_CATALOG) {
+  const { leads, levels } = expected[track.id];
   describe(track.id, () => {
     it('has a continuous form, full instrumentation and a drop preview', () => {
       expect(inRange(track.durationSec, 72, 92)).toBe(true);
@@ -32,11 +104,11 @@ for (const [song, { track, charts }] of TRACK_CATALOG.entries()) {
       expect(end).toBe(track.durationSec);
       expect(track.previewStartSec).toBe(track.sections[3].startSec);
       expect(track.synthEvents.filter(e => e.timeSec === track.previewStartSec).map(e => e.voice))
-        .toEqual(expect.arrayContaining(['kick', 'crash', leadVoices[song][0]]));
+        .toEqual(expect.arrayContaining(['kick', 'crash', leads[0]]));
       const voices = [...new Set(track.synthEvents.map(e => e.voice))];
       expect(voices).toEqual(expect.arrayContaining([
         'kick', 'snare', 'clap', 'hihatClosed', 'hihatOpen', 'crash', 'padSupersaw',
-        'bassSub', 'arpPluck', 'riser', ...leadVoices[song],
+        'bassSub', 'arpPluck', 'riser', ...leads,
       ]));
       expect(track.synthEvents.length).toBeGreaterThan(1200);
       expect(track.synthEvents.every((event, i, events) => {
@@ -69,7 +141,7 @@ for (const [song, { track, charts }] of TRACK_CATALOG.entries()) {
         const { stats, notes, cameraCues } = charts[difficulty];
         expect(stats.totalNotes).toBe(notes.length);
         expect(stats.avgNps).toBeCloseTo(notes.length / track.durationSec);
-        expect(inRange(stats.level, levels[tier][0], levels[tier][1])).toBe(true);
+        expect(stats.level).toBe(levels[tier]);
         expect(stats.densityBuckets).toHaveLength(32);
         expect(Math.max(...stats.densityBuckets)).toBe(1);
         expect(stats.densityBuckets.every(n => inRange(n, 0, 1))).toBe(true);
@@ -79,7 +151,9 @@ for (const [song, { track, charts }] of TRACK_CATALOG.entries()) {
         expect(notes.some(n => n.kind === 'hold')).toBe(true);
         expect(notes.some(n => n.kind === 'slam')).toBe(tier >= 1);
         for (const rail of ['railL', 'railR']) expect(notes.some(n => n.channel === rail)).toBe(tier >= 2);
-        if (!tier) expect(notes.every(n => CORE_LANES.includes(n.channel))).toBe(true);
+        expect(new Set(notes.map(n => n.channel))).toEqual(new Set([
+          ...CORE_LANES, ...(tier >= 1 ? ['slam'] : []), ...(tier >= 2 ? ['railL', 'railR'] : []),
+        ]));
         if (tier >= 3) expect(cameraCues.map(c => c.kind)).toEqual(expect.arrayContaining(['zoomPulse', 'tunnelWarp', 'rollFlip']));
         expect(new Set(notes.map(n => n.id)).size).toBe(notes.length);
         const ends = new Map<InputChannel, number>();

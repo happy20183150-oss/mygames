@@ -4,6 +4,7 @@ import { CITY_LAYOUT, buildStaticColliders } from '../world/cityLayout';
 import type {
   AABB,
   CarTuningState,
+  CasinoState,
   GameEvent,
   GameSnapshot,
   MapId,
@@ -15,7 +16,7 @@ import type {
   VehicleState,
   WeaponId
 } from '../types/contracts';
-import { visualGroundY } from './cityBuilder';
+import { CASINO_SPOTS, rouletteChipSpot, slotLeverKnob, visualGroundY } from './cityBuilder';
 import { MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildRifle, buildShotgun, buildSmg, buildSuppressor, clamp01, damp } from './materials';
 
 /** Map the entity layer is currently drawing; decides which ground profile rigs stand on. */
@@ -35,6 +36,8 @@ const HIP_Y = 0.92;
 const THIGH = 0.43;
 const SHOULDER_Y = 0.5;
 const UPPER_ARM = 0.27;
+const FORE_ARM = 0.25;
+const reachPoint = new THREE.Vector3();
 
 interface HumanLook {
   key: string;
@@ -237,6 +240,21 @@ class HumanRig {
     shoulder.rotation.y = damp(shoulder.rotation.y, y, speed, dt);
     shoulder.rotation.z = damp(shoulder.rotation.z, z, speed, dt);
     elbow.rotation.x = damp(elbow.rotation.x, bend, speed, dt);
+  }
+
+  /**
+   * Two-bone reach: puts the hand on a world point, or stretches towards it when it is out of range.
+   * The elbow always breaks downwards. Call after the hips are posed.
+   */
+  reach(side: 'L' | 'R', target: THREE.Vector3, dt: number, speed = 18): void {
+    const [shoulder, elbow] = side === 'L' ? [this.shoulderL, this.elbowL] : [this.shoulderR, this.elbowR];
+    this.hips.updateWorldMatrix(true, false);
+    const d = this.hips.worldToLocal(reachPoint.copy(target)).sub(shoulder.position);
+    const dist = Math.min(UPPER_ARM + FORE_ARM - 0.004, Math.max(0.16, d.length()));
+    d.normalize();
+    const bend = Math.PI - Math.acos((UPPER_ARM ** 2 + FORE_ARM ** 2 - dist ** 2) / (2 * UPPER_ARM * FORE_ARM));
+    const lead = Math.acos((UPPER_ARM ** 2 + dist ** 2 - FORE_ARM ** 2) / (2 * UPPER_ARM * dist));
+    this.poseArm(shoulder, elbow, Math.acos(Math.max(-1, Math.min(1, -d.y))) - lead, Math.atan2(-d.x, -d.z), 0, bend, dt, speed);
   }
 
   aimArms(pitch: number, twoHanded: boolean, dt: number): void {
@@ -1276,6 +1294,12 @@ class PlayerView {
   private readonly muzzle = new THREE.Object3D();
   private bagScale = 0;
   private recoil = 0;
+  /** Casino gesture being played and the seconds since it began. */
+  private act: CasinoState['playerAction'] = 'idle';
+  private actTime = 0;
+  /** How far the body has stepped up to the table, 0..1. */
+  private stepIn = 0;
+  private readonly spot = new THREE.Vector3();
 
   constructor(kit: EntityKit) {
     const mat = kit.lib.painted(0.78, 0);
@@ -1325,20 +1349,85 @@ class PlayerView {
     return this.muzzle.getWorldPosition(out);
   }
 
-  update(p: PlayerState, visible: boolean, t: number, dt: number): void {
+  /** Table manners: pull the lever, push chips forward, cheer or shrug. Overrides arms, hips and head. */
+  private gamble(p: PlayerState, c: CasinoState, t: number, dt: number): void {
+    const rig = this.rig;
+    if (c.playerAction !== this.act) {
+      this.act = c.playerAction;
+      this.actTime = 0;
+    }
+    this.actTime += dt;
+    const breathe = Math.sin(t * 1.6) * 0.015;
+    const pulling = c.playerAction === 'pull_lever';
+    const placing = c.playerAction === 'place_chips';
+    // Out and back once, whatever the frame rate
+    const push = placing ? Math.sin(clamp01(this.actTime / 0.55) * Math.PI) : 0;
+    this.stepIn = damp(this.stepIn, pulling ? 1 : placing ? 0.4 + push * 0.6 : 0, pulling || placing ? 20 : 7, dt);
+    const k = this.stepIn;
+    const slots = c.activeGame === 'slots';
+    const fx = -Math.sin(p.yaw);
+    const fz = -Math.cos(p.yaw);
+    // Stand a little aside so reels and wheel stay in view; the lever is on the cabinet's south flank, to the left
+    const side = slots ? 0.32 - 0.6 * k : c.activeGame === 'roulette' ? 0.3 : -0.18;
+    const ahead = (slots ? 0.42 : 0.4) * k;
+    rig.root.position.x += fx * ahead - fz * side;
+    rig.root.position.z += fz * ahead + fx * side;
+    rig.hips.rotation.x = -(0.05 + k * (slots ? 0.12 + c.slotsLeverPull * 0.22 : 0.38));
+    rig.hips.rotation.z = 0;
+    rig.head.rotation.set(-0.08 + k * 0.1, 0, 0);
+    rig.hips.position.y = HIP_Y;
+    switch (c.playerAction) {
+      case 'pull_lever':
+        rig.reach('L', slotLeverKnob(c.slotsLeverPull, this.spot), dt, 34);
+        rig.poseArm(rig.shoulderR, rig.elbowR, -0.15, 0, 0.22, 0.55, dt);
+        break;
+      case 'place_chips':
+        if (c.activeGame === 'roulette') rouletteChipSpot(c.rouletteBetType ?? 'red', this.spot).setY(1.12);
+        else this.spot.copy(CASINO_SPOTS.bjBet);
+        rig.reach('R', this.spot, dt, 24);
+        rig.poseArm(rig.shoulderL, rig.elbowL, 0.35, -0.2, -0.12, 0.7, dt);
+        break;
+      case 'celebrate': {
+        // Fist pumps with a bounce, off hand punching along half a beat behind
+        const beat = Math.sin(this.actTime * 13);
+        rig.poseArm(rig.shoulderR, rig.elbowR, 2.55 + beat * 0.3, 0, 0.22, 0.75 - beat * 0.55, dt, 24);
+        rig.poseArm(rig.shoulderL, rig.elbowL, 0.25 - beat * 0.15, 0, -0.35, 1.3 + beat * 0.2, dt, 20);
+        rig.root.position.y += Math.abs(Math.sin(this.actTime * 6.5)) * 0.07;
+        rig.head.rotation.x = 0.14;
+        break;
+      }
+      case 'shrug': {
+        const rise = Math.sin(clamp01(this.actTime / 1.1) * Math.PI);
+        rig.poseArm(rig.shoulderR, rig.elbowR, 0.2 + rise * 0.18, -rise * 0.75, 0.18 + rise * 0.22, 0.3 + rise * 1.15, dt, 12);
+        rig.poseArm(rig.shoulderL, rig.elbowL, 0.2 + rise * 0.18, rise * 0.75, -0.18 - rise * 0.22, 0.3 + rise * 1.15, dt, 12);
+        rig.head.rotation.set(-0.24 * rise, Math.sin(this.actTime * 8) * 0.3 * rise, 0.08 * rise);
+        rig.hips.position.y = HIP_Y - 0.02 * rise;
+        break;
+      }
+      default:
+        rig.poseArm(rig.shoulderL, rig.elbowL, 0.12, 0, -0.12 - breathe, 0.42, dt, 9);
+        rig.poseArm(rig.shoulderR, rig.elbowR, 0.12, 0, 0.12 + breathe, 0.42, dt, 9);
+    }
+  }
+
+  update(p: PlayerState, casino: CasinoState | null, visible: boolean, t: number, dt: number): void {
     this.rig.root.visible = visible;
+    this.rig.head.rotation.y = this.rig.head.rotation.z = 0;
     const swing = this.rig.locomote(p.pos.x, p.pos.y, p.pos.z, p.yaw, p.moveSpeedRatio, p.isCrouching, !p.grounded, dt);
     this.mask.visible = p.isMasked;
     this.hair.visible = !p.isMasked;
     this.recoil = damp(this.recoil, 0, 16, dt);
 
     const armed = p.equippedWeapon !== 'none';
-    for (const [id, gun] of this.guns) gun.visible = p.equippedWeapon === id;
-    this.suppressor.visible = armed && p.suppressorAttached;
+    // Guns stay holstered at the tables
+    for (const [id, gun] of this.guns) gun.visible = !casino && p.equippedWeapon === id;
+    this.suppressor.visible = !casino && armed && p.suppressorAttached;
     this.suppressor.position.set(0, BORE_Y[p.equippedWeapon], MUZZLE_Z[p.equippedWeapon]);
     this.muzzle.position.set(0, BORE_Y[p.equippedWeapon], muzzleOffset(p.equippedWeapon, p.suppressorAttached));
     const reloading = armed && p.weaponState.reloading;
-    if (reloading) {
+    if (casino) {
+      this.gamble(p, casino, t, dt);
+    } else if (reloading) {
       this.rig.poseArm(this.rig.shoulderR, this.rig.elbowR, 0.7, 0.25, 0.05, 1.05, dt);
       this.rig.poseArm(this.rig.shoulderL, this.rig.elbowL, 0.75 + Math.sin(p.weaponState.reloadProgress * Math.PI * 2) * 0.35, -0.5, 0, 1.1, dt);
     } else if (armed && (p.isAiming || this.recoil > 0.06)) {
@@ -1350,7 +1439,11 @@ class PlayerView {
     } else {
       this.rig.relaxArms(swing, dt, Math.sin(t * 1.6) * 0.015);
     }
-    this.rig.head.rotation.x += clampPitch(p.pitch) * 0.6;
+    if (!casino) {
+      this.act = 'idle';
+      this.stepIn = 0;
+      this.rig.head.rotation.x += clampPitch(p.pitch) * 0.6;
+    }
 
     const load = p.lootWeight > 0 ? 0.62 + 0.75 * Math.sqrt(clamp01(p.lootWeight / 140)) : 0;
     this.bagScale = damp(this.bagScale, load, 9, dt);
@@ -1492,6 +1585,8 @@ class NpcView {
   private downTime = 0;
   private readonly seed: number;
   private readonly far: THREE.Mesh;
+  private lean = 0;
+  private readonly spot = new THREE.Vector3();
 
   constructor(n: NpcState, private readonly kit: EntityKit) {
     this.rig = new HumanRig(kit.human(lookFor(n)), kit.lib.painted(0.78, 0));
@@ -1522,7 +1617,63 @@ class NpcView {
     this.rig.poseArm(this.rig.shoulderL, this.rig.elbowL, 0.75 - swing * 0.2, -0.55, 0, 0.8, dt);
   }
 
-  update(n: NpcState, t: number, dt: number, distance: number): void {
+  /** Croupiers at the live tables stand right up against the rail; the shared position keeps them clear of its collider. */
+  private stepUp(n: NpcState): void {
+    if (n.id === 'dealer_bj') this.rig.root.position.z += 0.52;
+    else if (n.id === 'dealer_roulette') {
+      this.rig.root.position.x -= 0.55;
+      this.rig.root.position.z -= 0.85;
+    }
+  }
+
+  /** Works the player's own table. Returns false when this dealer has nothing to do. */
+  private dealTable(n: NpcState, c: CasinoState, t: number, dt: number): boolean {
+    const rig = this.rig;
+    const spot = this.spot;
+    if (n.id === 'dealer_bj') {
+      if (c.bjPhase === 'idle' || c.bjPhase === 'settled' || (c.bjPhase === 'player_turn' && c.bjDealerReach <= 0)) return false;
+      const { shoe, bjCards, bjHole } = CASINO_SPOTS;
+      // `bjDealerReach` jumps to 1 as a card leaves the shoe and runs down while it flies
+      const r = clamp01(c.bjDealerReach);
+      if (c.bjPhase === 'dealer_reveal') {
+        const k = clamp01(c.bjHoleFlipProgress);
+        spot.set(bjHole.x + (k - 0.5) * 0.3, bjHole.y + Math.sin(k * Math.PI) * 0.22, bjHole.z);
+      } else if (r > 0) spot.set(bjCards.x, bjCards.y, bjCards.z).lerp(shoe, r * r);
+      else spot.set(shoe.x, shoe.y + 0.04, shoe.z);
+      const lean = c.bjPhase === 'dealer_reveal' ? 0.24 : r > 0 ? 0.16 + 0.2 * Math.sin(r * Math.PI) : 0.12;
+      rig.hips.rotation.x = damp(this.lean, -lean, 14, dt);
+      this.lean = rig.hips.rotation.x;
+      rig.reach('R', spot, dt, 26);
+      rig.poseArm(rig.shoulderL, rig.elbowL, 0.6, -0.3, -0.05, 0.85, dt, 9);
+      rig.head.rotation.set(-0.2, r * 0.35, 0);
+      return true;
+    }
+    if (n.id === 'dealer_roulette' && c.roulettePhase !== 'idle') {
+      const { wheel } = CASINO_SPOTS;
+      const e = c.rouletteElapsedSec;
+      const launch = c.roulettePhase === 'spinning' && e < 0.9;
+      if (!launch && !(c.roulettePhase === 'spinning' && e < 2.2)) return false;
+      if (launch) {
+        // One long sweep along the rim sends rotor and ball off
+        const a = -0.6 + clamp01(e / 0.7) * 1.7;
+        spot.set(wheel.x + Math.cos(a) * 0.95, wheel.y + 0.26, wheel.z + Math.sin(a) * 0.95);
+        rig.reach('R', spot, dt, 28);
+      } else {
+        // "No more bets": a flat palm passed over the layout
+        spot.set(13.6, 1.35, -2.2 + Math.sin((e - 0.9) * 4.5) * 0.45);
+        rig.reach('L', spot, dt, 14);
+        rig.poseArm(rig.shoulderR, rig.elbowR, 0.55, 0.35, 0.05, 0.95, dt, 9);
+      }
+      if (launch) rig.poseArm(rig.shoulderL, rig.elbowL, 0.55, -0.35, -0.05, 0.95, dt, 9);
+      this.lean = damp(this.lean, launch ? -0.32 : -0.08, 12, dt);
+      rig.hips.rotation.x = this.lean;
+      rig.head.rotation.set(-0.2, launch ? -0.3 : 0.1 + Math.sin(t) * 0.05, 0);
+      return true;
+    }
+    return false;
+  }
+
+  update(n: NpcState, casino: CasinoState | null, t: number, dt: number, distance: number): void {
     const rig = this.rig;
     const seated = n.seatedInVehicleId !== null || n.animState === 'seated';
     if (seated || distance > NPC_DRAW_DISTANCE) {
@@ -1546,6 +1697,7 @@ class NpcView {
     }
     rig.castShadows(distance < NPC_SHADOW_DISTANCE);
     const swing = rig.locomote(n.pos.x, n.pos.y, n.pos.z, n.yaw, still ? 0 : n.moveSpeedRatio, scared && !still, false, dt);
+    if (n.role === 'dealer') this.stepUp(n);
     if (far) return;
     rig.legL.rotation.z = rig.legR.rotation.z = 0;
     // Gunfire: collapse backwards, then clear the body away after a few seconds.
@@ -1614,6 +1766,9 @@ class NpcView {
           break;
         }
         if (n.role === 'dealer') {
+          if (casino && this.dealTable(n, casino, t, dt)) break;
+          this.lean = damp(this.lean, 0, 8, dt);
+          rig.hips.rotation.x += this.lean;
           // Hands over the felt; every so often one flicks a card across
           const deal = Math.max(0, Math.sin(t * 1.7 + this.seed)) ** 6;
           rig.poseArm(rig.shoulderL, rig.elbowL, 0.55, -0.35, -0.05, 0.95, dt, 9);
@@ -1994,12 +2149,12 @@ export class EntityLayer {
     const firstPerson = s.camera.isFirstPerson && !p.inVehicleId;
     // A collapsed spring arm would put the lens inside the character's head
     const headDist = Math.hypot(s.camera.pos.x - p.pos.x, s.camera.pos.y - (p.pos.y + 1.5), s.camera.pos.z - p.pos.z);
-    this.player.update(p, !firstPerson && !p.inVehicleId && (s.phase === 'title' || headDist > 0.72), t, dt);
+    this.player.update(p, s.phase === 'casino' ? s.casino : null, !firstPerson && !p.inVehicleId && (s.phase === 'title' || s.phase === 'casino' || headDist > 0.72), t, dt);
     this.viewModel.update(p, firstPerson, dt, s.settings.reduceMotion);
     if (firstPerson) this.viewModel.muzzleWorld(this.muzzle);
     else this.player.muzzleWorld(this.muzzle);
 
-    this.sync(this.npcs, s.npcs, (n) => new NpcView(n, this.kit), (v) => v.rig.root, (v, n) => v.update(n, t, dt, Math.hypot(n.pos.x - view.x, n.pos.z - view.z)), () => undefined);
+    this.sync(this.npcs, s.npcs, (n) => new NpcView(n, this.kit), (v) => v.rig.root, (v, n) => v.update(n, s.phase === 'casino' ? s.casino : null, t, dt, Math.hypot(n.pos.x - view.x, n.pos.z - view.z)), () => undefined);
     this.sync(this.vehicles, s.vehicles, (v) => new VehicleView(v, this.kit), (v) => v.root, (v, state) => v.update(state, p, t, dt, night, Math.hypot(state.pos.x - view.x, state.pos.z - view.z)), (v) => v.dispose());
     // A looted vault node means the door has swung clear of the sightline
     const openDoors = new Set(s.nodes.filter((n) => (n.type === 'vault_door' || n.type === 'back_door') && n.status === 'looted').map((n) => n.id));

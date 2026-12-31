@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { RhythmEngine, TRACK_CATALOG } from '../../src/engine';
+import { getTrackSummary, RhythmEngine, TRACK_CATALOG } from '../../src/engine';
 import { DEFAULT_SETTINGS, DIFFICULTY_ORDER, MAX_SCORE, OVERDRIVE_DURATION_SEC } from '../../src/shared/constants';
 import type { ChartNote, GameSettings, InputChannel } from '../../src/shared/types';
 
-const { track, charts } = TRACK_CATALOG[0];
+const { track, charts } = getTrackSummary('neon-horizon')!;
 
 function note(timeSec = 1, channel: InputChannel = 'lane0', durationSec = 0): ChartNote {
   const kind = channel === 'slam' ? 'slam' : channel.startsWith('rail') ? 'rail' : durationSec ? 'hold' : 'tap';
@@ -63,7 +63,7 @@ describe('showcase and live chart completion', () => {
   }
 
   it('processes a one-frame jump across the entire boss chart', () => {
-    const { track, charts } = TRACK_CATALOG[4];
+    const { track, charts } = getTrackSummary('event-horizon-zero')!;
     const engine = new RhythmEngine();
     engine.loadChart(track, charts.singularity, { ...DEFAULT_SETTINGS, autoplay: true });
     engine.start();
@@ -71,8 +71,8 @@ describe('showcase and live chart completion', () => {
     expect(engine.buildResult()).toMatchObject({ score: MAX_SCORE, isFullCombo: true, isCleared: true });
   });
 
-  it('can play the entire boss chart with key presses and releases', () => {
-    const { track, charts } = TRACK_CATALOG[4];
+  it.each(['seraphim-protocol', 'event-horizon-zero'])('plays %s / singularity with every press and release', id => {
+    const { track, charts } = getTrackSummary(id)!;
     const engine = new RhythmEngine();
     engine.loadChart(track, charts.singularity, DEFAULT_SETTINGS);
     engine.start();
@@ -86,7 +86,11 @@ describe('showcase and live chart completion', () => {
       else engine.handleInputUp(channel, at);
     }
     engine.update(track.durationSec, 0);
-    expect(engine.buildResult()).toMatchObject({ score: MAX_SCORE, isNewRecord: true, isFullCombo: true, isAutoplay: false });
+    expect(engine.isFinished()).toBe(true);
+    expect(engine.buildResult()).toMatchObject({
+      score: MAX_SCORE, accuracy: 100, grade: 'SSS+', isAllPerfect: true, isNewRecord: true,
+      isFullCombo: true, isAutoplay: false, counts: { prism: charts.singularity.notes.length, miss: 0 },
+    });
   });
 });
 

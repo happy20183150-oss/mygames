@@ -1,6 +1,6 @@
 # CHRONO PRISM // OVERDRIVE — 設計書 (DESIGN.md)
 
-PCブラウザで即座に遊べる、**3D Quantum-Prism Highway × カスタムGLSLシェーダー × ゼロ・ドリフトWeb Audioプロシージャルシンセ**による次世代未来型リズムゲーム。外部画像・外部音声アセットに一切依存せず、全25譜面（5曲 × 5難易度：入門 `DRIFT` 〜 人間の限界 `SINGULARITY`）を搭載する。
+PCブラウザで即座に遊べる、**3D Quantum-Prism Highway × カスタムGLSLシェーダー × ゼロ・ドリフトWeb Audioプロシージャルシンセ**による次世代未来型リズムゲーム。外部画像・外部音声アセットに一切依存せず、全35譜面（7曲 × 5難易度：入門 `DRIFT` 〜 人間の限界 `SINGULARITY`）を搭載する。
 
 ---
 
@@ -29,15 +29,17 @@ X上で話題になる個人開発ゲーム／WebGL音ゲーの技術記事・de
 
 ---
 
-## 3. 楽曲・難易度構成（5曲 × 5難易度 = 25譜面）
+## 3. 楽曲・難易度構成（7曲 × 5難易度 = 35譜面）
 
 ### オリジナル楽曲（すべて Web Audio API プロシージャル合成）
 | ID | タイトル | ジャンル | BPM | カラーパレット |
 |---|---|---|---:|---|
 | `neon-horizon` | NEON HORIZON | Synthwave / Future Pop | 124 | Cyan / Magenta / Gold |
+| `mirage-arcade` | MIRAGE ARCADE | Future Funk / Neon City Groove | 132 | Mint Teal / Coral Pink / Champagne Gold |
 | `cybernetic-pulse` | CYBERNETIC PULSE | Cyberpunk Electro | 142 | Acid Lime / Electric Cyan / Orange |
 | `astral-lattice` | ASTRAL LATTICE | Future Bass / Melodic DnB | 164 | Violet / Holo Cyan / Rose Gold |
 | `quantum-fracture` | QUANTUM FRACTURE | Hi-Tech Artcore | 185 | Crimson / Ice Cyan / White |
+| `seraphim-protocol` | SERAPHIM PROTOCOL | Neo-Classical Cyber-Trance | 198 | Halo Cobalt / Prism White / Sacred Gold |
 | `event-horizon-zero` | EVENT HORIZON // ZERO | Cyber Speedcore Boss | 212 (106 Half) | Solar Gold / Prismatic Violet / White |
 
 全曲に `INTRO → VERSE → BUILD → DROP → BRIDGE → FINAL → OUTRO` の構成（72〜92秒）と、Kick（実サイドチェインバス連動）・Snare/Clap/Hi-Hat/Crash・Sub/Acid/Reese Bass・5声デチューン Supersaw Pad・曲別リード・アルペジオ・ライザーを実装。

@@ -885,10 +885,10 @@ const POCKET_GREEN = '#0c9a55';
 const pocketColor = (n: number): string => (n === 0 ? POCKET_GREEN : RED_NUMBERS.has(n) ? POCKET_RED : POCKET_BLACK);
 
 /** Radii of the roulette rotor in metres; the texture and the brass frets are cut from the same numbers. */
-export const ROTOR = { rim: 0.76, digits: 0.682, ring: 0.605, pocket: 0.462 } as const;
+export const ROTOR = { rim: 0.84, digits: 0.742, ring: 0.637, pocket: 0.49 } as const;
 
 /** Half-moon blackjack felt: printed area in metres and where its hot spots sit, in table space (x east, z south of the table centre). */
-export const BJ_FELT = { radius: 2.24, top: -1.14, bet: { x: 0.55, z: 0.8, r: 0.19 }, double: { x: 0.92, z: 0.72 } } as const;
+export const BJ_FELT = { radius: 2.24, top: -1.14, bet: { x: 0.55, z: 0.74, r: 0.17 }, double: { x: 0.9, z: 0.64 } } as const;
 
 /** Roulette layout, metres: u runs right for a player facing the table, v runs away from them. */
 export const ROULETTE_FELT = { w: 3.0, d: 2.1 } as const;
@@ -952,7 +952,7 @@ function drawRotor(ctx: CanvasRenderingContext2D, w: number): void {
     ctx.stroke();
   }
   ctx.fillStyle = '#ffffff';
-  ctx.font = '700 60px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+  ctx.font = '700 72px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
   EUROPEAN_ROULETTE_WHEEL.forEach((n, i) => {
     ctx.save();
     ctx.translate(c, c);
@@ -967,7 +967,7 @@ function drawRotor(ctx: CanvasRenderingContext2D, w: number): void {
 function drawRouletteFelt(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: Rng): void {
   feltGround(ctx, w, h, rnd);
   const px = w / ROULETTE_FELT.w;
-  const box = (u0: number, u1: number, v0: number, v1: number, fill: string | null, label: string, size: number): void => {
+  const box = (u0: number, u1: number, v0: number, v1: number, fill: string | null, label: string, size: number, shift = 0): void => {
     const y = h - v1 * px;
     if (fill) {
       ctx.fillStyle = fill;
@@ -976,7 +976,7 @@ function drawRouletteFelt(ctx: CanvasRenderingContext2D, w: number, h: number, r
     ctx.strokeRect(u0 * px, y, (u1 - u0) * px, (v1 - v0) * px);
     ctx.font = `800 ${size}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`;
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(label, ((u0 + u1) / 2) * px, y + ((v1 - v0) / 2) * px + size * 0.05);
+    ctx.fillText(label, ((u0 + u1) / 2 - shift) * px, y + ((v1 - v0) / 2) * px + size * 0.05);
   };
   ctx.strokeStyle = '#fff3cf';
   ctx.lineWidth = 6;
@@ -988,7 +988,7 @@ function drawRouletteFelt(ctx: CanvasRenderingContext2D, w: number, h: number, r
   }
   for (const [type, z] of Object.entries(ROULETTE_ZONES)) {
     const fill = type === 'red' ? POCKET_RED : type === 'black' ? POCKET_BLACK : type === 'green' ? POCKET_GREEN : null;
-    box(z.u0, z.u1, z.v0, z.v1, fill, z.label, type === 'green' ? 190 : type.endsWith('12') ? 128 : 112);
+    box(z.u0, z.u1, z.v0, z.v1, fill, z.label, type === 'green' ? 190 : type.endsWith('12') ? 128 : 84, type === 'green' ? 0 : 0.09); // chips land right of the print
   }
 }
 
@@ -1002,10 +1002,11 @@ function drawBlackjackFelt(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.fillStyle = gold;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '800 92px Georgia, "Times New Roman", serif';
-  ctx.fillText('BLACKJACK PAYS 3 TO 2', X(0.1), Z(-0.33));
-  ctx.font = '700 50px Georgia, "Times New Roman", serif';
-  ctx.fillText('DEALER MUST STAND ON 17', X(0.1), Z(-0.12));
+  // Printed on the open cloth east of the hands, where nothing stands between it and the camera
+  for (const [text, z, size] of [['BLACKJACK', -0.78, 96], ['PAYS 3 TO 2', -0.56, 84], ['DEALER MUST', -0.32, 54], ['STAND ON 17', -0.18, 54]] as const) {
+    ctx.font = `800 ${size}px Georgia, "Times New Roman", serif`;
+    ctx.fillText(text, X(1.5), Z(z));
+  }
   const ring = (x: number, z: number, r: number, line: number): void => {
     ctx.lineWidth = line;
     ctx.beginPath();
@@ -1019,7 +1020,7 @@ function drawBlackjackFelt(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ring(double.x, double.z, 0.13, 4);
   // Card outlines for the empty places either side of the player
   ctx.lineWidth = 4;
-  for (const [x, z, r] of [[-1.45, 0.02, 0.62], [-1.12, 0.36, 0.42], [1.5, 0.02, -0.62]] as const) {
+  for (const [x, z, r] of [[-1.45, 0.02, 0.62], [-1.12, 0.36, 0.42], [1.38, 0.2, -0.5]] as const) {
     ctx.save();
     ctx.translate(X(x), Z(z));
     ctx.rotate(r);
@@ -1060,27 +1061,27 @@ function drawCardFace(ctx: CanvasRenderingContext2D, w: number, h: number, card:
     ctx.restore();
   };
   const pips = PIPS[card.rank];
-  const mid = w * 0.56;
+  const mid = w * 0.69;
   if (pips) {
     ctx.fillStyle = ink;
-    for (const [x, y] of pips) glyph(suit, mid + x * w * 0.4, h / 2 + y * h * 0.33, 84, y > 0);
+    for (const [x, y] of pips) glyph(suit, mid + x * w * 0.29, h / 2 + y * h * 0.35, 66, y > 0);
   } else if (card.rank === 'A') {
     ctx.fillStyle = ink;
-    glyph(suit, w / 2 + 14, h / 2 + 14, 270);
+    glyph(suit, w * 0.67, h * 0.5, 210);
   } else {
     // Court cards: gilt panel, crown and a monogram
     const g = ctx.createLinearGradient(0, h * 0.14, w, h * 0.86);
     g.addColorStop(0, red ? '#fbe0c4' : '#dfe6f4');
     g.addColorStop(1, red ? '#f3b7a0' : '#aebcdc');
     ctx.fillStyle = g;
-    ctx.fillRect(w * 0.29, h * 0.12, w * 0.55, h * 0.76);
+    ctx.fillRect(w * 0.43, h * 0.07, w * 0.5, h * 0.86);
     ctx.strokeStyle = '#c9952c';
     ctx.lineWidth = 7;
-    ctx.strokeRect(w * 0.29, h * 0.12, w * 0.55, h * 0.76);
+    ctx.strokeRect(w * 0.43, h * 0.07, w * 0.5, h * 0.86);
     ctx.fillStyle = '#d9a336';
     ctx.beginPath();
-    const cx = w * 0.565;
-    const cy = h * 0.3;
+    const cx = w * 0.68;
+    const cy = h * 0.24;
     ctx.moveTo(cx - 54, cy + 26);
     for (const [x, y] of [[-62, -30], [-30, 0], [0, -46], [30, 0], [62, -30], [54, 26]]) ctx.lineTo(cx + x, cy + y);
     ctx.closePath();
@@ -1089,15 +1090,20 @@ function drawCardFace(ctx: CanvasRenderingContext2D, w: number, h: number, card:
     glyph(card.rank, cx, h * 0.55, 170);
     glyph(suit, cx, h * 0.77, 80);
   }
-  // Jumbo indices: they must read from over the shoulder
+  // Jumbo index down the left edge: it must read from over the shoulder, even when fanned
   ctx.fillStyle = ink;
   const wide = card.rank.length > 1;
-  for (const flip of [false, true]) {
-    const x = flip ? w - 42 : 42;
-    const y = (v: number): number => (flip ? h - v : v);
-    glyph(card.rank, x + (wide ? (flip ? -6 : 6) : 0), y(56), wide ? 76 : 96, flip, '"Arial Narrow", "Helvetica Neue", Arial, sans-serif');
-    glyph(suit, x, y(134), 76, flip);
-  }
+  const narrow = '"Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+  if (wide) {
+    ctx.save();
+    ctx.translate(66, 88);
+    ctx.scale(0.72, 1);
+    glyph(card.rank, 0, 0, 158, false, narrow);
+    ctx.restore();
+  } else glyph(card.rank, 64, 88, 168, false, narrow);
+  glyph(suit, 64, 212, 124);
+  if (pips || card.rank === 'A') return;
+  glyph(suit, w * 0.83, h * 0.86, 46, true);
 }
 
 function drawCardBack(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -1624,25 +1630,27 @@ export class MaterialLibrary {
   }
 
   slotReel(): THREE.MeshStandardMaterial {
-    return this.printed('slot-reel', 340, 2560, drawReelStrip, 0.42);
+    return this.printed('slot-reel', 340, 2560, drawReelStrip, 0.1);
   }
 
   slotMarquee(): THREE.MeshStandardMaterial {
-    return this.printed('slot-marquee', 1024, 560, drawSlotMarquee, 1.1);
+    return this.printed('slot-marquee', 1024, 560, drawSlotMarquee, 0.5);
   }
 
   cardFace(card: PlayingCard): THREE.MeshStandardMaterial {
-    return this.printed(`card:${card.rank}${card.suit}`, 320, 454, (ctx, w, h) => drawCardFace(ctx, w, h, card), 0.2);
+    return this.printed(`card:${card.rank}${card.suit}`, 320, 454, (ctx, w, h) => drawCardFace(ctx, w, h, card), 0, 0xd2cfc8);
   }
 
   cardBack(): THREE.MeshStandardMaterial {
-    return this.printed('card-back', 320, 454, drawCardBack, 0.16);
+    return this.printed('card-back', 320, 454, drawCardBack, 0.06, 0xe0e0e0);
   }
 
   /** Printed surface lit a little from within, so it stays legible in a dim hall. */
-  private printed(key: string, w: number, h: number, draw: DrawFn, glow: number): THREE.MeshStandardMaterial {
+  private printed(key: string, w: number, h: number, draw: DrawFn, glow: number, tint = 0xffffff): THREE.MeshStandardMaterial {
     const mat = this.canvas(key, w, h, draw, glow);
-    mat.roughness = 0.5;
+    mat.roughness = 0.55;
+    // White stock under the table lamps would otherwise bloom its own print away
+    mat.color.setHex(tint);
     return mat;
   }
 

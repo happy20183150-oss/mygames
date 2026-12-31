@@ -209,7 +209,9 @@ export function playVoice(v: VoiceContext, ev: SynthEvent, t: number, dur: numbe
       const depth = p.gain(330);
       depth.connect(lp.frequency);
       p.osc('sine', 2.6, 0, depth);
-      p.run(t, envelope(p.out.gain, t, 0.46 * vel, 0.01, 0.3, 0.82, dur, 0.035));
+      // rolling 16ths need a shorter tail or each note beats against the next one's sub
+      const release = Math.min(0.035, 0.008 + dur * 0.24);
+      p.run(t, envelope(p.out.gain, t, 0.46 * vel, Math.min(0.01, dur * 0.12), 0.3, 0.82, dur, release));
       return;
     }
     case 'padSupersaw': {
@@ -231,9 +233,11 @@ export function playVoice(v: VoiceContext, ev: SynthEvent, t: number, dur: numbe
     case 'leadCrystal': {
       // two-operator FM bell with an octave shimmer
       const p = new Patch(v, bus.lead, pan);
+      const air = p.filter('highshelf', 3000, 0, p.out);
+      air.gain.value = 4;
       for (const n of notes) {
         const f = mtof(n);
-        const carrier = p.osc('sine', f, 0, p.out);
+        const carrier = p.osc('sine', f, 0, air);
         const index = p.gain(0);
         index.connect(carrier.frequency);
         const mod = ctx.createOscillator();
@@ -241,9 +245,9 @@ export function playVoice(v: VoiceContext, ev: SynthEvent, t: number, dur: numbe
         mod.connect(index);
         p.sources.push(mod);
         index.gain.setValueAtTime(f * 2.4 * vel, t);
-        index.gain.setTargetAtTime(f * 0.12, t, 0.09);
-        p.osc('triangle', f * 2, 5, p.out, 0.24);
-        p.osc('sine', f * 4, -4, p.out, 0.09);
+        index.gain.setTargetAtTime(f * 0.18, t, 0.09);
+        p.osc('triangle', f * 2, 5, air, 0.24);
+        p.osc('sine', f * 4, -4, air, 0.12);
       }
       p.run(t, envelope(p.out.gain, t, 0.36 * vel * poly, 0.003, 0.2, 0.34, dur, 0.13));
       return;
@@ -301,14 +305,21 @@ export function playVoice(v: VoiceContext, ev: SynthEvent, t: number, dur: numbe
     case 'arpPluck': {
       const p = new Patch(v, bus.lead, pan);
       const lp = p.filter('lowpass', 1000, 3.4, p.out);
-      lp.frequency.setValueAtTime(2200 + 5200 * vel, t);
-      lp.frequency.setTargetAtTime(620, t, 0.045);
+      // key-tracked floor: a fixed one closes below the fundamental of high notes and swallows them
+      const top = mtof(Math.max(...notes));
+      lp.frequency.setValueAtTime(Math.min(9500, 2600 + 5200 * vel + top), t);
+      lp.frequency.setTargetAtTime(Math.max(620, top * 1.3), t, 0.045);
+      const tick = p.gain(0);
+      tick.connect(p.out);
+      tick.gain.setValueAtTime(0.5, t);
+      tick.gain.setTargetAtTime(0, t + 0.004, 0.011);
       for (const n of notes) {
         const f = mtof(n);
         p.osc('sawtooth', f, -5, lp, 0.42);
         p.osc('triangle', f, 5, lp, 0.6);
+        p.osc('sine', f * 4, 0, tick);
       }
-      p.run(t, envelope(p.out.gain, t, 0.24 * vel * poly, 0.002, 0.07, 0.12, Math.min(dur, 0.3), 0.05));
+      p.run(t, envelope(p.out.gain, t, 0.25 * vel * poly, 0.002, 0.06, 0.12, Math.min(dur, 0.3), Math.min(0.05, 0.014 + dur * 0.3)));
       return;
     }
     case 'riser': {

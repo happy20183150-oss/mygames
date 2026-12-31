@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CITY_LAYOUT } from '../world/cityLayout';
 import type { GameEvent, GameSnapshot, HeistNodeType, LootRarity, MapId, PlayerState, SmokeCloudState, Vec3 } from '../types/contracts';
-import { breakerMount } from './cityBuilder';
+import { CASINO_SPOTS, breakerMount } from './cityBuilder';
 import { clamp01, damp, glyphTexture } from './materials';
 
 /* ------------------------------------------------------------------ */
@@ -157,6 +157,7 @@ interface Flake {
   max: number;
   gravity: number;
   drag: number;
+  floor: number;
 }
 
 class FlakePool {
@@ -173,13 +174,13 @@ class FlakePool {
     this.mesh = new THREE.InstancedMesh(geo, mat, capacity);
     this.mesh.frustumCulled = false;
     for (let i = 0; i < capacity; i++) {
-      this.flakes.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Euler(), spin: new THREE.Vector3(), scale: new THREE.Vector3(), life: 0, max: 1, gravity: 9, drag: 0 });
+      this.flakes.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Euler(), spin: new THREE.Vector3(), scale: new THREE.Vector3(), life: 0, max: 1, gravity: 9, drag: 0, floor: 0.09 });
       this.mesh.setMatrixAt(i, this.zero);
       this.mesh.setColorAt(i, tmpColor.setHex(0xffffff));
     }
   }
 
-  emit(p: Vec3, vx: number, vy: number, vz: number, w: number, h: number, color: number, life: number, gravity: number, drag: number): void {
+  emit(p: Vec3, vx: number, vy: number, vz: number, w: number, h: number, color: number, life: number, gravity: number, drag: number, floor = 0.09): void {
     const f = this.flakes[this.head];
     f.pos.set(p.x, p.y, p.z);
     f.vel.set(vx, vy, vz);
@@ -189,6 +190,7 @@ class FlakePool {
     f.life = f.max = life;
     f.gravity = gravity;
     f.drag = drag;
+    f.floor = floor;
     this.mesh.setColorAt(this.head, tmpColor.setHex(color));
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     this.head = (this.head + 1) % this.capacity;
@@ -209,8 +211,8 @@ class FlakePool {
       f.vel.multiplyScalar(Math.exp(-f.drag * dt));
       f.vel.y -= f.gravity * dt;
       f.pos.addScaledVector(f.vel, dt);
-      if (f.pos.y < 0.09) {
-        f.pos.y = 0.09;
+      if (f.pos.y < f.floor) {
+        f.pos.y = f.floor;
         f.vel.set(f.vel.x * 0.5, Math.abs(f.vel.y) * 0.22, f.vel.z * 0.5);
         f.spin.multiplyScalar(0.4);
       }
@@ -417,6 +419,12 @@ export class VfxSystem {
   private readonly smoke = new ParticleCloud(900, THREE.NormalBlending);
   private readonly shards: FlakePool;
   private readonly bills: FlakePool;
+  private readonly coins: FlakePool;
+  /** Coins the slot hopper still owes the tray. */
+  private hopper = 0;
+  private hopperDebt = 0;
+  /** A natural blackjack is celebrated like a jackpot. */
+  private natural = false;
   private readonly tracers: Tracer[] = [];
   private readonly rings: Ring[] = [];
   private readonly beacons: Beacon[] = [];
@@ -440,7 +448,10 @@ export class VfxSystem {
     // Mirror-like flakes: each one flashes as its spin sweeps past the sun
     this.shards = new FlakePool(960, new THREE.CircleGeometry(0.5, 3), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.12, metalness: 0.75, emissive: 0x7fdcff, emissiveIntensity: 0.16, transparent: true, opacity: 0.8 }));
     this.bills = new FlakePool(220, new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.8, emissive: 0x1c5a34, emissiveIntensity: 0.35 }));
-    this.root.add(this.clouds.mesh, this.smoke.points, this.glow.points, this.shards.mesh, this.bills.mesh, this.flashLight);
+    const coin = new THREE.CylinderGeometry(0.5, 0.5, 0.012, 20);
+    coin.rotateX(Math.PI / 2);
+    this.coins = new FlakePool(420, coin, new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0.85, emissive: 0x8a5200, emissiveIntensity: 0.55 }));
+    this.root.add(this.coins.mesh, this.clouds.mesh, this.smoke.points, this.glow.points, this.shards.mesh, this.bills.mesh, this.flashLight);
 
     this.tracerGeo = new THREE.CylinderGeometry(1, 0.35, 1, 6, 1, true);
     this.tracerGeo.translate(0, 0.5, 0);
@@ -602,6 +613,42 @@ export class VfxSystem {
     r.size = size;
     r.alpha = alpha;
     r.mesh.visible = true;
+  }
+
+  private coin(p: Vec3, vx: number, vy: number, vz: number, life: number, floor?: number): void {
+    const size = rand(0.055, 0.08);
+    this.coins.emit(p, vx, vy, vz, size, size, Math.random() < 0.75 ? 0xffc93c : 0xffe79a, life, 9.2, 0.15, floor);
+  }
+
+  /** Coins rattle out of the chute into the tray; the odd one bounces over the lip. */
+  private pourCoins(dt: number): void {
+    if (this.hopper <= 0) return;
+    this.hopperDebt += dt * 60;
+    const { coinChute: c, coinTray } = CASINO_SPOTS;
+    while (this.hopperDebt >= 1 && this.hopper > 0) {
+      this.hopperDebt--;
+      this.hopper--;
+      const spill = Math.random() < 0.3;
+      this.coin({ x: c.x - 0.04, y: c.y + rand(-0.03, 0.03), z: c.z + rand(-0.15, 0.15) }, spill ? rand(0.8, 1.9) : rand(0.05, 0.2), rand(0.2, spill ? 1.9 : 0.7), rand(-0.45, 0.45), rand(1.4, 2.6), spill ? undefined : coinTray + rand(0, 0.05));
+      if (this.hopper % 3 === 0) this.glow.emit({ x: c.x + 0.05, y: c.y + rand(-0.12, 0.08), z: c.z + rand(-0.3, 0.3), vx: rand(0.1, 0.5), vy: rand(0.2, 0.9), vz: rand(-0.3, 0.3), life: rand(0.25, 0.6), size: rand(0.03, 0.07), color: 0xffe08a, drag: 1 });
+    }
+  }
+
+  /** Winnings erupt from the machine or the table, never from the player, so the view stays clear. */
+  private casinoWin(e: Extract<GameEvent, { type: 'casino_result' }>, big: boolean): void {
+    const slots = e.game === 'slots';
+    const { coinChute, bjCards, wheel } = CASINO_SPOTS;
+    const p = slots ? { x: coinChute.x - 0.25, y: 2.5, z: coinChute.z } : e.game === 'blackjack' ? bjCards : { x: wheel.x, y: wheel.y + 0.3, z: wheel.z };
+    if (slots) this.hopper += big ? 170 : 34;
+    const n = big ? 110 : slots ? 14 : 34;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(0.3, big ? 2.1 : 1.1);
+      this.coin({ x: p.x, y: p.y, z: p.z }, Math.cos(a) * s, rand(2, big ? 5.6 : 3.6), Math.sin(a) * s, rand(1.4, 2.6));
+    }
+    this.spray(p, { x: 0, y: 1, z: 0 }, big ? 130 : 42, big ? 6 : 3.6, [0xffd257, 0xfff2c0, big ? 0xff4fa8 : 0xffb52e], 0.06, big ? 1.5 : 0.9, 0.8);
+    // A halo on the felt; in front of the cabinet it would only cover the reels
+    if (!slots) this.ring({ x: p.x, y: p.y + 0.02, z: p.z }, 0xffd257, big ? 2.2 : 1.1, big ? 1 : 0.7, true, 0.3);
   }
 
   private fountain(p: Vec3, scale: number, flakes = [0x7fd694, 0x53b56d, 0xffd257, 0xf4f0d8]): void {
@@ -796,8 +843,11 @@ export class VfxSystem {
       case 'raid_ended':
         if (e.victory) this.fountain(player.pos, 1.1);
         break;
+      case 'casino_sfx':
+        if (e.kind === 'coin_drop') this.hopper += 26;
+        break;
       case 'casino_result':
-        if (e.delta > 0) this.fountain({ x: player.pos.x - Math.sin(player.yaw) * 1.4, y: 0.4, z: player.pos.z - Math.cos(player.yaw) * 1.4 }, e.jackpot ? 1.6 : 0.4, [0xffd257, 0xffb52e, 0xfff2c0, 0xff4fa8]);
+        if (e.delta > 0) this.casinoWin(e, e.jackpot === true || this.natural);
         break;
       case 'medkit_used':
         this.heal(player.pos);
@@ -842,6 +892,7 @@ export class VfxSystem {
       this.clear();
     }
     this.barricadeTier = s.raid.barricadeTier;
+    this.natural = s.casino.activeGame === 'blackjack' && s.casino.bjStatus === 'blackjack';
     const arrival = events.reduce((last, e, i) => (e.type === 'map_changed' ? i : last), -1);
     events.forEach((e, i) => {
       if (i >= arrival || e.type === 'extracted') this.handle(e, playerMuzzle, s.player);
@@ -856,6 +907,8 @@ export class VfxSystem {
     this.smoke.update(dt);
     this.shards.update(dt);
     this.bills.update(dt);
+    this.pourCoins(dt);
+    this.coins.update(dt);
 
     for (const tr of this.tracers) {
       if (tr.life <= 0) continue;
@@ -910,6 +963,8 @@ export class VfxSystem {
     this.smoke.clear();
     this.shards.clear();
     this.bills.clear();
+    this.coins.clear();
+    this.hopper = this.hopperDebt = 0;
     for (const o of [...this.tracers, ...this.rings]) {
       o.life = 0;
       o.mesh.visible = false;
@@ -977,6 +1032,7 @@ export class VfxSystem {
     this.smoke.dispose();
     this.shards.dispose();
     this.bills.dispose();
+    this.coins.dispose();
     this.tracers.forEach((t) => t.mat.dispose());
     this.rings.forEach((r) => r.mat.dispose());
     this.beacons.forEach((b) => {

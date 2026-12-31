@@ -40,6 +40,15 @@
     }
   }
 
+  /** 使えない名前だったときだけ、別の乱数で付け直す（能力などの抽選はずらさない）。head を渡すと冠名を残す */
+  function freeName(name, reserved, seed, head) {
+    const used = new Set(Data.LEGENDS.map((l) => l.name).concat(reserved || []));
+    if (!used.has(name)) return name;
+    const rng = rngOf('rename:' + seed);
+    const tail = head && rng.shuffle(Data.NAME_TAILS).find((t) => (head + t).length <= 9 && !used.has(head + t));
+    return tail ? head + tail : rollName(rng, used);
+  }
+
   function rollForm(rng, level) { return [0, 1, 2].map(() => Math.round(clamp(rng.normal(5.2 - (level - 73) * 0.35, 2.2), 1, 12))); }
 
   function makeHorse(rng, o) {
@@ -58,11 +67,11 @@
     return horse;
   }
 
-  /** 新馬スカウト。無料の預託馬1頭と、購入馬2頭 */
-  function scout(season, raceSeed) {
+  /** 新馬スカウト。無料の預託馬1頭と、購入馬2頭。reserved: 使わない馬名（ライバル・殿堂馬など） */
+  function scout(season, raceSeed, reserved) {
     const rng = rngOf('scout:' + season + ':' + raceSeed);
     const styles = rng.shuffle(Data.STYLE_KEYS); const used = new Set(); const skills = new Set();
-    return [Data.STABLE.lease].concat(Data.STABLE.shelf).map((plan, i) => {
+    const list = [Data.STABLE.lease].concat(Data.STABLE.shelf).map((plan, i) => {
       const style = styles[i]; const dirt = rng.chance(0.25);
       const skill = rng.pick(Data.SKILLS.filter((s) => fits(s, style) && !skills.has(s.id) && (!s.surface || dirt)));
       skills.add(skill.id);
@@ -74,6 +83,11 @@
       });
       return { slot: i, price: plan.price, horse };
     });
+    list.forEach((c, i) => {
+      const others = list.filter((x) => x !== c).map((x) => x.horse.name);
+      c.horse.name = freeName(c.horse.name, others.concat(reserved || []), ['scout', season, raceSeed, i].join(':'));
+    });
+    return list;
   }
 
   /** 今回選べる配合相手3頭 */
@@ -81,9 +95,9 @@
 
   /**
    * 配合。能力の平均は血統によらず一定で、親の影響は±数ポイントの傾きだけ（世代を重ねても強くならない）。
-   * 毛色・脚質・固有スキル1つ・得意距離を受け継ぐ
+   * 毛色・脚質・固有スキル1つ・得意距離を受け継ぐ。reserved: 使わない馬名
    */
-  function breed(parent, sire, season, raceSeed) {
+  function breed(parent, sire, season, raceSeed, reserved) {
     const rng = rngOf(['foal', season, raceSeed, parent.name, sire.id].join(':'));
     let style = rng.chance(0.55) ? parent.style : rng.chance(0.7) ? sire.style : rng.pick(Data.STYLE_KEYS);
     let pool = [parent.skill, sire.skill].filter((id) => fits(byId(Data.SKILLS, id), style));
@@ -91,7 +105,8 @@
     const skill = rng.pick(pool);
     const near = (a, b) => { const i = Data.GRADES.indexOf(rng.chance(0.5) ? a : b); return Data.GRADES[clamp(i + rng.pick([-1, 0, 0, 1, 1]), 1, 4)]; };
     const head = Data.NAME_HEADS.find((h) => parent.name.startsWith(h)); const tail = rng.pick(Data.NAME_TAILS);
-    const name = head && (head + tail).length <= 9 && head + tail !== parent.name ? head + tail : rollName(rng, new Set([parent.name]));
+    const rolled = head && (head + tail).length <= 9 && head + tail !== parent.name ? head + tail : rollName(rng, new Set([parent.name]));
+    const name = freeName(rolled, [parent.name].concat(reserved || []), ['foal', season, raceSeed, parent.name, sire.id].join(':'), head);
     const horse = makeHorse(rng, {
       name, level: 74, style, skill, origin: 'bred', nicks: rng.pick(Data.NICKS[sire.line]),
       coat: rng.chance(0.45) ? parent.coat : rng.chance(0.5) ? sire.coat : rng.weighted(Data.COATS, (c) => c.weight).id,
@@ -148,14 +163,17 @@
     return { owner: Math.floor(base * (horse.origin === 'lease' ? Data.STABLE.lease.share : 1)), jockey: ridden ? Math.floor(base * Data.STABLE.rideShare) : 0 };
   }
 
-  /** rank: 着順（出走しなかったら 0） */
-  function afterRace(horse, key, rank, prize) {
+  /** rank: 着順（出走しなかったら 0）。interrupted: 騎乗を中断した。出走と疲れだけを残し、着順は記録しない */
+  function afterRace(horse, key, rank, prize, interrupted) {
     const rng = rngOf('after:' + key); const roll = rng();
     if (!rank) { addFatigue(horse, -25); if (condIdx(horse.condition) > condIdx('normal') && roll < 0.6) shiftCondition(horse, 1); return; }
     const stage = fatigueStage(horse.fatigue).id;
-    horse.record.runs++; if (rank === 1) horse.record.wins++; if (rank <= 3) horse.record.top3++;
-    horse.record.prize += prize;
-    horse.form = horse.form.concat(rank).slice(-3);
+    horse.record.runs++;
+    if (!interrupted) {
+      if (rank === 1) horse.record.wins++; if (rank <= 3) horse.record.top3++;
+      horse.record.prize += prize;
+      horse.form = horse.form.concat(rank).slice(-3);
+    }
     addFatigue(horse, 30);
     if (roll < (stage === 'worn' ? 0.7 : stage === 'tired' ? 0.45 : 0.25)) shiftCondition(horse, -1);
     else if (roll > 0.82) shiftCondition(horse, 1);
@@ -193,7 +211,7 @@
         });
       }
     });
-    for (const r of list) { const at = order.findIndex((i) => race.horses[i].name === r.name); if (at >= 0) r.form = r.form.concat(at + 1).slice(-3); }
+    for (const r of list) { const at = order.findIndex((i) => !race.horses[i].owned && !race.horses[i].legend && race.horses[i].name === r.name); if (at >= 0) r.form = r.form.concat(at + 1).slice(-3); }
     while (list.length > RIVAL_MAX) list.splice(list.reduce((low, r, i) => (titleRank(r) < titleRank(list[low]) ? i : low), 0), 1);
     return list;
   }
@@ -224,8 +242,8 @@
     return '';
   }
 
-  /** 選択を1回だけ確定させる。budget: 使える所持金（買い目に入れた分を除く） */
-  function resolveEvent(s, idx, race, budget) {
+  /** 選択を1回だけ確定させる。budget: 使える所持金（買い目に入れた分を除く） / pop: 表示中の人気（馬indexごと） */
+  function resolveEvent(s, idx, race, budget, pop) {
     const st = s.eventState; const ev = st && byId(Data.EVENTS, st.id); const choice = ev && ev.choices[idx];
     if (!choice || st.key !== raceKey(s)) return { ok: false, error: 'このできごとは選べません' };
     if (st.resolved) return { ok: false, error: 'すでに選択済みです' };
@@ -240,40 +258,50 @@
       if (f.pro) s.proJockeyBonus = true;
     }
     s.eventState = Object.assign({}, st, { resolved: true, choiceIdx: idx, effect: Object.assign({}, f) });
-    s.eventState.summary = eventSummary(s.eventState, race);
+    s.eventState.summary = eventSummary(s.eventState, race, pop);
     return { ok: true, text: s.eventState.summary };
   }
 
-  function eventSummary(st, race) {
+  /** 名手への依頼が今のレースで有効か。解決済みのできごとと愛馬の有無だけで決まる */
+  const proBooked = (s) => !!(s.owned && s.eventState && s.eventState.resolved && s.eventState.effect && s.eventState.effect.pro);
+
+  function eventSummary(st, race, pop) {
     const ev = st && st.resolved && byId(Data.EVENTS, st.id); if (!ev) return '';
     const c = ev.choices[st.choiceIdx];
-    return c.effect.clue ? clueText(c.effect.clue, race) : c.done;
+    return c.effect.clue ? clueText(c.effect.clue, race, pop) : c.done;
   }
 
-  /** 実際の出走馬から求めた情報。愛馬自身は対象にしない。数値は出さない */
-  function clueText(clue, race) {
-    const field = race.horses.filter((h) => !h.owned);
-    const top = (score, list) => (list || field).reduce((a, b) => (score(b) > score(a) ? b : a));
+  const NO_CLUE = '特別な気配はつかめなかった';
+  /** 実際の出走馬から求めた情報。愛馬自身は対象にしない。数値は出さない。pop: 新聞に表示中の人気（省略時は通常の人気） */
+  function clueText(clue, race, pop) {
+    const horses = (race && race.horses) || []; const field = horses.filter((h) => !h.owned);
+    const rank = (h) => (pop ? pop[h.idx] : h.popularity);
     const tag = (h) => h.number + '番' + h.name;
+    const at = (kind) => field.find((h) => h.paddock === kind);
     const grade = (h, k) => -Data.GRADES.indexOf(h.apt[k]);
-    const pair = (kind, other) => {
-      const h = field.find((x) => x.paddock === kind);
-      const decoy = rngOf('decoy:' + race.seed + ':' + kind).pick(race.horses.filter((x) => !x.owned && x !== h && x.paddock !== other && x.idx !== race.spareIdx));
-      return [h, decoy].sort((a, b) => a.idx - b.idx).map(tag).join('か');
-    };
+    /** 該当馬がいないときは文を組み立てずに当たり障りのない答えを返す */
+    const say = (h, line) => (h ? line(h) : NO_CLUE);
+    const best = (lead, score, list) => say((list || field).reduce((a, b) => (!a || score(b) > score(a) ? b : a), null), (h) => lead + tag(h));
+    const pair = (kind, other, lead) => say(at(kind), (h) => {
+      const decoys = horses.filter((x) => !x.owned && x !== h && x.paddock !== other && x.idx !== race.spareIdx); if (!decoys.length) return NO_CLUE;
+      return lead + [h, rngOf('decoy:' + race.seed + ':' + kind).pick(decoys)].sort((a, b) => a.idx - b.idx).map(tag).join('か') + 'のどちらか';
+    });
     const unrest = { hot: 'の気配は抜群', tense: 'はイレ込み気味' };
     switch (clue) {
-      case 'hot': return tag(field.find((h) => h.paddock === 'hot')) + 'の気配は抜群だ';
-      case 'hotPair': return '気配抜群なのは、' + pair('hot', 'tense') + 'のどちらか';
-      case 'tensePair': return 'イレ込んでいるのは、' + pair('tense', 'hot') + 'のどちらか';
-      case 'fav': { const h = race.horses.find((x) => x.popularity === 1); return '1番人気' + tag(h) + (unrest[h.paddock] || 'は普段どおり落ち着いている'); }
-      case 'dark': { const h = field.find((x) => x.paddock && x.popularity >= 5); return h ? '人気薄の' + tag(h) + unrest[h.paddock] : '人気薄に目立つ馬はいない。様子が違うのは上位人気だ'; }
-      case 'longshot': return '人気薄で末脚が一番切れるのは' + tag(top((h) => h.stats.burst, field.filter((h) => h.popularity >= 5)));
-      case 'heavy': return '相手で道悪が最も得意なのは' + tag(top((h) => grade(h, 'heavy') * 1000 + h.stats.guts));
+      case 'hot': return say(at('hot'), (h) => tag(h) + 'の気配は抜群だ');
+      case 'hotPair': return pair('hot', 'tense', '気配抜群なのは、');
+      case 'tensePair': return pair('tense', 'hot', 'イレ込んでいるのは、');
+      case 'fav': return say(horses.find((x) => rank(x) === 1), (h) => '1番人気' + tag(h) + (unrest[h.paddock] || 'は普段どおり落ち着いている'));
+      case 'dark': {
+        if (!field.some((x) => x.paddock)) return NO_CLUE;
+        const h = field.find((x) => x.paddock && rank(x) >= 5); return h ? '人気薄の' + tag(h) + unrest[h.paddock] : '人気薄に目立つ馬はいない。様子が違うのは上位人気だ';
+      }
+      case 'longshot': return best('人気薄で末脚が一番切れるのは', (h) => h.stats.burst, field.filter((h) => rank(h) >= 5));
+      case 'heavy': return best('相手で道悪が最も得意なのは', (h) => grade(h, 'heavy') * 1000 + h.stats.guts);
       case 'rail': return race.surface === '芝' && Data.TRACKS[race.track].wet > 0.6 ? '直線の内は荒れて伸びない。外に出せる馬を狙え' : '内に傷みはない。最短距離を回った馬が得をする';
-      case 'speed': return '相手でスピードが一番なのは' + tag(top((h) => h.stats.speed));
-      case 'burst': return '相手で瞬発力が一番なのは' + tag(top((h) => h.stats.burst));
-      default: return '相手でスタミナが一番なのは' + tag(top((h) => h.stats.stamina));
+      case 'speed': return best('相手でスピードが一番なのは', (h) => h.stats.speed);
+      case 'burst': return best('相手で瞬発力が一番なのは', (h) => h.stats.burst);
+      default: return best('相手でスタミナが一番なのは', (h) => h.stats.stamina);
     }
   }
 
@@ -285,7 +313,7 @@
 
   /** 保存された馬の共通部分。1つでも不正なら null */
   function cleanBase(raw) {
-    if (!isObj(raw) || !isObj(raw.stats) || !isObj(raw.apt)) return null;
+    if (!isObj(raw) || !isObj(raw.stats) || !isObj(raw.apt) || typeof raw.coat !== 'string' || typeof raw.skill !== 'string') return null;
     const skill = byId(Data.SKILLS, raw.skill);
     if (typeof raw.name !== 'string' || !/^[ァ-ヶー]{2,10}$/.test(raw.name) || !['牡', '牝'].includes(raw.sex) || !isInt(raw.age, 3, 9) || !byId(Data.COATS, raw.coat)) return null;
     if (!Data.STYLE_KEYS.includes(raw.style) || !skill || !fits(skill, raw.style) || !isInt(raw.best, 1000, 3000)) return null;
@@ -317,13 +345,13 @@
     const seen = new Set();
     return (Array.isArray(raw) ? raw : []).slice(-RIVAL_MAX).map((x) => {
       const h = cleanBase(x); const form = h && cleanForm(x.form);
-      if (!form || !Object.prototype.hasOwnProperty.call(Data.RIVAL_TITLES, x.title) || seen.has(h.name)) return null;
+      if (!form || typeof x.title !== 'string' || !Object.prototype.hasOwnProperty.call(Data.RIVAL_TITLES, x.title) || seen.has(h.name)) return null;
       seen.add(h.name); return Object.assign(h, { form, title: x.title });
     }).filter(Boolean);
   }
   /** 今のレースのできごとだけを残す。効果は保存値を信用せず、選択肢から引き直す */
   function sanitizeEvent(raw, key) {
-    const ev = isObj(raw) && raw.key === key ? byId(Data.EVENTS, raw.id) : null; if (!ev) return null;
+    const ev = isObj(raw) && raw.key === key && typeof raw.id === 'string' ? byId(Data.EVENTS, raw.id) : null; if (!ev) return null;
     const done = raw.resolved === true && isInt(raw.choiceIdx, 0, ev.choices.length - 1);
     return {
       key, id: ev.id, resolved: done, choiceIdx: done ? raw.choiceIdx : -1,
@@ -334,7 +362,7 @@
   const KeibaStable = {
     LO, HI, RIVAL_MAX, raceKey,
     scout, partners, breed, fatigueStage, canTrain, applyTraining, raceEntry, prizes, afterRace, retire,
-    updateRivals, nextSeasonRivals, rollEvent, choiceBlock, resolveEvent, eventSummary, clueText,
+    updateRivals, nextSeasonRivals, rollEvent, choiceBlock, resolveEvent, eventSummary, clueText, proBooked,
     sanitizeOwned, sanitizeHall, sanitizeRivals, sanitizeEvent
   };
 

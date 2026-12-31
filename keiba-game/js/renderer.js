@@ -910,7 +910,7 @@
       if (h.paddock === 'hot' && dt && Math.random() < dt * 1.5) glints.push({ x: x + face * L * (Math.random() * 0.46 - 0.26), y: y - L * (0.44 + Math.random() * 0.14), life: 0.6, r: L * 0.055 });
       // 馬番と注目マーク
       const br = Data.BRACKETS[h.bracket - 1]; const q = clamp(L * 0.12, 9, 14); const ty = y - L * 0.95; const on = marked.includes(s.i);
-      ctx.beginPath(); ctx.arc(x, ty, q, 0, TAU); ctx.fillStyle = br.bg; ctx.fill(); ctx.lineWidth = on ? 3 : 1.2; ctx.strokeStyle = on ? '#e0202c' : 'rgba(0,0,0,.5)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, ty, q, 0, TAU); s.tx = x; s.ty = ty; s.tr = q; ctx.fillStyle = br.bg; ctx.fill(); ctx.lineWidth = on ? 3 : 1.2; ctx.strokeStyle = on ? '#e0202c' : 'rgba(0,0,0,.5)'; ctx.stroke();
       ctx.fillStyle = br.fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '900 ' + Math.round(q * 1.25) + 'px ' + FONT; ctx.fillText(String(h.number), x, ty + 0.5);
       if (h.legend) drawCrest(ctx, x + q * 1.9, ty - q * 0.1, q * 0.55);
     }
@@ -933,10 +933,13 @@
 
     function pick(e) {
       if (!onPick || !spots.length) return;
-      const box = canvas.getBoundingClientRect(); const x = e.clientX - box.left; const y = e.clientY - box.top;
-      let best = null; let near = Infinity;
-      for (const s of spots) { const d = Math.hypot((x - s.x) / (s.L * 0.5), (y - (s.y - s.L * 0.5)) / (s.L * 0.58)); if (d < 1.15 && d <= near) { near = d; best = s; } }
-      if (best) onPick(best.i);
+      const box = canvas.getBoundingClientRect(); if (!(box.width > 0 && box.height > 0)) return;
+      const sx = W / box.width; const sy = H / box.height;      // CSS で拡大・縮小されていても描画座標へ戻す
+      const x = (e.clientX - box.left) * sx; const y = (e.clientY - box.top) * sy;
+      const front = spots.slice().reverse();                    // 手前（後から描いた馬）を優先
+      const hit = front.find((s) => Math.hypot(x - s.tx, y - s.ty) <= s.tr * 1.35) ||
+        front.find((s) => Math.hypot((x - s.x) / (s.L * 0.5), (y - (s.y - s.L * 0.5)) / (s.L * 0.58)) <= 1);
+      if (hit) onPick(hit.i);
     }
     canvas.addEventListener('click', pick);
 
