@@ -107,10 +107,12 @@
     if (tabStale || storedRev() > state.rev) { markStale(); return false; }
     return true;
   }
+  let hasPersisted = false;
   function load() {
     try {
       const t = root.localStorage.getItem(KEY);
       if (!t) { needsInitSave = true; return freshState(); }
+      hasPersisted = true;
       const raw = JSON.parse(t);
       if (!readable(raw)) { needsInitSave = true; return freshState(); }
       const s = sanitize(raw);
@@ -119,7 +121,7 @@
     } catch (e) { needsInitSave = true; return freshState(); }
   }
   /** すでにセーブデータがあるか。あるのに書けないときは、画面だけ進めず操作ごと取り消す */
-  function hasSavedKey() { try { return root.localStorage.getItem(KEY) !== null; } catch (e) { return false; } }
+  function hasSavedKey() { if (hasPersisted) return true; try { return root.localStorage.getItem(KEY) !== null; } catch (e) { return false; } }
   let saveWarned = false;
   let unsaved = false;                                      // 精算結果がまだ保存できていない
   function save() {
@@ -128,7 +130,7 @@
     const v = state.activeRace && state.activeRace.gen === 1 ? 1 : SAVE_VERSION;   // v1 のレースを再開中は v1 として残す
     try {
       root.localStorage.setItem(KEY, JSON.stringify(Object.assign({}, state, { v, rev: nextRev })));
-      state.rev = nextRev; unsaved = false;
+      state.rev = nextRev; unsaved = false; hasPersisted = true;
       return true;
     } catch (e) {
       if (!saveWarned) { saveWarned = true; showBanner('この環境ではセーブデータを保存できません'); }
@@ -311,7 +313,7 @@
       tr.querySelector('.c-od').innerHTML = '<div class="odds ' + (rank[i] === 1 ? 'fav' : '') + '">' + oddsText(od.win[i]) + '<small>' + rank[i] + '番人気</small><small>複 ' + oddsText(od.place[i]) + '</small></div>';
     });
   }
-  const eventText = (ev) => (ev && ev.resolved && ev.summary ? ev.summary : S.eventSummary(ev, race, popularity(curOdds())));
+  const eventText = (ev) => (ev && ev.resolved && ev.summary ? ev.summary : S.eventSummary(ev, race));
   function popularity(od) {
     const rank = [];
     race.horses.map((h) => h.idx).sort((a, b) => od.win[a] - od.win[b] || od.prob.win[b] - od.prob.win[a] || a - b).forEach((i, k) => { rank[i] = k + 1; });

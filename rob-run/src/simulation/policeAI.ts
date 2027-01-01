@@ -2,8 +2,8 @@ import type { RaidRuntime } from './heistSystems';
 import type { AABB, GameEvent, GameSnapshot, NpcSpawnSpec, NpcState, PlayerState, Vec2, Vec3, VehicleState, WaypointNode } from '../types/contracts';
 import { HOME_LAYOUT, CITY_LAYOUT, getBuildingAt } from '../world/cityLayout';
 import { clamp, direction, distance, elevated, forward, offset, hasClearPath, hasLineOfSight, inCone,
-  rayIntersectsSmoke, resolveCircleAABB, wrap, yawTo, type OpenDoors } from '../engine/physics';
-import { driveVehicle, trafficSpeed, findSafeExitPosition, makeVehicle, resolveVehicleCollisions, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
+  moveCircleSubstepped, NPC_RADIUS, PLAYER_RADIUS, rayIntersectsSmoke, resolveCircleAABB, separateCircle, wrap, yawTo, type OpenDoors } from '../engine/physics';
+import { driveVehicle, trafficSpeed, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, setDriver, vehicleFootprint, type GlassImpact } from '../engine/vehiclePhysics';
 import { eye } from '../engine/cameraRig';
 
 const roads = CITY_LAYOUT.roadWaypoints;
@@ -54,7 +54,17 @@ class FootNavigation {
     this.rasterize(boxes, open);
   }
 
-  beginFrame() {
+  private parked = '';
+  private obstacles: AABB[] = [];
+
+  beginFrame(vehicles: VehicleState[], boxes: readonly AABB[], open: OpenDoors) {
+    const parked = vehicles.filter(v => v.driver === 'none' && Math.abs(v.speed) < 0.1);
+    const key = parked.map(v => [v.id, Math.round(v.pos.x), Math.round(v.pos.z), Math.round(v.yaw * 4)].join()).join('|');
+    if (key !== this.parked || this.doorCount !== open.size) {
+      this.parked = key;
+      this.obstacles = parked.flatMap(vehicleFootprint);
+      this.rasterize([...boxes, ...this.obstacles], open);
+    }
     // Ramp up the first search while the grid and movement code are cold.
     this.budget = this.goal < 0 ? 256 : Math.min(1600, this.head + 256);
   }
@@ -92,30 +102,51 @@ class FootNavigation {
     }
   }
 
-  private index(p: Vec3, boxes: readonly AABB[], open: OpenDoors) {
+  private index(p: Vec3, boxes: readonly AABB[], open: OpenDoors, parking = false) {
     const i = Math.round((p.z - originZ) / cellSize) * width + Math.round((p.x - bounds.minX) / cellSize);
     for (const d of [0, 1, -1, width, -width, width+1, width-1, 1-width, -width-1]) {
       const cell = i + d;
       if (cell >= 0 && cell < size && this.edges[cell] !== 15 &&
           hasClearPath(elevated(p, 0.5), this.point(cell), boxes, open, 0.33)) return cell;
     }
+    // Several parked cruisers can occupy every adjacent grid point. Route
+    // returning officers to the nearest accessible edge of the group.
+    if (parking) {
+      let best = -1, nearest = Infinity;
+      for (let dz = -3; dz <= 3; dz++) for (let dx = -3; dx <= 3; dx++) {
+        const cell = i + dz * width + dx;
+        if (cell < 0 || cell >= size || this.edges[cell] === 15) continue;
+        const point = this.point(cell), d = distance(p, point);
+        if (d >= nearest || !hasClearPath(elevated(p, 0.5), point, boxes, open, 0.33)) continue;
+        nearest = d;
+        best = cell;
+      }
+      return best;
+    }
     return -1;
   }
 
   target(n: NpcState, to: Vec3, boxes: readonly AABB[], open: OpenDoors): Vec2 {
     const from = elevated(n.pos, 0.5);
-    if (hasClearPath(from, elevated(to, 0.5), boxes, open, 0.34)) {
+    // An officer returning to a parked car must still be able to target its center.
+    const clear = (point: Vec3) => hasClearPath(from, point, boxes, open, 0.33) &&
+      (n.assignedVehicleId && !n.alerted || hasClearPath(from, point, this.obstacles, open, 0.33));
+    if (clear(elevated(to, 0.5))) {
       this.paths.delete(n.id);
       return to;
     }
-    if (this.doorCount !== open.size) this.rasterize(boxes, open);
-    const goal = this.index(to, boxes, open);
+
+    // Returning drivers have different goals. Give each a bounded search so
+    // that one inaccessible parking spot cannot starve all the others.
+    const returning = !!n.assignedVehicleId && !n.alerted;
+    const goal = this.index(to, boxes, open, returning);
+    let budget = returning ? 1800 : this.budget;
     let route = this.paths.get(n.id);
     if (goal < 0) return to;
     if (!route || route.goal !== goal) {
       const start = this.index(n.pos, boxes, open);
       if (start < 0) return to;
-      if (goal !== this.goal && this.budget > 0) {
+      if (goal !== this.goal && budget > 0) {
         this.goal = goal;
         this.next.fill(-1);
         this.next[goal] = this.queue[0] = goal;
@@ -124,8 +155,8 @@ class FootNavigation {
       }
       // Share the reverse search across pursuers. Bound work on a frame
       // where several patrols request new routes at the same time.
-      while (this.head < this.tail && this.next[start] < 0 && this.budget > 0) {
-        this.budget--;
+      while (this.head < this.tail && this.next[start] < 0 && budget > 0) {
+        budget--;
         const cell = this.queue[this.head++];
         const mask = this.edges[cell];
         for (let k = 0; k < 4; k++) {
@@ -135,6 +166,7 @@ class FootNavigation {
           this.queue[this.tail++] = other;
         }
       }
+      if (!returning) this.budget = budget;
       if (this.goal === goal && this.next[start] >= 0) {
         const path = [start];
         while (path[path.length - 1] !== goal) path.push(this.next[path[path.length - 1]]);
@@ -146,12 +178,39 @@ class FootNavigation {
     const path = route.path;
     for (let i = Math.min(path.length - 1, 5); i >= 0; i--) {
       const point = this.point(path[i]);
-      if (!hasClearPath(from, point, boxes, open, 0.34)) continue;
+      if (!clear(point)) continue;
       if (i) path.splice(0, i);
       return point;
     }
     this.paths.delete(n.id);
     return to;
+  }
+}
+
+function separatePedestrians(s: GameSnapshot, boxes: readonly AABB[], open: OpenDoors) {
+  const actors = s.npcs.filter(n => n.alive && !n.seatedInVehicleId);
+  const p = s.player;
+  const place = (n: NpcState, target: Vec3) => {
+    if (!p.inVehicleId && s.phase !== 'casino') target = separateCircle(target, p.pos, PLAYER_RADIUS + NPC_RADIUS);
+    target = resolveCircleVehicles(target, NPC_RADIUS, s.vehicles);
+    if (target !== n.pos) n.pos = moveCircleSubstepped(n.pos, target, NPC_RADIUS, 1.8, boxes, open, 0.18);
+  };
+  for (const n of actors) {
+    n.pos = resolveCircleAABB(n.pos, NPC_RADIUS, 1.8, boxes, open);
+    place(n, n.pos);
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    let contact = false;
+    for (let i = 0; i < actors.length; i++) for (let j = i + 1; j < actors.length; j++) {
+      const a = actors[i], b = actors[j];
+      const target = separateCircle(a.pos, b.pos, 0.66, 0.5);
+      if (target === a.pos) continue;
+      contact = true;
+      place(a, target);
+      place(b, separateCircle(b.pos, a.pos, 0.66));
+      place(a, separateCircle(a.pos, b.pos, 0.66));
+    }
+    if (!contact) break;
   }
 }
 
@@ -168,6 +227,55 @@ export class PoliceAI {
   private arrestGrace = 0;
   private reinforceCooldown = 0;
   private nextCarSeq = 5;
+  private nextPedestrianHit = 0;
+  private nextRam = new WeakMap<NpcState, number>();
+
+  /** Called on each chassis substep, before a fast bumper can pass an actor. */
+  onVehicleMove = (car: VehicleState) => {
+    if (!this.pushPedestrians(car)) return false;
+    // Catch bumper contacts before the deepest pair can switch from the nose
+    // to the cabin during a boost or a head-on approach.
+    for (const other of this.s.vehicles) {
+      if (other === car || distance(car.pos, other.pos) >= 4.46) continue;
+      const crash = resolveVehicleCollisions([car, other], this.boxes, this.open);
+      if (crash) damagePlayer(this.s.player, crash, 'crash', this.events);
+    }
+    return true;
+  };
+
+  private pushPedestrians(car: VehicleState) {
+    const { player: p, npcs, elapsedSec, stats } = this.s;
+    const speed = Math.abs(car.speed);
+    const hull = [car];
+    let clear = true;
+    const push = (actor: PlayerState | NpcState, radius: number, height: number) => {
+      const target = resolveCircleVehicles(actor.pos, radius, hull);
+      if (target === actor.pos) return false;
+      actor.pos = moveCircleSubstepped(actor.pos, target, radius, height, this.boxes, this.open);
+      if (resolveCircleVehicles(actor.pos, radius, hull) !== actor.pos) clear = false;
+      return true;
+    };
+    if (!p.inVehicleId && push(p, PLAYER_RADIUS, p.isCrouching ? 1.25 : 1.8) &&
+        speed >= 7 && elapsedSec + 1e-8 >= this.nextPedestrianHit) {
+      damagePlayer(p, Math.min(28, Math.round((speed - 6) * 2.5)), 'crash', this.events);
+      this.nextPedestrianHit = elapsedSec + 0.45;
+    }
+    for (const n of npcs) {
+      if (!n.alive || n.seatedInVehicleId || !push(n, NPC_RADIUS, 1.8)) continue;
+      if (car.driver !== 'player' || speed < 6.5 || (n.role !== 'police' && n.role !== 'raider') ||
+          elapsedSec + 1e-8 < (this.nextRam.get(n) ?? 0)) continue;
+      this.nextRam.set(n, elapsedSec + 0.45);
+      n.hp = Math.max(0, n.hp - Math.round(speed * 7));
+      n.alive = n.hp > 0;
+      n.moveSpeedRatio = 0;
+      if (!n.alive) {
+        n.animState = 'down';
+        if (n.role === 'police') stats.copsDowned++;
+      }
+      if (n.role === 'police') this.alert(2, 28);
+    }
+    return clear;
+  }
 
   constructor(private s: GameSnapshot, private boxes: readonly AABB[], private open: Set<string>,
               private events: GameEvent[], private onBreak: (impact: GlassImpact) => void) {
@@ -276,9 +384,20 @@ export class PoliceAI {
     const step = Math.min(speed * dt, d);
     if (step <= 0) return;
     n.yaw = yawTo(n.pos, target);
-    const pos = { x: n.pos.x + (target.x - n.pos.x) * step / d, y: 0,
-      z: n.pos.z + (target.z - n.pos.z) * step / d };
-    n.pos = resolveCircleAABB(pos, 0.35, 1.8, this.boxes, this.open);
+    let dx = (target.x - n.pos.x) / d, dz = (target.z - n.pos.z) / d;
+    // Pass on the right instead of deadlocking on a shared sidewalk centerline.
+    if (!n.alerted && !n.assignedVehicleId && d > 0.6) for (const other of this.s.npcs) {
+      if (n === other || !other.alive || other.seatedInVehicleId) continue;
+      const x = other.pos.x - n.pos.x, z = other.pos.z - n.pos.z;
+      const ahead = dx*x + dz*z, side = dx*z - dz*x;
+      if (ahead <= 0 || ahead > 1.55 || Math.abs(side) >= 0.7) continue;
+      const avoid = side > 0.05 ? -0.85 : 0.85;
+      const scale = Math.hypot(1, avoid);
+      [dx, dz] = [(dx - dz*avoid) / scale, (dz + dx*avoid) / scale];
+      break;
+    }
+    const pos = { x: n.pos.x + dx * step, y: 0, z: n.pos.z + dz * step };
+    n.pos = moveCircleSubstepped(n.pos, pos, NPC_RADIUS, 1.8, this.boxes, this.open, 0.18);
     n.animState = speed > 3 ? 'run' : 'walk';
     n.moveSpeedRatio = speed / 5.5;
   }
@@ -294,8 +413,10 @@ export class PoliceAI {
       const current = route.target;
       if (route.previous && Math.random() < 0.45) route.pause = 1 + Math.random() * 2.5;
       const choices = current.neighbors.filter(id => id !== route.previous);
+      const clear = choices.filter(id => hasClearPath({ ...current, y: 0.5 }, { ...sidewalks.get(id)!, y: 0.5 },
+        this.boxes, this.open, NPC_RADIUS));
       route.previous = current.id;
-      route.target = sidewalks.get(randomPick(choices))!;
+      route.target = sidewalks.get(randomPick(clear.length ? clear : choices))!;
     }
     if (route.pause > 0) {
       route.pause -= dt;
@@ -357,10 +478,10 @@ export class PoliceAI {
     car.sirenOn = n.alerted;
     const dismount = n.alerted && !p.inVehicleId && distance(car.pos, p.pos) < (p.activeBuildingId ? 22 : 18);
     if (!dismount && car.hp > 0) return this.cruise(car, dt);
-    driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak);
+    driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak, this.onVehicleMove);
     if (Math.abs(car.speed) > 0.5) return;
     car.speed = 0;
-    const exit = findSafeExitPosition(car, this.boxes, this.open);
+    const exit = findSafeExitPosition(car, this.boxes, this.open, this.s.vehicles);
     if (!exit) return;
     n.pos = exit;
     n.seatedInVehicleId = null;
@@ -427,15 +548,19 @@ export class PoliceAI {
     const stopped = player.inVehicleId && Math.hypot(player.vel.x, player.vel.z) < 3;
     const gap = stopped ? 4.5 : building ? 0 : 1.8;
     let desired = direct ? Math.min(limit, Math.max(0, (distance(car.pos, goal) - gap) * 2)) : limit;
-    if (!chase) desired = car.hp > 0 ? trafficSpeed(car, this.s.vehicles, player.inVehicleId ? null : player.pos, desired) : 0;
+    // Brake for a foot pursuit before reaching the facade. At full speed a
+    // cruiser needs over 16 m to stop, even with the handbrake applied.
+    if (building && !player.inVehicleId)
+      desired = Math.min(desired, Math.sqrt(36 * Math.max(0, distance(car.pos, known) - 15)));
+    if (!chase) desired = car.hp > 0 ? trafficSpeed(car, this.s.vehicles, player.inVehicleId ? null : player.pos, desired, this.s.npcs) : 0;
     driveVehicle(car, { forward: clamp((desired - car.speed) * 0.55, -1, 1),
-      right: clamp(-diff * 1.7, -1, 1), handbrake: false, sprint: false }, dt, this.boxes, this.open, this.onBreak);
+      right: clamp(-diff * 1.7, -1, 1), handbrake: false, sprint: false }, dt, this.boxes, this.open, this.onBreak, this.onVehicleMove);
   }
 
   update(dt: number, cameraSees: boolean) {
     const { player: p, npcs, vehicles } = this.s;
     if (this.s.currentMap !== 'city') return;
-    this.navigation.beginFrame();
+    this.navigation.beginFrame(vehicles, this.boxes, this.open);
     this.immunity = Math.max(0, this.immunity - dt);
     this.arrestGrace = Math.max(0, this.arrestGrace - dt);
     this.reinforceCooldown = Math.max(0, this.reinforceCooldown - dt);
@@ -499,12 +624,14 @@ export class PoliceAI {
         this.patrolFoot(n, dt);
       }
     }
-    for (const car of vehicles) if (car.kind === 'civilian') this.cruise(car, dt);
+    for (const car of vehicles) if (car.kind === 'civilian' && car.driver === 'ai') this.cruise(car, dt);
     for (const car of vehicles) if (car.driver === 'none') {
-      driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak);
+      driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak, this.onVehicleMove);
     }
     const crash = resolveVehicleCollisions(vehicles, this.boxes, this.open);
     if (crash) damagePlayer(p, crash, 'crash', this.events);
+    for (const v of vehicles) this.pushPedestrians(v);
+    separatePedestrians(this.s, this.boxes, this.open);
     for (const n of npcs) if (n.seatedInVehicleId) this.syncSeat(n, vehicles.find(v => v.id === n.seatedInVehicleId)!);
     const car = vehicles.find(v => v.id === p.inVehicleId);
     if (car) {
@@ -592,7 +719,7 @@ export function updateRaiders(s: GameSnapshot, runtime: RaidRuntime, dt: number,
       state.stage++;
     } else {
       const step = Math.min(d, 4.2 * dt);
-      n.pos = resolveCircleAABB(offset(n.pos, forward(n.yaw), step), 0.35, 1.8, boxes, open);
+      n.pos = moveCircleSubstepped(n.pos, offset(n.pos, forward(n.yaw), step), NPC_RADIUS, 1.8, boxes, open, 0.18);
       n.animState = 'run';
       n.moveSpeedRatio = 0.8;
     }
@@ -606,6 +733,7 @@ export function updateRaiders(s: GameSnapshot, runtime: RaidRuntime, dt: number,
       state.cooldown = 1.6;
     }
   }
+  separatePedestrians(s, boxes, open);
   if (banging) {
     const before = r.barricadeHp;
     r.barricadeHp = Math.max(0, before - 24 * dt);

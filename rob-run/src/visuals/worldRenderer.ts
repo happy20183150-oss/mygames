@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { GameEvent, GameSettings, GameSnapshot, IWorldRenderer, MapId } from '../types/contracts';
 import { CityVisuals, createCity, type Daylight } from './cityBuilder';
@@ -26,21 +27,45 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
   '$1$2if ( directLight.visible ) $3'
 );
 
-/** Per-quality budget. `maxPixels` keeps 4K/5K displays from quadrupling the shading bill. */
-const QUALITY: Record<Quality, { pixelRatio: number; maxPixels: number; shadowMap: number }> = {
-  high: { pixelRatio: 2, maxPixels: 4.2e6, shadowMap: 4096 },
-  standard: { pixelRatio: 1.25, maxPixels: 2.4e6, shadowMap: 2048 }
+/** Shadows melt away over the last stretch of the map, so the tight gameplay frustum never shows its edge. */
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+  'return mix( 1.0, shadow, shadowIntensity );',
+  `vec2 shadowRim = abs( shadowCoord.xy - 0.5 );
+		return mix( 1.0, shadow, shadowIntensity * smoothstep( 0.5, 0.43, max( shadowRim.x, shadowRim.y ) ) );`
+);
+
+interface Tier {
+  /** Smallest and largest pixel ratio. A floor above 1 supersamples ordinary desktop monitors. */
+  minRatio: number;
+  maxRatio: number;
+  /** Keeps 5K+ displays from multiplying the shading bill. */
+  maxPixels: number;
+  shadowMap: number;
+  /** Strength of the contrast-adaptive sharpening in the grade pass. */
+  sharpness: number;
+  /** Renders through the HDR pipeline (MSAA, bloom, grade). */
+  hdr: boolean;
+  /** Edge clean-up on the finished image. */
+  smaa: boolean;
+  /** Median frame time (ms) above which resolution is traded for speed; null never trades. */
+  slowMs: number | null;
+}
+const QUALITY: Record<Quality, Tier> = {
+  ultra: { minRatio: 1.5, maxRatio: 2, maxPixels: 8.3e6, shadowMap: 4096, sharpness: 0.38, hdr: true, smaa: true, slowMs: null },
+  high: { minRatio: 1.25, maxRatio: 2, maxPixels: 5.5e6, shadowMap: 4096, sharpness: 0.24, hdr: true, smaa: false, slowMs: 26 },
+  standard: { minRatio: 0, maxRatio: 1.25, maxPixels: 2.5e6, shadowMap: 2048, sharpness: 0, hdr: false, smaa: false, slowMs: 18.5 }
 };
 
 /**
- * Trades resolution for frame rate on GPUs that cannot keep up. Judges the median of
- * a window of real frame intervals, so hitches do not count, and takes a step back
- * when rendering fewer pixels did not help (a 30 Hz display, or a busy CPU).
+ * Trades resolution for frame rate on GPUs that cannot keep up, and hands it back once they can. Judges
+ * the median of a window of real frame intervals, so hitches do not count, and takes a step back when
+ * rendering fewer pixels did not help (a 30 Hz display, or a busy CPU).
  */
 class ResolutionGovernor {
   private static readonly WINDOW = 48;
   private static readonly WARMUP = 60;
-  private static readonly SLOW_MS = 18.5;
+  /** Comfortably fast: there is room for more pixels. */
+  private static readonly FAST_MS = 15;
   private static readonly FLOOR = 0.8;
   scale = 1;
   private samples: number[] = [];
@@ -48,12 +73,20 @@ class ResolutionGovernor {
   private last = 0;
   private before: { scale: number; ms: number } | null = null;
   private settled = false;
+  /** Best median seen: the display's own cadence once vsync is the limit. */
+  private cadence = Infinity;
+  /** Comfortable windows in a row, and how many a step up costs. Doubles after every relapse, so it cannot see-saw. */
+  private calm = 0;
+  private patience = 2;
 
   /** Call when the canvas or quality changes: the old measurements no longer apply. */
   reset(): void {
     this.scale = 1;
     this.settled = false;
     this.before = null;
+    this.cadence = Infinity;
+    this.calm = 0;
+    this.patience = 2;
     this.rest();
   }
 
@@ -63,7 +96,7 @@ class ResolutionGovernor {
   }
 
   /** Feeds one frame. `ratio` is the pixel ratio at full scale. Returns true when `scale` changed. */
-  tick(now: number, ratio: number): boolean {
+  tick(now: number, ratio: number, slowMs: number): boolean {
     const ms = now - this.last;
     this.last = now;
     // Tab switches and loading stalls say nothing about the GPU
@@ -76,18 +109,31 @@ class ResolutionGovernor {
     if (this.samples.length < ResolutionGovernor.WINDOW) return false;
     const median = this.samples.sort((a, b) => a - b)[this.samples.length >> 1];
     this.rest();
+    this.cadence = Math.min(this.cadence, median);
     if (this.before && median > this.before.ms * 0.94) {
       this.scale = this.before.scale;
       this.settled = true;
       return true;
     }
+    this.before = null;
     const floor = Math.min(1, (ResolutionGovernor.FLOOR * Math.min(1, ratio)) / ratio);
-    if (median <= ResolutionGovernor.SLOW_MS || this.scale <= floor + 0.01) {
-      this.before = null;
+    if (median > slowMs) {
+      this.calm = 0;
+      if (this.scale <= floor + 0.01) return false;
+      this.before = { scale: this.scale, ms: median };
+      this.patience = Math.min(32, this.patience * 2);
+      this.scale = Math.max(floor, this.scale * Math.max(0.72, Math.sqrt(16 / median)));
+      return true;
+    }
+    if (this.scale >= 1) return false;
+    // A 60 Hz display never reports under 16.6 ms, so holding its cadence counts as headroom too
+    if (median >= ResolutionGovernor.FAST_MS && median > this.cadence * 1.05) {
+      this.calm = 0;
       return false;
     }
-    this.before = { scale: this.scale, ms: median };
-    this.scale = Math.max(floor, this.scale * Math.max(0.72, Math.sqrt(16 / median)));
+    if (++this.calm < this.patience) return false;
+    this.calm = 0;
+    this.scale = Math.min(1, this.scale * 1.08);
     return true;
   }
 }
@@ -105,14 +151,16 @@ interface Mood {
   fill: number;
   /** Half-width of the shadow frustum in play / on the title orbit. */
   shadow: number;
+  /** The same in ultra: half the area, so twice the shadow texels on everything nearby. */
+  shadowTight: number;
   titleShadow: number;
   titleCentre: [number, number];
 }
 const MOODS: Record<MapId, Mood> = {
-  city: { fogNear: 150, fogFar: 760, sunPower: 1, fill: 1, shadow: 66, titleShadow: 150, titleCentre: [0, -12] },
+  city: { fogNear: 150, fogFar: 760, sunPower: 1, fill: 1, shadow: 66, shadowTight: 46, titleShadow: 150, titleCentre: [0, -12] },
   // Clearer and warmer light up on the desert hill
-  home: { fogNear: 90, fogFar: 620, sunPower: 1.06, fill: 1.1, shadow: 30, titleShadow: 34, titleCentre: [0, 0] },
-  casino: { fogNear: 60, fogFar: 260, sunPower: 1, fill: 1, shadow: 26, titleShadow: 26, titleCentre: [0, 0] }
+  home: { fogNear: 90, fogFar: 620, sunPower: 1.06, fill: 1.1, shadow: 30, shadowTight: 24, titleShadow: 34, titleCentre: [0, 0] },
+  casino: { fogNear: 60, fogFar: 260, sunPower: 1, fill: 1, shadow: 26, shadowTight: 22, titleShadow: 26, titleCentre: [0, 0] }
 };
 
 /** One moment of the day. Sky colours are graded in display space, light colours are ordinary sRGB. */
@@ -285,6 +333,8 @@ function createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
         vec3 lin = mix(col / 12.92, pow((col + 0.055) / 1.055, vec3(2.4)), step(0.04045, col)) * uGain;
         lin += vec3(1.0, 0.82, 0.55) * disc * uDisc;
         lin += moonCol * moon * 0.16 * uDisc;
+        // The scene target has six mantissa bits: spread their steps so the long gradients never band
+        lin *= 1.0 + (hash(gl_FragCoord.xy) - 0.5) * 0.018;
         gl_FragColor = vec4(lin, 1.0);
         #include <colorspace_fragment>
       }`
@@ -459,7 +509,7 @@ class Reflections {
 }
 
 /* ------------------------------------------------------------------ */
-/* Post-processing (high quality only)                                 */
+/* Post-processing (high and ultra)                                    */
 /* ------------------------------------------------------------------ */
 
 /** Golden-hour film look, applied to linear HDR before the tone curve. */
@@ -470,7 +520,9 @@ const GRADE_SHADER = {
     tBloom: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
     uNight: { value: 0 },
-    uAspect: { value: 1 }
+    uSharpness: { value: 0 },
+    /** Physical pixels of the image being graded. */
+    uResolution: { value: new THREE.Vector2(1, 1) }
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -480,27 +532,54 @@ const GRADE_SHADER = {
     }`,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse, tBloom;
-    uniform float uTime, uAspect, uNight;
+    uniform float uTime, uNight, uSharpness;
+    uniform vec2 uResolution;
     varying vec2 vUv;
     const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    /** Reversible squeeze of HDR into 0..1, so a neon tube cannot dominate its neighbours' contrast. */
+    vec3 squeeze(vec3 c) { c = max(c, vec3(0.0)); return c / (1.0 + max(c.r, max(c.g, c.b))); }
+    vec3 unsqueeze(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+    /** Contrast-adaptive sharpening: full strength on soft texture, easing off where contrast is already hard. */
+    vec3 sharpen(vec3 mid) {
+      vec2 px = 1.0 / uResolution;
+      vec3 e = sqrt(squeeze(mid));
+      vec3 n = sqrt(squeeze(texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb));
+      vec3 s = sqrt(squeeze(texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb));
+      vec3 w = sqrt(squeeze(texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb));
+      vec3 o = sqrt(squeeze(texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb));
+      vec3 lo = min(e, min(min(n, s), min(w, o)));
+      vec3 hi = max(e, max(max(n, s), max(w, o)));
+      vec3 room = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
+      // One weight for all channels keeps edges free of colour fringes
+      float k = -dot(room, LUMA) / mix(8.0, 5.0, uSharpness) * smoothstep(0.0, 0.2, uSharpness);
+      vec3 c = clamp((e + (n + s + w + o) * k) / (1.0 + 4.0 * k), 0.0, 0.998);
+      return unsqueeze(c * c);
+    }
     void main() {
       vec2 c = vUv - 0.5;
       float edge = dot(c, c);
-      // Lens softness only toward the corners; the centre stays pixel sharp
-      vec2 shift = c * edge * 0.0045;
-      vec3 col = vec3(texture2D(tDiffuse, vUv + shift).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - shift).b);
-      col = max(col, vec3(0.0)) + texture2D(tBloom, vUv).rgb;
+      vec3 col = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+      vec3 raw = col;
+      if (uSharpness > 0.0) col = sharpen(col);
+      // Lens fringe lives in the extreme corners only
+      if (edge > 0.32) {
+        vec2 shift = normalize(c) * 0.0012 * smoothstep(0.32, 0.5, edge);
+        col.r = max(0.0, col.r + texture2D(tDiffuse, vUv + shift).r - raw.r);
+        col.b = max(0.0, col.b + texture2D(tDiffuse, vUv - shift).b - raw.b);
+      }
+      col += texture2D(tBloom, vUv).rgb;
       // Gentle S-curve pivoting on middle grey
       col = 0.18 * pow(col / 0.18, vec3(1.075));
       float l = dot(col, LUMA);
       float hi = smoothstep(0.12, 0.95, l);
       col *= mix(mix(vec3(0.93, 1.0, 1.085), vec3(0.95, 0.97, 1.09), uNight), vec3(1.055, 1.0, 0.925), hi);
       col = max(mix(vec3(dot(col, LUMA)), col, 1.14), vec3(0.0));
-      vec2 v = c * vec2(mix(1.0, uAspect, 0.35), 1.0);
+      vec2 v = c * vec2(mix(1.0, uResolution.x / uResolution.y, 0.35), 1.0);
       col *= 1.0 - 0.2 * smoothstep(0.2, 0.75, dot(v, v) * 1.6);
-      // Fine grain hides banding in the sky gradient
+      // One and a half display levels of noise, applied in perceptual space: hides banding, invisible as grain
       float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
-      col *= 1.0 + (n - 0.5) * 0.014;
+      col = max(sqrt(col) + (n - 0.5) * 0.006, vec3(0.0));
+      col *= col;
       gl_FragColor = vec4(col, 1.0);
     }`
 };
@@ -572,46 +651,76 @@ class CoastalBloomPass extends UnrealBloomPass {
   }
 }
 
-/** Scene -> bloom -> grade -> ACES + sRGB. Owns every render target it allocates. */
+/**
+ * Tone curve and sRGB into an 8-bit target, then SMAA to the screen. SMAA finds edges by perceived contrast and
+ * blends through a 2.2 gamma, so it has to work on the finished picture, never on linear HDR. The composer's own
+ * buffers cannot hold that step: one is multisampled and both are floating point.
+ */
+class CrispOutputPass extends Pass {
+  private readonly output = new OutputPass();
+  private readonly smaa: SMAAPass;
+  private readonly picture: THREE.WebGLRenderTarget;
+
+  constructor(width: number, height: number) {
+    super();
+    // Swaps like OutputPass does (the default): two swaps a frame keep the scene in the multisampled target
+    this.picture = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false });
+    this.smaa = new SMAAPass(width, height);
+    // Edges and weights are fractions in 0..1; the stock half-float targets only waste bandwidth
+    for (const t of [this.smaa.edgesRT, this.smaa.weightsRT]) t.texture.type = THREE.UnsignedByteType;
+    this.smaa.renderToScreen = true;
+  }
+
+  override setSize(width: number, height: number): void {
+    this.picture.setSize(width, height);
+    this.smaa.setSize(width, height);
+  }
+
+  override render(renderer: THREE.WebGLRenderer, _write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget, dt: number, mask: boolean): void {
+    this.output.render(renderer, this.picture, read, dt, mask);
+    this.smaa.render(renderer, this.picture, this.picture, dt, mask);
+  }
+
+  override dispose(): void {
+    this.output.dispose();
+    this.smaa.dispose();
+    this.picture.dispose();
+  }
+}
+
+/** Scene -> bloom -> sharpen + grade -> ACES + sRGB (-> SMAA). Owns every render target it allocates. */
 class PostPipeline {
   private readonly composer: EffectComposer;
   private readonly grade: ShaderPass;
   private readonly bloom: CoastalBloomPass;
-  private readonly passes: { dispose(): void }[];
+  private readonly passes: Pass[];
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, width: number, height: number) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, width: number, height: number, tier: Tier) {
     const target = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType });
     this.composer = new EffectComposer(renderer, target);
     this.composer.setPixelRatio(1);
     // Two swaps per frame: the scene always lands in target 2, so only that one pays for MSAA and depth
+    const main = this.composer.renderTarget2;
     target.depthBuffer = false;
-    // Packed float: half the bandwidth of RGBA16F, and nothing here reads alpha
-    for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      t.texture.format = THREE.RGBFormat;
-      t.texture.internalFormat = 'R11F_G11F_B10F';
-      t.resolveDepthBuffer = false;
-    }
-    const bloom = new CoastalBloomPass();
-    this.bloom = bloom;
-    const scenePass = new RenderPass(scene, camera);
+    main.samples = 4;
+    main.resolveDepthBuffer = false;
+    // Packed float: half the bandwidth of RGBA16F, and nothing here reads alpha. The graded image keeps full
+    // half floats, or its dither would drown in the packed format's own steps.
+    main.texture.format = THREE.RGBFormat;
+    main.texture.internalFormat = 'R11F_G11F_B10F';
+    this.bloom = new CoastalBloomPass();
     this.grade = new ShaderPass(GRADE_SHADER);
-    this.grade.uniforms.tBloom.value = bloom.halo;
-    const output = new OutputPass();
-    this.passes = [scenePass, bloom, this.grade, output];
-    for (const pass of [scenePass, bloom, this.grade, output]) this.composer.addPass(pass);
+    this.grade.uniforms.tBloom.value = this.bloom.halo;
+    this.grade.uniforms.uSharpness.value = tier.sharpness;
+    this.passes = [new RenderPass(scene, camera), this.bloom, this.grade, tier.smaa ? new CrispOutputPass(width, height) : new OutputPass()];
+    for (const pass of this.passes) this.composer.addPass(pass);
     this.setSize(width, height);
   }
 
   /** Physical pixels. */
   setSize(width: number, height: number): void {
-    const samples = width * height > 2.6e6 ? 2 : 4;
-    const main = this.composer.renderTarget2;
-    if (main.samples !== samples) {
-      main.dispose();
-      main.samples = samples;
-    }
     this.composer.setSize(width, height);
-    this.grade.uniforms.uAspect.value = width / height;
+    (this.grade.uniforms.uResolution.value as THREE.Vector2).set(width, height);
   }
 
   /** Neon earns a wider, earlier halo than sunlit plaster may have. */
@@ -703,7 +812,7 @@ class WorldRenderer implements IWorldRenderer {
     this.scene.add(this.fill);
     this.sun = new THREE.DirectionalLight(0xffdcaa, 3.5);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(QUALITY.high.shadowMap, QUALITY.high.shadowMap);
+    this.sun.shadow.mapSize.set(QUALITY.ultra.shadowMap, QUALITY.ultra.shadowMap);
     this.sun.shadow.bias = -0.0002;
     this.sun.shadow.normalBias = 0.035;
     this.sun.shadow.camera.near = 10;
@@ -733,8 +842,8 @@ class WorldRenderer implements IWorldRenderer {
     const h = Math.max(1, Math.floor(height));
     this.width = w;
     this.height = h;
-    const budget = QUALITY[this.quality ?? 'high'];
-    this.fullRatio = Math.min(window.devicePixelRatio || 1, budget.pixelRatio, Math.sqrt(budget.maxPixels / (w * h)));
+    const tier = QUALITY[this.quality ?? 'high'];
+    this.fullRatio = Math.min(Math.max(window.devicePixelRatio || 1, tier.minRatio), tier.maxRatio, Math.sqrt(tier.maxPixels / (w * h)));
     this.governor.reset();
     this.applyResolution();
     this.camera.aspect = w / h;
@@ -754,16 +863,17 @@ class WorldRenderer implements IWorldRenderer {
     this.post?.dispose();
     this.post = null;
     const shadow = this.sun.shadow;
-    const size = QUALITY[quality].shadowMap;
+    const tier = QUALITY[quality];
+    const size = tier.shadowMap;
     if (shadow.mapSize.x !== size) {
       shadow.mapSize.set(size, size);
       shadow.map?.dispose();
       shadow.map = null;
     }
     this.resize(this.width, this.height);
-    if (quality === 'high' && this.hdrCapable) {
+    if (tier.hdr && this.hdrCapable) {
       const { width, height } = this.renderer.domElement;
-      this.post = new PostPipeline(this.renderer, this.scene, this.camera, width, height);
+      this.post = new PostPipeline(this.renderer, this.scene, this.camera, width, height, tier);
     }
     const u = this.sky.material.uniforms;
     u.uGain.value = this.post ? HDR_SKY_GAIN : 1;
@@ -864,7 +974,7 @@ class WorldRenderer implements IWorldRenderer {
   private updateSun(s: GameSnapshot): void {
     const title = s.phase === 'title';
     const mood = MOODS[s.currentMap];
-    const extent = title ? mood.titleShadow : mood.shadow;
+    const extent = title ? mood.titleShadow : this.quality === 'ultra' ? mood.shadowTight : mood.shadow;
     if (extent !== this.shadowExtent) {
       this.shadowExtent = extent;
       const cam = this.sun.shadow.camera;
@@ -901,8 +1011,11 @@ class WorldRenderer implements IWorldRenderer {
     const t = this.clock;
     const actorDt = frozen ? step * 0.0001 : step;
 
-    this.setQuality(snapshot.settings.graphicsQuality === 'standard' ? 'standard' : 'high');
-    if (this.governor.tick(performance.now(), this.fullRatio)) this.applyResolution();
+    // A settings file from another version may name a tier this build does not know
+    const quality: Quality = snapshot.settings.graphicsQuality in QUALITY ? snapshot.settings.graphicsQuality : 'high';
+    this.setQuality(quality);
+    const { slowMs } = QUALITY[quality];
+    if (slowMs !== null && this.governor.tick(performance.now(), this.fullRatio, slowMs)) this.applyResolution();
     this.enterMap(snapshot.currentMap);
     const { cameraShake, reduceMotion } = snapshot.settings;
     const rig = snapshot.camera;

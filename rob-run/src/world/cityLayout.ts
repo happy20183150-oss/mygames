@@ -3,7 +3,9 @@ import type {
   DecorativeBuildingSpec,
   EnterableBuildingId,
   EnterableBuildingSpec,
+  ExteriorPropSpec,
   HeistNodeSpec,
+  HomeDynamicPropSpec,
   MapId,
   NpcSpawnSpec,
   RoadRect,
@@ -211,6 +213,16 @@ const HOME_HEIST_NODES: HeistNodeSpec[] = [
   }
 ];
 
+export const HOME_DYNAMIC_PROPS: HomeDynamicPropSpec[] = [
+  { id: 'home_safe', upgradeId: 'home_safe', minX: -13.75, maxX: -12.55, minY: 0, maxY: 1.25, minZ: -3.2, maxZ: -2.0 },
+  { id: 'home_safe_mk2', upgradeId: 'home_safe_mk2', minX: -13.8, maxX: -12.3, minY: 0, maxY: 1.65, minZ: -3.38, maxZ: -1.82 },
+  { id: 'home_jukebox', upgradeId: 'home_jukebox', minX: -1.92, maxX: -0.88, minY: 0, maxY: 1.62, minZ: -9.65, maxZ: -8.98 },
+  { id: 'home_bar', upgradeId: 'home_bar', minX: -8.22, maxX: -5.98, minY: 0, maxY: 1.12, minZ: -8.92, maxZ: -8.18 },
+  { id: 'home_arcade', upgradeId: 'home_arcade', minX: 0.9, maxX: 1.72, minY: 0, maxY: 1.92, minZ: -6.82, maxZ: -5.98 },
+  { id: 'home_gold_statue', upgradeId: 'home_gold_statue', minX: -0.15, maxX: 1.35, minY: 0, maxY: 2.65, minZ: 7.55, maxZ: 9.05 },
+  { id: 'auto_turret', upgradeId: 'auto_turret', minX: -0.45, maxX: 0.45, minY: 0, maxY: 3.5, minZ: 4.2, maxZ: 5.1 }
+];
+
 export const HOME_LAYOUT = {
   worldBounds: HOME_WORLD_BOUNDS,
   playerSpawn: HOME_PLAYER_SPAWN,
@@ -220,7 +232,8 @@ export const HOME_LAYOUT = {
   roads: [{ id: 'home_driveway', minX: 4, maxX: 12, minZ: 4, maxZ: 22, orientation: 'NS' }] as RoadRect[],
   enterableBuildings: HOME_ENTERABLE_BUILDINGS,
   decorativeBuildings: [] as DecorativeBuildingSpec[],
-  heistNodes: HOME_HEIST_NODES
+  heistNodes: HOME_HEIST_NODES,
+  dynamicProps: HOME_DYNAMIC_PROPS
 } as const;
 
 /* ============================================================================
@@ -653,7 +666,7 @@ export const ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
       { kind: 'counter', pos: { x: -95.5, y: 0.55, z: 52.5 }, size: { x: 1.4, y: 1.1, z: 7.2 }, color: 0x3b8267, solid: true },
       { kind: 'shelf', pos: { x: -104, y: 1.0, z: 56 }, size: { x: 5.2, y: 2.0, z: 1.0 }, color: 0x7b8794, solid: true },
       { kind: 'shelf', pos: { x: -104, y: 1.0, z: 51.5 }, size: { x: 5.2, y: 2.0, z: 1.0 }, color: 0x7b8794, solid: true },
-      { kind: 'counter', pos: { x: -109, y: 0.55, z: 47.5 }, size: { x: 1.8, y: 1.1, z: 1.8 }, color: 0x434a54, solid: false }
+      { kind: 'counter', pos: { x: -109, y: 0.55, z: 47.5 }, size: { x: 1.8, y: 1.1, z: 1.8 }, color: 0x434a54, solid: true }
     ]
   },
   {
@@ -984,6 +997,349 @@ function wallSegmentToAABB(seg: WallSegment, buildingId: string): AABB {
   };
 }
 
+function makeLayoutRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pointInRect(r: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number, pad = 0): boolean {
+  return x >= r.minX - pad && x <= r.maxX + pad && z >= r.minZ - pad && z <= r.maxZ + pad;
+}
+
+function distToSegment(x: number, z: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const denom = dx * dx + dz * dz || 1;
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / denom));
+  return Math.hypot(x - ax - dx * t, z - az - dz * t);
+}
+
+const CITY_DIR_VEC = {
+  N: { x: 0, z: -1 },
+  S: { x: 0, z: 1 },
+  E: { x: 1, z: 0 },
+  W: { x: -1, z: 0 }
+} as const;
+
+const DECOR_PROP_FACING: Record<string, keyof typeof CITY_DIR_VEC> = {
+  police_precinct: 'W',
+  palm_towers: 'E',
+  west_apts: 'E',
+  west_diner: 'E',
+  harbor_hotel: 'W',
+  alley_shops_c: 'N',
+  east_auto: 'N',
+  dock_warehouse: 'N',
+  west_mid_cafe: 'E',
+  west_south_condo: 'E',
+  mid_clinic: 'E',
+  mid_market_b: 'E',
+  east_boutique: 'E',
+  east_tower_n: 'W',
+  harbor_lofts: 'W',
+  west_beach_lounge: 'N',
+  east_beach_club: 'N'
+};
+
+const CITY_PARKING_RECTS = [{ minX: 151.4, maxX: 158.6, minZ: -141, maxZ: -90 }] as const;
+const CITY_GLASS_WALLS = ENTERABLE_BUILDINGS.flatMap((b) => b.walls.filter((w) => w.isGlass));
+
+function isOnRoad(x: number, z: number, pad = 0): boolean {
+  return ROAD_RECTS.some((r) => pointInRect(r, x, z, pad));
+}
+
+function isNearAnySpawn(x: number, z: number, pad: number): boolean {
+  if (Math.hypot(x - PLAYER_SPAWN.pos.x, z - PLAYER_SPAWN.pos.z) < pad) return true;
+  if (Math.hypot(x - GETAWAY_CAR_SPAWN.pos.x, z - GETAWAY_CAR_SPAWN.pos.z) < pad) return true;
+  if (Math.hypot(x - CASINO_PLAZA_RETURN.pos.x, z - CASINO_PLAZA_RETURN.pos.z) < pad) return true;
+  for (const s of POLICE_PRECINCT_SPAWNS) if (Math.hypot(x - s.pos.x, z - s.pos.z) < pad) return true;
+  for (const c of INITIAL_PATROL_CRUISERS) if (Math.hypot(x - c.pos.x, z - c.pos.z) < pad) return true;
+  for (const c of INITIAL_CIVILIAN_CARS) if (Math.hypot(x - c.pos.x, z - c.pos.z) < pad) return true;
+  for (const n of NPC_SPAWNS) if (!n.buildingId && Math.hypot(x - n.pos.x, z - n.pos.z) < Math.min(pad, 2.2)) return true;
+  return false;
+}
+
+function isInQuickStopWalkCorridor(x: number, z: number): boolean {
+  return (x >= -123.5 && x <= -118.5 && z >= 21 && z <= 67.5) ||
+    (z >= 62.5 && z <= 67.5 && x >= -123.5 && x <= -89);
+}
+
+function buildCityExteriorProps(): ExteriorPropSpec[] {
+  const props: ExteriorPropSpec[] = [];
+  const rnd = makeLayoutRng(6022026);
+  const occupied: Array<{ x: number; z: number; r: number }> = [];
+
+  const reserve = (spec: ExteriorPropSpec, r?: number) => {
+    props.push(spec);
+    if (spec.solid !== false) {
+      occupied.push({ x: spec.pos.x, z: spec.pos.z, r: r ?? Math.hypot(spec.size.x, spec.size.z) * 0.5 });
+    }
+  };
+
+  const overlapsOccupied = (x: number, z: number, pad = 0.5) =>
+    occupied.some((o) => Math.hypot(x - o.x, z - o.z) < o.r + pad);
+
+  const isClearProp = (
+    x: number,
+    z: number,
+    opts: {
+      roadPad: number;
+      buildingPad: number;
+      doorPad: number;
+      backDoorPad: number;
+      glassPad: number;
+      swPad: number;
+      nodePad: number;
+      spawnPad: number;
+      selfPad?: number;
+      skipParking?: boolean;
+      skipQuickStop?: boolean;
+      skipBuildings?: boolean;
+    }
+  ): boolean => {
+    if (x < WORLD_BOUNDS.minX + 1.5 || x > WORLD_BOUNDS.maxX - 1.5 || z < WORLD_BOUNDS.minZ + 1.5 || z > WORLD_BOUNDS.maxZ - 1.5) {
+      return false;
+    }
+    if (isOnRoad(x, z, opts.roadPad)) return false;
+    if (opts.skipParking && CITY_PARKING_RECTS.some((p) => pointInRect(p, x, z, 0.5))) return false;
+    if (opts.skipQuickStop && isInQuickStopWalkCorridor(x, z)) return false;
+    if (!opts.skipBuildings) {
+      for (const b of DECORATIVE_BUILDINGS) if (pointInRect(b.bounds, x, z, opts.buildingPad)) return false;
+      for (const b of ENTERABLE_BUILDINGS) if (pointInRect(b.bounds, x, z, opts.buildingPad)) return false;
+    }
+    for (const b of ENTERABLE_BUILDINGS) {
+      const v = CITY_DIR_VEC[b.doorFacing];
+      if (distToSegment(x, z, b.doorCenter.x, b.doorCenter.z, b.doorCenter.x + v.x * 11, b.doorCenter.z + v.z * 11) < opts.doorPad) {
+        return false;
+      }
+      if (b.backDoor && Math.hypot(x - b.backDoor.center.x, z - b.backDoor.center.z) < opts.backDoorPad) {
+        return false;
+      }
+    }
+    if (opts.glassPad > 0) {
+      for (const w of CITY_GLASS_WALLS) {
+        if (distToSegment(x, z, w.x1, w.z1, w.x2, w.z2) < opts.glassPad) return false;
+      }
+    }
+    for (const sw of SIDEWALK_WAYPOINTS) if (Math.hypot(x - sw.x, z - sw.z) < opts.swPad) return false;
+    for (const n of HEIST_NODES) {
+      if (n.buildingId || n.type === 'fence' || n.type === 'fence_premium' || n.type === 'extract_gate' || n.type === 'enter_casino') continue;
+      if (Math.hypot(x - n.pos.x, z - n.pos.z) < opts.nodePad) return false;
+    }
+    if (opts.spawnPad > 0 && isNearAnySpawn(x, z, opts.spawnPad)) return false;
+    if (overlapsOccupied(x, z, opts.selfPad ?? 0.45)) return false;
+    return true;
+  };
+
+  // Fixed hero props (exact coordinates shared with cityBuilder.ts)
+  reserve({ id: 'prop_fence_van', kind: 'fence_van', pos: { x: 128, y: 0, z: 134 }, size: { x: 5.4, y: 2.4, z: 2.15 }, yaw: -0.12 }, 2.9);
+  reserve({ id: 'prop_fence_booth', kind: 'fence_booth', pos: { x: 18, y: 0, z: 74 }, size: { x: 4.7, y: 2.9, z: 3.1 } }, 2.8);
+  reserve({ id: 'prop_casino_pillar_w', kind: 'casino_pillar', pos: { x: -4.6, y: 0, z: 129.6 }, size: { x: 1.2, y: 4.2, z: 1.2 } }, 0.9);
+  reserve({ id: 'prop_casino_pillar_e', kind: 'casino_pillar', pos: { x: 4.6, y: 0, z: 129.6 }, size: { x: 1.2, y: 4.2, z: 1.2 } }, 0.9);
+  reserve({ id: 'prop_gate_west_n', kind: 'gate_pylon', pos: { x: -192, y: 0, z: 10.6 }, size: { x: 1.5, y: 7.4, z: 1.5 } }, 1.1);
+  reserve({ id: 'prop_gate_west_s', kind: 'gate_pylon', pos: { x: -192, y: 0, z: 29.4 }, size: { x: 1.5, y: 7.4, z: 1.5 } }, 1.1);
+  reserve({ id: 'prop_gate_north_w', kind: 'gate_pylon', pos: { x: -9.4, y: 0, z: -168 }, size: { x: 1.5, y: 7.4, z: 1.5 } }, 1.1);
+  reserve({ id: 'prop_gate_north_e', kind: 'gate_pylon', pos: { x: 9.4, y: 0, z: -168 }, size: { x: 1.5, y: 7.4, z: 1.5 } }, 1.1);
+
+  // Decorative-building front planters (never in front of enterable glass storefronts)
+  let planterSeq = 0;
+  for (const b of DECORATIVE_BUILDINGS) {
+    if (b.bounds.minZ > 122) continue;
+    const dir = DECOR_PROP_FACING[b.id] ?? 'S';
+    const v = CITY_DIR_VEC[dir];
+    const cx = (b.bounds.minX + b.bounds.maxX) * 0.5;
+    const cz = (b.bounds.minZ + b.bounds.maxZ) * 0.5;
+    const fx = v.x === 0 ? cx : v.x > 0 ? b.bounds.maxX : b.bounds.minX;
+    const fz = v.z === 0 ? cz : v.z > 0 ? b.bounds.maxZ : b.bounds.minZ;
+    const fLen = v.x === 0 ? b.bounds.maxX - b.bounds.minX : b.bounds.maxZ - b.bounds.minZ;
+    const alongX = v.x === 0;
+    const len = Math.min(4.6, fLen * 0.2);
+    for (const s of [-1, 1]) {
+      const o = s * Math.max(4.6, fLen * 0.32);
+      const px = fx + v.x * 1.5 + (alongX ? o : 0);
+      const pz = fz + v.z * 1.5 + (alongX ? 0 : o);
+      if (isOnRoad(px, pz, 0.8)) continue;
+      if (isInQuickStopWalkCorridor(px, pz)) continue;
+      if (SIDEWALK_WAYPOINTS.some((sw) => Math.hypot(px - sw.x, pz - sw.z) < 2.0)) continue;
+      if (HEIST_NODES.some((n) => Math.hypot(px - n.pos.x, pz - n.pos.z) < 3.0)) continue;
+      if (CITY_GLASS_WALLS.some((w) => distToSegment(px, pz, w.x1, w.z1, w.x2, w.z2) < 4.0)) continue;
+      if (isNearAnySpawn(px, pz, 2.5)) continue;
+      if (overlapsOccupied(px, pz, len * 0.5 + 0.3)) continue;
+      reserve({
+        id: `prop_planter_${planterSeq++}`,
+        kind: 'planter',
+        pos: { x: px, y: 0, z: pz },
+        size: { x: alongX ? len : 0.8, y: 0.85, z: alongX ? 0.8 : len }
+      }, len * 0.5 + 0.2);
+    }
+  }
+
+  // Traffic signals at intersection corners
+  const nsRoads = ROAD_RECTS.filter((r) => r.orientation === 'NS');
+  const ewRoads = ROAD_RECTS.filter((r) => r.orientation === 'EW');
+  let signalSeq = 0;
+  const trySignal = (x: number, z: number, dx: number, dz: number) => {
+    if (!isClearProp(x, z, {
+      roadPad: 0.4,
+      buildingPad: 1.0,
+      doorPad: 3.8,
+      backDoorPad: 2.8,
+      glassPad: 4.0,
+      swPad: 1.8,
+      nodePad: 2.5,
+      spawnPad: 2.5,
+      selfPad: 0.5,
+      skipParking: true,
+      skipQuickStop: true
+    })) return;
+    reserve({
+      id: `prop_signal_${signalSeq++}`,
+      kind: 'signal',
+      pos: { x, y: 0, z },
+      size: { x: 0.42, y: 5.8, z: 0.42 },
+      dir: { x: dx, z: dz }
+    }, 0.5);
+  };
+  for (const v of nsRoads) for (const e of ewRoads) {
+    trySignal(v.maxX + 1, e.maxZ + 1, -1, 0);
+    trySignal(v.minX - 1, e.minZ - 1, 1, 0);
+  }
+
+  // Streetlamps alternating along roads
+  let lampSeq = 0;
+  const tryLamp = (x: number, z: number, dx: number, dz: number) => {
+    if (Math.hypot(x - 128, z - 134) < 5.2 || Math.hypot(x - 18, z - 74) < 4.5 || Math.hypot(x, z - 128) < 6.0) return;
+    if (!isClearProp(x, z, {
+      roadPad: 0.4,
+      buildingPad: 1.0,
+      doorPad: 3.8,
+      backDoorPad: 2.8,
+      glassPad: 4.0,
+      swPad: 1.8,
+      nodePad: 2.5,
+      spawnPad: 2.5,
+      selfPad: 0.55,
+      skipParking: true,
+      skipQuickStop: true
+    })) return;
+    reserve({
+      id: `prop_lamp_${lampSeq++}`,
+      kind: 'lamp',
+      pos: { x, y: 0, z },
+      size: { x: 0.44, y: 6.6, z: 0.44 },
+      dir: { x: dx, z: dz }
+    }, 0.55);
+  };
+  for (const r of ROAD_RECTS) {
+    const ns = r.orientation === 'NS';
+    const a0 = ns ? r.minZ : r.minX;
+    const a1 = ns ? r.maxZ : r.maxX;
+    let flip = false;
+    for (let a = a0 + 11; a < a1 - 4; a += 23) {
+      flip = !flip;
+      if (ns) tryLamp(flip ? r.minX - 0.9 : r.maxX + 0.9, a, flip ? 1 : -1, 0);
+      else tryLamp(a, flip ? r.minZ - 0.9 : r.maxZ + 0.9, 0, flip ? 1 : -1);
+    }
+  }
+
+  // Promenade benches facing the sea
+  let benchSeq = 0;
+  for (let x = -196; x <= 104; x += 20) {
+    if (Math.abs(x) < 10) continue;
+    if (!isClearProp(x, 131.6, {
+      roadPad: 0.6,
+      buildingPad: 0.9,
+      doorPad: 3.4,
+      backDoorPad: 2.8,
+      glassPad: 3.5,
+      swPad: 1.8,
+      nodePad: 2.8,
+      spawnPad: 2.8,
+      selfPad: 1.0,
+      skipParking: true,
+      skipQuickStop: true
+    })) continue;
+    reserve({
+      id: `prop_bench_${benchSeq++}`,
+      kind: 'bench',
+      pos: { x, y: 0, z: 131.6 },
+      size: { x: 1.9, y: 0.95, z: 0.6 },
+      yaw: 0
+    }, 1.15);
+  }
+
+  // Promenade bollards with beach stair gaps every 24m
+  let bollardSeq = 0;
+  for (let x = -206; x < 108 - 2; x += 4) {
+    if (Math.abs(x) < 12) continue;
+    if (((x + 206) % 24) === 0 || ((x + 206) % 24) === 4) continue;
+    if (DECORATIVE_BUILDINGS.some((b) => pointInRect(b.bounds, x, 133.2, 1.0))) continue;
+    if (overlapsOccupied(x, 133.2, 0.55)) continue;
+    if (SIDEWALK_WAYPOINTS.some((sw) => Math.hypot(x - sw.x, 133.2 - sw.z) < 1.5)) continue;
+    reserve({
+      id: `prop_bollard_${bollardSeq++}`,
+      kind: 'bollard',
+      pos: { x, y: 0, z: 133.2 },
+      size: { x: 0.34, y: 0.85, z: 0.34 }
+    }, 0.45);
+  }
+
+  // Palm tree trunks (coastal double row, avenue kerbs, beach palms)
+  let palmSeq = 0;
+  const tryPalm = (x: number, z: number) => {
+    if (Math.hypot(x - 128, z - 134) < 6.2 || Math.hypot(x - 18, z - 74) < 5.5 || Math.hypot(x, z - 128) < 7.0) return;
+    if (Math.hypot(x + 192, z - 20) < 12 || Math.hypot(x, z + 168) < 12) return;
+    if (!isClearProp(x, z, {
+      roadPad: 1.1,
+      buildingPad: 2.0,
+      doorPad: 4.5,
+      backDoorPad: 3.2,
+      glassPad: 4.5,
+      swPad: 2.0,
+      nodePad: 3.2,
+      spawnPad: 4.0,
+      selfPad: 0.9,
+      skipParking: true,
+      skipQuickStop: true
+    })) return;
+    reserve({
+      id: `prop_palm_${palmSeq++}`,
+      kind: 'palm',
+      pos: { x, y: 0, z },
+      size: { x: 0.56, y: 6.2, z: 0.56 }
+    }, 0.85);
+  };
+  for (let x = WORLD_BOUNDS.minX + 6; x <= WORLD_BOUNDS.maxX - 6; x += 13) {
+    tryPalm(x, 121.6);
+    tryPalm(x + 6.5, 104.6);
+  }
+  for (const r of ROAD_RECTS) {
+    if (r.id === 'coastal_blvd') continue;
+    const ns = r.orientation === 'NS';
+    const end = ns ? 100 : r.maxX;
+    let flip = r.id.length % 2 === 0;
+    for (let a = (ns ? r.minZ : r.minX) + 22; a < end; a += 25) {
+      flip = !flip;
+      const across = flip ? (ns ? r.minX : r.minZ) - 1.7 : (ns ? r.maxX : r.maxZ) + 1.7;
+      tryPalm(ns ? across : a, ns ? a : across);
+    }
+  }
+  for (let i = 0; i < 22; i++) {
+    const x = -196 + i * 13.6 + rnd() * 5;
+    if (Math.abs(x) > 12 && x < 104) tryPalm(x, 137 + rnd() * 9);
+  }
+
+  return props;
+}
+
+export const CITY_EXTERIOR_PROPS: ExteriorPropSpec[] = buildCityExteriorProps();
+
 function getLayoutForMap(map: MapId) {
   if (map === 'home') return HOME_LAYOUT;
   if (map === 'casino') return CASINO_LAYOUT;
@@ -1066,6 +1422,34 @@ export function buildStaticColliders(map: MapId = 'city'): AABB[] {
       tag: 'barricade',
       dynamicId: bar.id
     });
+    for (const p of HOME_DYNAMIC_PROPS) {
+      colliders.push({
+        minX: p.minX,
+        maxX: p.maxX,
+        minY: p.minY,
+        maxY: p.maxY,
+        minZ: p.minZ,
+        maxZ: p.maxZ,
+        tag: 'prop',
+        buildingId: 'home_house',
+        dynamicId: `upgrade:${p.upgradeId}`
+      });
+    }
+  }
+
+  if (map === 'city') {
+    for (const p of CITY_EXTERIOR_PROPS) {
+      if (p.solid === false) continue;
+      colliders.push({
+        minX: p.pos.x - p.size.x * 0.5,
+        maxX: p.pos.x + p.size.x * 0.5,
+        minY: 0,
+        maxY: p.size.y,
+        minZ: p.pos.z - p.size.z * 0.5,
+        maxZ: p.pos.z + p.size.z * 0.5,
+        tag: 'prop'
+      });
+    }
   }
 
   const wb = layout.worldBounds;
@@ -1111,5 +1495,6 @@ export const CITY_LAYOUT = {
   decorativeBuildings: DECORATIVE_BUILDINGS,
   heistNodes: HEIST_NODES,
   securityCameras: SECURITY_CAMERAS,
-  npcSpawns: NPC_SPAWNS
+  npcSpawns: NPC_SPAWNS,
+  exteriorProps: CITY_EXTERIOR_PROPS
 } as const;

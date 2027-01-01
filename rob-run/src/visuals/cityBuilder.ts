@@ -8,6 +8,8 @@ import {
   type DecorativeBuildingSpec,
   type EnterableBuildingId,
   type EnterableBuildingSpec,
+  type ExteriorPropKind,
+  type ExteriorPropSpec,
   type GameEvent,
   type GameSnapshot,
   type HeistNodeSpec,
@@ -23,6 +25,7 @@ import {
 } from '../types/contracts';
 import {
   BJ_FELT,
+  ContactShade,
   GeometryBatch,
   MaterialLibrary,
   PartBuilder,
@@ -122,6 +125,78 @@ function facade(b: Rect, dir: Dir): { x: number; z: number; length: number } {
     z: v.z === 0 ? cz : v.z > 0 ? b.maxZ : b.minZ,
     length: v.x === 0 ? b.maxX - b.minX : b.maxZ - b.minZ
   };
+}
+
+/** Street furniture comes straight from the layout, so what is drawn is exactly what collides. */
+const exteriorProps = (kind: ExteriorPropKind): ExteriorPropSpec[] => CITY_LAYOUT.exteriorProps.filter((p) => p.kind === kind);
+
+const nearestProp = (kind: ExteriorPropKind, at: Vec3): ExteriorPropSpec => {
+  const distance = (p: ExteriorPropSpec): number => Math.hypot(p.pos.x - at.x, p.pos.z - at.z);
+  return exteriorProps(kind).reduce((best, p) => (distance(p) < distance(best) ? p : best));
+};
+
+/* ------------------------------------------------------------------ */
+/* Contact shading where things meet the ground                         */
+/* ------------------------------------------------------------------ */
+
+/** Height of the shade bands over the floor they lie on: clear of every rug and paving overlay. */
+const SHADE_LIFT = 0.032;
+
+/** Floor bands along both faces of every wall, plus a soft climb up the solid ones. */
+function shadeWalls(shade: ContactShade, walls: readonly WallSegment[]): void {
+  for (const w of walls) {
+    const alongX = Math.abs(w.x2 - w.x1) >= Math.abs(w.z2 - w.z1);
+    const [a0, a1] = alongX ? [Math.min(w.x1, w.x2), Math.max(w.x1, w.x2)] : [Math.min(w.z1, w.z2), Math.max(w.z1, w.z2)];
+    const across = alongX ? (w.z1 + w.z2) / 2 : (w.x1 + w.x2) / 2;
+    // Free ends (doorways) fade out; ends that run into another wall stay dark
+    const joined = (a: number): boolean => {
+      const [x, z] = alongX ? [a, across] : [across, a];
+      return walls.some((o) => o !== w && segmentDistance(x, z, o.x1, o.z1, o.x2, o.z2) < 0.45);
+    };
+    const fade = Math.min(0.5, (a1 - a0) / 3);
+    const spans: Array<[number, number, number, number]> = [
+      [a0, a0 + fade, joined(a0) ? 1 : 0, 1],
+      [a0 + fade, a1 - fade, 1, 1],
+      [a1 - fade, a1, 1, joined(a1) ? 1 : 0]
+    ];
+    const at = (a: number, d: number, y: number): [number, number, number] => (alongX ? [a, y, across + d] : [across + d, y, a]);
+    for (const side of [-1, 1]) {
+      const face = side * (w.thickness / 2 + 0.02);
+      const skin = side * (w.thickness / 2 + 0.032);
+      const y = WALK_Y + SHADE_LIFT;
+      for (const [p, q, kp, kq] of spans) {
+        shade.band(at(p, face, y), at(q, face, y), at(p, face + side * 1.1, y), at(q, face + side * 1.1, y), 0.72, kp, kq);
+        if (!w.isGlass) shade.band(at(p, skin, WALK_Y), at(q, skin, WALK_Y), at(p, skin, 1), at(q, skin, 1), 0.48, kp, kq);
+      }
+    }
+  }
+}
+
+/** Darkens the floor round counters, shelves and anything else that stands on it. */
+function shadeProps(shade: ContactShade, props: readonly InteriorPropSpec[]): void {
+  for (const p of props) {
+    if (p.kind === 'rug' || p.kind === 'corkboard' || p.kind === 'vault_frame' || p.pos.y - p.size.y / 2 > 0.35) continue;
+    shade.ring(p.pos.x, p.pos.z, p.size.x - 0.06, p.size.z - 0.06, WALK_Y + SHADE_LIFT, 0.65, 0.72, 0, true);
+  }
+}
+
+function shadeCity(shade: ContactShade): void {
+  for (const b of CITY_LAYOUT.enterableBuildings) {
+    shadeWalls(shade, b.walls);
+    shadeProps(shade, b.interiorProps);
+  }
+  for (const { bounds: b } of CITY_LAYOUT.decorativeBuildings) {
+    const [cx, cz, w, d] = [(b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, b.maxX - b.minX, b.maxZ - b.minZ];
+    const y = visualGroundY(cx, b.minZ - 0.5);
+    // Just outside the 0.1 m plinth every block stands on
+    shade.ring(cx, cz, w + 0.1, d + 0.1, y + SHADE_LIFT, 1.4, 0.72);
+    shade.skirt(cx, cz, w + 0.21, d + 0.21, y, 0.9, 0.45);
+  }
+  for (const p of CITY_LAYOUT.exteriorProps) {
+    const y = visualGroundY(p.pos.x, p.pos.z) + SHADE_LIFT;
+    if (p.kind === 'lamp' || p.kind === 'signal' || p.kind === 'bollard' || p.kind === 'palm') shade.disc(p.pos.x, p.pos.z, p.size.x / 2, y, 0.4, 0.75);
+    else shade.ring(p.pos.x, p.pos.z, p.size.x, p.size.z, y, p.kind === 'fence_van' ? 0.7 : 0.5, 0.7, p.yaw ?? 0, true);
+  }
 }
 
 /** Builds a fixture in a local frame shared by both batching helpers. */
@@ -947,7 +1022,7 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
     case 'rug': {
       const fy = WALK_Y + 0.02;
       const layer = (color: number, w: number, d: number, i: number): void => {
-        batch.ground(lib.overlay(lib.surface('wood', color, 1), 3 + i), x - w / 2, x + w / 2, z - d / 2, z + d / 2, fy + i * 0.003);
+        batch.ground(lib.overlay(lib.carpet(color), 3 + i), x - w / 2, x + w / 2, z - d / 2, z + d / 2, fy + i * 0.003);
       };
       layer(p.color, sx, sz, 0);
       layer(0xe0b06a, sx - 0.5, sz - 0.5, 1);
@@ -955,7 +1030,7 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
       for (let i = 0; i < 5; i++) {
         const geo = new THREE.CircleGeometry(0.5, 4);
         geo.rotateX(-Math.PI / 2);
-        batch.add(lib.overlay(lib.flat(i % 2 ? 0xe0b06a : 0x2f7f86, 1), 7), geo, x - sx / 2 + 1.1 + i * ((sx - 2.2) / 4), fy + 0.012, z, { cast: false });
+        batch.add(lib.overlay(lib.carpet(i % 2 ? 0xe0b06a : 0x2f7f86), 7), geo, x - sx / 2 + 1.1 + i * ((sx - 2.2) / 4), fy + 0.012, z, { cast: false });
       }
       for (const s of [-1, 1]) for (let i = 0; i < 26; i++) parts.box(0xf0dfbd, x + s * (sx / 2 + 0.06), WALK_Y + 0.02, z - sz / 2 + 0.08 + i * ((sz - 0.16) / 25), 0.12, 0.01, 0.03);
       break;
@@ -2992,7 +3067,7 @@ function buildDecorative(lib: MaterialLibrary, batch: GeometryBatch, b: Decorati
 /* Street furniture, beach, horizon                                    */
 /* ------------------------------------------------------------------ */
 
-/** Kerb cuts, bollards, ironwork and repairs that make the streets look used. Purely visual. */
+/** Kerb cuts, ironwork and repairs that make the streets look used. Purely visual. */
 function buildStreetDetail(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, rnd: Rng): void {
   const ramp = lib.surface('concrete', 0xc9beae, 0.95);
   const tactile = lib.overlay(lib.flat(0xe9a92a, 0.8), 3);
@@ -3052,14 +3127,6 @@ function buildStreetDetail(lib: MaterialLibrary, batch: GeometryBatch, parts: Pa
             const [bx, bz] = at(tx * (ns ? 1 : 0) + tz * (ns ? 0 : 1) + (i - 1.5) * 0.19, along + (k - 4) * 0.2);
             parts.cyl(0xd8981c, bx, WALK_Y + 0.02, bz, 0.03, 0.045, 0.016, 6);
           }
-          for (const e of [-1, 1]) {
-            const [bx, bz] = at(kerb + side * 0.55, along + e * 1.35);
-            if (!isClear(bx, bz, 0.05)) continue;
-            parts.cyl(0x2f3a3f, bx, 0.5, bz, 0.075, 0.085, 0.88, 12);
-            parts.sphere(0x2f3a3f, bx, 0.95, bz, 0.078, 1, 0.6, 1, 12);
-            parts.cyl(0xf2c23a, bx, 0.78, bz, 0.081, 0.081, 0.09, 12);
-            parts.cyl(0xf4f1e8, bx, 0.64, bz, 0.082, 0.082, 0.05, 12);
-          }
         }
       }
     }
@@ -3092,9 +3159,8 @@ function buildStreetProps(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
   const lampPool = lib.streetPool(0xffa850, 0.34);
 
   const lamp = (x: number, z: number, dx: number, dz: number): void => {
-    if (isRoad(x, z, 0.4)) return;
     batch.cyl(pole, x, 3.3, z, 0.08, 0.13, 6.6, 8);
-    batch.cyl(pole, x, 0.25, z, 0.22, 0.28, 0.4, 10);
+    batch.cyl(pole, x, 0.25, z, 0.19, 0.22, 0.4, 14);
     batch.box(pole, x + dx * 1.1, 6.55, z + dz * 1.1, dx ? 2.3 : 0.09, 0.09, dz ? 2.3 : 0.09);
     batch.box(pole, x + dx * 2.2, 6.5, z + dz * 2.2, dx ? 0.9 : 0.36, 0.14, dz ? 0.9 : 0.36);
     batch.box(lampHead, x + dx * 2.2, 6.41, z + dz * 2.2, dx ? 0.74 : 0.28, 0.05, dz ? 0.74 : 0.28, { cast: false });
@@ -3116,22 +3182,11 @@ function buildStreetProps(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
       }
     }
   };
-  for (const r of CITY_LAYOUT.roads) {
-    const ns = r.orientation === 'NS';
-    const a0 = ns ? r.minZ : r.minX;
-    const a1 = ns ? r.maxZ : r.maxX;
-    let flip = false;
-    for (let a = a0 + 11; a < a1 - 4; a += 23) {
-      flip = !flip;
-      if (ns) lamp(flip ? r.minX - 0.9 : r.maxX + 0.9, a, flip ? 1 : -1, 0);
-      else lamp(a, flip ? r.minZ - 0.9 : r.maxZ + 0.9, 0, flip ? 1 : -1);
-    }
-  }
+  for (const { pos, dir } of exteriorProps('lamp')) lamp(pos.x, pos.z, dir?.x ?? 0, dir?.z ?? 0);
+  for (const { pos, dir } of exteriorProps('signal')) signal(pos.x, pos.z, dir?.x ?? 0, dir?.z ?? 0);
   const ns = CITY_LAYOUT.roads.filter((r) => r.orientation === 'NS');
   const ew = CITY_LAYOUT.roads.filter((r) => r.orientation === 'EW');
   for (const v of ns) for (const e of ew) {
-    signal(v.maxX + 1, e.maxZ + 1, -1, 0);
-    signal(v.minX - 1, e.minZ - 1, 1, 0);
     // Hydrant and bin on opposite corners
     const hx = v.minX - 1.2;
     const hz = e.maxZ + 2.6;
@@ -3159,32 +3214,22 @@ function buildStreetProps(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
       }
     }
   };
-  for (const b of [...CITY_LAYOUT.enterableBuildings, ...CITY_LAYOUT.decorativeBuildings]) {
-    if (b.bounds.minZ > BEACH_Z - 10) continue;
-    const dir = 'doorFacing' in b ? b.doorFacing : DECOR_FACING[b.id] ?? 'S';
-    const f = facade(b.bounds, dir);
-    const v = DIR_VEC[dir];
-    for (const s of [-1, 1]) {
-      const o = s * Math.max(4.6, f.length * 0.32);
-      planter(f.x + v.x * 1.5 + (v.x === 0 ? o : 0), f.z + v.z * 1.5 + (v.x === 0 ? 0 : o), Math.min(4.6, f.length * 0.2), v.x === 0);
-    }
-  }
+  for (const { pos, size } of exteriorProps('planter')) planter(pos.x, pos.z, Math.max(size.x, size.z), size.x > size.z);
 
   // Benches facing the sea along the promenade
   const bench = (x: number, z: number, yaw: number): void => {
-    if (!isClear(x, z, 0.4)) return;
     parts.at(x, 0, z, yaw, () => {
       for (let k = 0; k < 3; k++) parts.box(0xa9713f, 0, 0.5, -0.16 + k * 0.16, 1.9, 0.05, 0.13);
       parts.box(0xa9713f, 0, 0.82, -0.26, 1.9, 0.3, 0.05, { rx: -0.12 });
       for (const s of [-1, 1]) parts.box(0x3a4146, s * 0.75, 0.28, 0, 0.08, 0.46, 0.5);
     });
   };
-  for (let x = -196; x <= 104; x += 20) bench(x, 131.6, 0);
-  // Promenade bollards and a low sea wall with gaps onto the sand
-  for (let x = WB.minX + 4; x < DOCK.minX - 2; x += 4) {
-    if (onBeachBuilding(x, 133.2, 0.8)) continue;
-    parts.cyl(0xe8dcc6, x, 0.4, 133.2, 0.13, 0.16, 0.7, 10);
-    parts.sphere(0xe8dcc6, x, 0.76, 133.2, 0.15, 1, 0.8, 1, 8);
+  for (const { pos, yaw } of exteriorProps('bench')) bench(pos.x, pos.z, yaw ?? 0);
+  // Low posts between promenade and sand, with gaps for the beach stairs
+  for (const { pos } of exteriorProps('bollard')) {
+    parts.cyl(0xe8dcc6, pos.x, 0.4, pos.z, 0.13, 0.16, 0.7, 16);
+    parts.sphere(0xe8dcc6, pos.x, 0.76, pos.z, 0.15, 1, 0.8, 1, 12);
+    parts.cyl(0x8d8272, pos.x, 0.64, pos.z, 0.142, 0.142, 0.03, 16);
   }
 
   // Agave, scrub, boulders and flower beds across lawns and desert lots
@@ -3195,6 +3240,7 @@ function buildStreetProps(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
     const kind = blockKind(x, z);
     if ((kind === 'pavers' && !onLawn) || isRoad(x, z, SIDEWALK_W) || !isClear(x, z, 1)) continue;
     if (PARKING.some((p) => inRect(p, x, z, 1))) continue;
+    if (CITY_LAYOUT.exteriorProps.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < 1 + Math.max(p.size.x, p.size.z) / 2)) continue;
     if ([...CITY_LAYOUT.enterableBuildings, ...CITY_LAYOUT.decorativeBuildings].some((b) => inRect(b.bounds, x, z, 5))) continue;
     const pick = rnd();
     if (kind === 'dirt' && !onLawn && pick < 0.3) saguaro(parts, x, z, 0.7 + rnd() * 0.5, rnd);
@@ -3576,12 +3622,12 @@ const PALM_H = 7.2;
 const PALM_LEAN = 0.95;
 
 function palmTrunkGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.17, 0.3, PALM_H, 9, 14);
+  const geo = new THREE.CylinderGeometry(0.16, 0.25, PALM_H, 14, 28);
   geo.translate(0, PALM_H / 2, 0);
   const pos = geo.getAttribute('position');
   for (let i = 0; i < pos.count; i++) {
     const t = pos.getY(i) / PALM_H;
-    const ring = 1 + (Math.round(t * 14) % 2) * 0.13;
+    const ring = 1 + (Math.round(t * 28) % 2) * 0.09;
     pos.setX(i, pos.getX(i) * ring + PALM_LEAN * t * t);
     pos.setZ(i, pos.getZ(i) * ring);
   }
@@ -3640,7 +3686,7 @@ class PalmGrove {
   private readonly s = new THREE.Vector3();
 
   constructor(lib: MaterialLibrary, rnd: Rng, places: Array<[number, number]>) {
-    for (const [x, z] of places) this.spots.push({ x, z, scale: 0.85 + rnd() * 0.4, yaw: rnd() * Math.PI * 2, phase: rnd() * 10 });
+    for (const [x, z] of places) this.spots.push({ x, z, scale: 0.85 + rnd() * 0.3, yaw: rnd() * Math.PI * 2, phase: rnd() * 10 });
     const n = this.spots.length;
     const trunks = new THREE.InstancedMesh(palmTrunkGeometry(), lib.surface('wood', 0xa9825b, 1), n);
     const leaf = lib.material('palm-leaf', () => new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 }));
@@ -3668,34 +3714,6 @@ class PalmGrove {
     });
     this.crowns.instanceMatrix.needsUpdate = true;
   }
-}
-
-/** Double row down the coast, alternating kerbs on the avenues, clusters on lawns and sand. */
-function cityPalms(rnd: Rng): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  const add = (x: number, z: number, pad = 0.4): void => {
-    if (isClear(x, z, pad) && !PARKING.some((p) => inRect(p, x, z))) out.push([x, z]);
-  };
-  for (let x = WB.minX + 6; x <= WB.maxX - 6; x += 13) {
-    add(x, 121.6);
-    add(x + 6.5, 104.6);
-  }
-  for (const r of CITY_LAYOUT.roads) {
-    if (r.id === 'coastal_blvd') continue;
-    const ns = r.orientation === 'NS';
-    const end = ns ? 100 : r.maxX;
-    let flip = r.id.length % 2 === 0;
-    for (let a = (ns ? r.minZ : r.minX) + 22; a < end; a += 25) {
-      flip = !flip;
-      const across = flip ? (ns ? r.minX : r.minZ) - 1.7 : (ns ? r.maxX : r.maxZ) + 1.7;
-      add(ns ? across : a, ns ? a : across);
-    }
-  }
-  for (let i = 0; i < 22; i++) {
-    const x = -196 + i * 13.6 + rnd() * 5;
-    if (Math.abs(x) > 12 && x < DOCK.minX - 4) add(x, 137 + rnd() * 9);
-  }
-  return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4599,7 +4617,8 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
     }
     case 'fence_premium': {
       // Appraiser's booth in the shade behind the arcade; local +Z is the customer side
-      group.position.y = WALK_Y;
+      const booth = nearestProp('fence_booth', spec.pos);
+      group.position.set(booth.pos.x, WALK_Y, booth.pos.z);
       const pb = new PartBuilder();
       const lb = new GeometryBatch();
       const cloth = [0x4a2a6b, 0xe9b949];
@@ -4655,20 +4674,23 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       const gold = lib.gold();
       const gb = new GeometryBatch();
       const chase = chaseMaterials(lib);
+      const pillar = nearestProp('casino_pillar', spec.pos);
+      const span = Math.abs(pillar.pos.x - spec.pos.x);
+      const pz = pillar.pos.z - spec.pos.z;
       for (const s of [-1, 1]) {
-        gb.box(lib.surface('marble', 0x3a1420, 0.35), s * 4.6, 0.35, 1.6, 1.2, 0.7, 1.2);
-        gb.cyl(gold, s * 4.6, 2.5, 1.6, 0.26, 0.34, 3.7, 18);
-        for (let i = 0; i < 6; i++) gb.add(chase[i % 3], new THREE.TorusGeometry(0.38, 0.045, 8, 22), s * 4.6, 0.95 + i * 0.58, 1.6, { rx: Math.PI / 2, cast: false });
+        gb.box(lib.surface('marble', 0x3a1420, 0.35), s * span, 0.35, pz, pillar.size.x, 0.7, pillar.size.z);
+        gb.cyl(gold, s * span, 2.5, pz, 0.26, 0.34, 3.7, 18);
+        for (let i = 0; i < 6; i++) gb.add(chase[i % 3], new THREE.TorusGeometry(0.38, 0.045, 8, 22), s * span, 0.95 + i * 0.58, pz, { rx: Math.PI / 2, cast: false });
       }
-      gb.add(gold, new THREE.TorusGeometry(4.6, 0.2, 10, 48, Math.PI), 0, 4.2, 1.6);
-      gb.add(lib.neon(0xffb52e, 3.4, 1.6), new THREE.TorusGeometry(4.2, 0.07, 8, 48, Math.PI), 0, 4.2, 1.6, { cast: false });
-      gb.add(lib.neon(0xff2f7a, 3.2, 1.4), new THREE.TorusGeometry(3.85, 0.06, 8, 48, Math.PI), 0, 4.2, 1.6, { cast: false });
+      gb.add(gold, new THREE.TorusGeometry(span, 0.2, 10, 48, Math.PI), 0, 4.2, pz);
+      gb.add(lib.neon(0xffb52e, 3.4, 1.6), new THREE.TorusGeometry(span - 0.4, 0.07, 8, 48, Math.PI), 0, 4.2, pz, { cast: false });
+      gb.add(lib.neon(0xff2f7a, 3.2, 1.4), new THREE.TorusGeometry(span - 0.75, 0.06, 8, 48, Math.PI), 0, 4.2, pz, { cast: false });
       for (let i = 0; i <= 18; i++) {
         const a = (i / 18) * Math.PI;
-        gb.add(chase[i % 3], new THREE.SphereGeometry(0.13, 10, 8), Math.cos(a) * 4.95, 4.2 + Math.sin(a) * 4.95, 1.6, { cast: false });
+        gb.add(chase[i % 3], new THREE.SphereGeometry(0.13, 10, 8), Math.cos(a) * (span + 0.35), 4.2 + Math.sin(a) * (span + 0.35), pz, { cast: false });
       }
-      gb.add(lib.sign('CASINO', { width: 5.4, height: 1.25, ...ENTERABLE_SIGNS.casino_hall }), new THREE.PlaneGeometry(5.4, 1.25), 0, 5.4, 1.5, { ry: Math.PI, keepUv: true, cast: false });
-      gb.box(lib.flat(0x24080f, 0.6), 0, 5.4, 1.6, 5.6, 1.45, 0.14);
+      gb.add(lib.sign('CASINO', { width: 5.4, height: 1.25, ...ENTERABLE_SIGNS.casino_hall }), new THREE.PlaneGeometry(5.4, 1.25), 0, 5.4, pz - 0.1, { ry: Math.PI, keepUv: true, cast: false });
+      gb.box(lib.flat(0x24080f, 0.6), 0, 5.4, pz, 5.6, 1.45, 0.14);
       gb.build(group);
       const pulse = floorRing(0xffc04a, 3.1);
       group.add(pulse.mesh);
@@ -4975,8 +4997,9 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       break;
     }
     case 'fence': {
-      group.position.y = WALK_Y;
-      group.rotation.y = -0.12;
+      const van = nearestProp('fence_van', spec.pos);
+      group.position.set(van.pos.x, WALK_Y, van.pos.z);
+      group.rotation.y = van.yaw ?? 0;
       // Local +X is the cab, -X the open cargo doors
       const pb = new PartBuilder();
       const paint = 0x39424a;
@@ -5031,7 +5054,8 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       // Local +Z faces back into the city; the west gate straddles an east-west boulevard
       if (Math.abs(spec.pos.x) > Math.abs(spec.pos.z)) group.rotation.y = spec.pos.x < 0 ? Math.PI / 2 : -Math.PI / 2;
       const pb = new PartBuilder();
-      const W = 9.4;
+      const pylon = nearestProp('gate_pylon', spec.pos);
+      const W = Math.hypot(pylon.pos.x - spec.pos.x, pylon.pos.z - spec.pos.z);
       const H = 7.4;
       for (const s of [-1, 1]) {
         pb.box(0xd9d2c4, s * W, 0.5, 0, 1.5, 1, 1.5);
@@ -5902,6 +5926,9 @@ export class CityVisuals {
     buildDesert(lib, batch, parts, rnd);
     this.wheel = buildBeach(lib, batch, parts, rnd, halos);
     batch.build(this.cityGroup, CELL);
+    const shade = new ContactShade();
+    shadeCity(shade);
+    shade.build(this.cityGroup, lib);
     parts.buildInto(this.cityGroup, lib.painted(0.8, 0.02), CELL);
     this.cityGroup.add(this.wheel);
 
@@ -5925,7 +5952,7 @@ export class CityVisuals {
       this.cityGroup.add(m);
     }
 
-    this.palms = new PalmGrove(lib, rnd, cityPalms(rnd));
+    this.palms = new PalmGrove(lib, rnd, exteriorProps('palm').map(({ pos }) => [pos.x, pos.z]));
     this.drums = new WasherDrums(lib, CITY_LAYOUT.enterableBuildings.flatMap((b) => b.interiorProps));
     this.ocean = createOcean(lib, sunDir);
     this.cityGroup.add(this.palms.group, this.drums.mesh, this.ocean.mesh, this.ocean.swash, createHalos(lib, halos));
@@ -6013,6 +6040,12 @@ export class CityVisuals {
       if (prop) rack = new GearRack(lib, prop);
     }
     batch.build(this.homeGroup);
+    const shade = new ContactShade();
+    for (const b of HOME_LAYOUT.enterableBuildings) {
+      shadeWalls(shade, b.walls);
+      shadeProps(shade, b.interiorProps);
+    }
+    shade.build(this.homeGroup, lib);
     parts.buildInto(this.homeGroup, lib.painted(0.8, 0.02));
     if (rack) this.homeGroup.add(rack.group);
     return rack;
@@ -6028,6 +6061,12 @@ export class CityVisuals {
       this.casinoGroup.add(roof);
     }
     batch.build(this.casinoGroup);
+    const shade = new ContactShade();
+    for (const b of CASINO_LAYOUT.enterableBuildings) {
+      shadeWalls(shade, b.walls);
+      shadeProps(shade, b.interiorProps);
+    }
+    shade.build(this.casinoGroup, lib);
     parts.buildInto(this.casinoGroup, lib.painted(0.55, 0.12));
   }
 

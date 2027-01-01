@@ -2,9 +2,9 @@ import { CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS
   DEFAULT_SETTINGS, SHOP_CATALOG, type GameSettings, type MapId, type GameEvent, type GameSnapshot, type IGameSimulation,
   type CasinoGameKind, type RouletteBetType, type PlayingCard, type WeaponId, type BusinessId, type InputState, type PlayerState, type ShopItemSpec, type Vec3, type WeaponRuntimeState } from '../types/contracts';
 import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../world/cityLayout';
-import { clamp, direction, distance, elevated, forward, hasClearPath, hasLineOfSight, inCone, offset, PLAYER_RADIUS,
-  raycastAABB, resolveCircleAABB, right, wrap } from '../engine/physics';
-import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
+import { clamp, direction, distance, elevated, forward, hasClearPath, hasLineOfSight, inCone, moveCircleSubstepped, NPC_RADIUS, offset, PLAYER_RADIUS,
+  raycastAABB, resolveCircleAABB, right, separateCircle, wrap } from '../engine/physics';
+import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, setDriver, type GlassImpact } from '../engine/vehiclePhysics';
 import { casinoCeilings, homeCeilings, cityCeilings, eye, updateCamera } from '../engine/cameraRig';
 import { updateRaiders, recoverHaul, damagePlayer, makeNpc, PoliceAI } from './policeAI';
 import { enterCasinoStation, HeistSystems, makeNode, newCasino, updateRank, readSave, saveGame, toast, weighBag, type RaidRuntime, type SaveData } from './heistSystems';
@@ -24,7 +24,7 @@ function settingsPatch(base: GameSettings, patch: Partial<GameSettings>): GameSe
   for (const key of ['cameraShake', 'reduceMotion'] as const) {
     if (typeof patch[key] === 'boolean') settings[key] = patch[key];
   }
-  if (patch.graphicsQuality === 'high' || patch.graphicsQuality === 'standard')
+  if (patch.graphicsQuality === 'ultra' || patch.graphicsQuality === 'high' || patch.graphicsQuality === 'standard')
     settings.graphicsQuality = patch.graphicsQuality;
   return settings;
 }
@@ -183,6 +183,15 @@ export class GameSimulation implements IGameSimulation {
     const id = HOME_LAYOUT.barricadeSpec.id;
     if (!raid.barricadeTier || raid.barricadeHp <= 0) this.open.add(id);
     else this.open.delete(id);
+    const p = this.s.player;
+    for (const { upgradeId } of HOME_LAYOUT.dynamicProps) {
+      const visible = upgradeId === 'home_safe' ? p.hasHomeSafe && !p.hasHomeSafeMk2 :
+        upgradeId === 'home_safe_mk2' ? p.hasHomeSafeMk2 :
+        p.upgrades.includes(upgradeId) || (upgradeId === 'auto_turret' && raid.hasTurret);
+      const key = 'upgrade:' + upgradeId;
+      if (visible) this.open.delete(key);
+      else this.open.add(key);
+    }
   }
 
   private bindWorld(containers: SaveData['containers'] = []) {
@@ -346,8 +355,8 @@ export class GameSimulation implements IGameSimulation {
         const raid = this.s.raid;
         raid.barricadeTier = id === 'barricade_wood' ? 1 : 2;
         raid.barricadeHp = raid.barricadeMaxHp = raid.barricadeTier === 1 ? 180 : 520;
-        this.syncGate();
       }
+      this.syncGate();
       if (item.category === 'business') p.ownedBusinesses.push(id as BusinessId);
       if (item.category === 'vehicle') applyTuning(this.getaway(), p.carTuning);
     }
@@ -883,12 +892,14 @@ export class GameSimulation implements IGameSimulation {
 
   private move(input: InputState, dt: number) {
     const p = this.s.player, car = this.getaway();
-    const boxes = this.s.currentMap === 'home' ? playerHomeBoxes : this.boxes;
+    // The owner can walk through the gate, but it is never a jump platform.
+    const walkThroughGate = this.s.currentMap === 'home' && p.grounded && !input.jump && !this.s.raid.active;
+    const boxes = walkThroughGate ? playerHomeBoxes : this.boxes;
     const canEnter = () => !!car && distance(car.pos, p.pos) <= 3.5 &&
       hasClearPath(eye(p), elevated(car.pos, 1), boxes, this.open);
     if (input.vehicleTogglePressed) {
       if (p.inVehicleId) {
-        const exit = findSafeExitPosition(car, boxes, this.open);
+        const exit = findSafeExitPosition(car, this.boxes, this.open, this.s.vehicles);
         if (exit) {
           p.pos = exit;
           p.inVehicleId = null;
@@ -906,7 +917,7 @@ export class GameSimulation implements IGameSimulation {
       }
     }
     if (p.inVehicleId) {
-      const damage = driveVehicle(car, input, dt, boxes, this.open, impact => this.shatter(impact, 'getaway'));
+      const damage = driveVehicle(car, input, dt, boxes, this.open, impact => this.shatter(impact, 'getaway'), this.police.onVehicleMove);
       if (damage) damagePlayer(p, damage, 'crash', this.events);
       p.pos = { ...car.pos };
       p.yaw = car.yaw;
@@ -933,15 +944,34 @@ export class GameSimulation implements IGameSimulation {
       this.jumpHeld = input.jump;
       p.vel.y -= dt * 19;
       const next = offset(p.pos, p.vel, dt);
-      let floor = 0;
+      const headHeight = p.isCrouching ? 1.25 : 1.8;
+      const layout = this.s.currentMap === 'home' ? HOME_LAYOUT : this.s.currentMap === 'casino' ? CASINO_LAYOUT : CITY_LAYOUT;
+      let floor = 0, ceiling = Infinity;
+      for (const b of layout.enterableBuildings) {
+        if (next.x >= b.bounds.minX - PLAYER_RADIUS && next.x <= b.bounds.maxX + PLAYER_RADIUS &&
+            next.z >= b.bounds.minZ - PLAYER_RADIUS && next.z <= b.bounds.maxZ + PLAYER_RADIUS)
+          ceiling = Math.min(ceiling, b.height - 0.15);
+      }
       for (const b of boxes) {
-        if (b.tag === 'prop' && p.pos.y >= b.maxY && next.x >= b.minX - PLAYER_RADIUS &&
-            next.x <= b.maxX + PLAYER_RADIUS && next.z >= b.minZ - PLAYER_RADIUS && next.z <= b.maxZ + PLAYER_RADIUS)
-          floor = Math.max(floor, b.maxY);
+        if (b.tag !== 'prop' || (b.dynamicId && this.open.has(b.dynamicId)) ||
+            (next.x - clamp(next.x, b.minX, b.maxX)) ** 2 +
+            (next.z - clamp(next.z, b.minZ, b.maxZ)) ** 2 >= PLAYER_RADIUS ** 2) continue;
+        if (p.pos.y >= b.maxY && b.maxY + headHeight <= ceiling) floor = Math.max(floor, b.maxY);
+        if (p.pos.y + headHeight <= b.minY) ceiling = Math.min(ceiling, b.minY);
+      }
+      if (next.y + headHeight > ceiling) {
+        next.y = ceiling - headHeight;
+        p.vel.y = Math.min(0, p.vel.y);
       }
       p.grounded = next.y <= floor;
       if (p.grounded) { next.y = floor; p.vel.y = 0; }
-      const resolved = resolveCircleAABB(next, PLAYER_RADIUS, p.isCrouching ? 1.25 : 1.8, boxes, this.open);
+      const moved = moveCircleSubstepped(p.pos, next, PLAYER_RADIUS, headHeight, boxes, this.open);
+      let separated = resolveCircleVehicles(moved, PLAYER_RADIUS, this.s.vehicles);
+      if (this.s.phase !== 'casino') for (const n of this.s.npcs) {
+        if (n.alive && !n.seatedInVehicleId) separated = separateCircle(separated, n.pos, PLAYER_RADIUS + NPC_RADIUS);
+      }
+      const resolved = separated === moved ? resolveCircleAABB(moved, PLAYER_RADIUS, headHeight, boxes, this.open) :
+        moveCircleSubstepped(moved, separated, PLAYER_RADIUS, headHeight, boxes, this.open);
       p.moveSpeedRatio = Math.min(1, distance(resolved, p.pos) / (8.6 * dt));
       p.pos = resolved;
     }

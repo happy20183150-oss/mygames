@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS,
-  SHOP_CATALOG, type GameEvent, type GameSnapshot, type InputState, type Vec3 } from '../src/types/contracts';
+  SHOP_CATALOG, type AABB, type GameEvent, type GameSnapshot, type InputState, type Vec3 } from '../src/types/contracts';
 import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../src/world/cityLayout';
-import { distance, elevated, forward, hasLineOfSight, offset, rayIntersectsSmoke, raycastAABB, resolveCircleAABB, yawTo } from '../src/engine/physics';
-import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
+import { distance, elevated, forward, hasLineOfSight, moveCircleSubstepped, offset, rayIntersectsSmoke, raycastAABB, resolveCircleAABB, yawTo } from '../src/engine/physics';
+import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
 import { eye, updateCamera } from '../src/engine/cameraRig';
 import { createGameSimulation, createInitialWorld, GameSimulation } from '../src/simulation/gameSimulation';
 import { readSave, updateRank } from '../src/simulation/heistSystems';
@@ -93,6 +93,206 @@ describe('world physics', () => {
     expect(s.camera.shake).toBeGreaterThan(0);
     run(g, 1, { forward: 1 });
     expect(p.pos.z).toBeLessThan(-124);
+  });
+});
+
+describe('continuous collision and contact resolution', () => {
+  const wall: AABB = { minX: -5, maxX: 5, minZ: -0.45, maxZ: 0, minY: 0, maxY: 5, tag: 'wall' };
+
+  it.each(['wall', 'glass', 'back_door', 'vault_door', 'building', 'boundary'] as const)(
+    'sweeps a fast circle against a thin %s and respects openings', tag => {
+      const solids = [{ ...wall, tag, dynamicId: 'opening', minZ: -0.01 }];
+      const start = pos(0, 2), end = pos(0, -2);
+      expect(moveCircleSubstepped(start, end, 0.04, 1.8, solids, closed, 5).z).toBeCloseTo(0.04);
+      expect(moveCircleSubstepped(start, end, 0.39, 1.8, solids, new Set(['opening'])).z).toBeCloseTo(-2);
+    });
+
+  it('slides into a tight corner without changing sides or jittering', () => {
+    const side = { ...wall, minX: -0.45, maxX: 0, minZ: -1, maxZ: 5 };
+    const corner = [wall, side];
+    let at = pos(4, 3);
+    for (let i = 0; i < 10; i++) {
+      at = moveCircleSubstepped(at, pos(-6, -8), 0.39, 1.8, corner, closed);
+      expect(at.x).toBeCloseTo(0.39);
+      expect(at.z).toBeCloseTo(0.39);
+    }
+  });
+
+  it.each(['getaway', 'police', 'civilian'] as const)('blocks walking into a parked %s and a moving bumper', kind => {
+    const { s, p, g } = scenario(pos(0, 24));
+    const car = makeVehicle('test', kind, { pos: pos(0, 20), yaw: 0 });
+    s.npcs = [];
+    s.vehicles = [car];
+    run(g, 0.75, { forward: 1, sprint: true });
+    expect(p.pos.z).toBeCloseTo(car.pos.z + 2.62);
+    car.speed = -6;
+    frame(g, { forward: 1 });
+    expect(p.pos.z).toBeGreaterThan(22.7);
+    expect(p.pos.z - car.pos.z).toBeCloseTo(2.62);
+    expect(p.hp).toBe(100);
+  });
+
+  it('prevents exiting into another hull and resolves a disc seam without losing height', () => {
+    const car = makeVehicle('car', 'getaway', { pos: pos(0, 0), yaw: 0 });
+    const neighbor = makeVehicle('other', 'police', { pos: pos(-2.5, 0), yaw: 0 });
+    expect(findSafeExitPosition(car, [], closed, [car, neighbor])).toEqual(pos(1.9, 0));
+    const center = pos(0, 0.575, 0.2);
+    const out = resolveCircleVehicles(center, 0.39, [car]);
+    expect(out.y).toBe(center.y);
+    for (const z of [-1.15, 0, 1.15]) expect(distance(out, pos(0, z))).toBeGreaterThanOrEqual(1.47 - 1e-8);
+    expect(resolveCircleVehicles(center, 0.39, [car], car.id)).toEqual(center);
+  });
+
+  it.each(['fence_van','fence_booth','palm','lamp','bench','casino_pillar','signal','bollard','planter','gate_pylon'])(
+    'stops a sprint at the face of a %s', kind => {
+      const prop = CITY_LAYOUT.exteriorProps.find(v => v.kind === kind)!;
+      const face = prop.pos.z + prop.size.z / 2;
+      const { g, p, s } = scenario(pos(prop.pos.x, face + 1.2));
+      // The extraction zone overlaps the pylons and would unload the city.
+      s.nodes = s.nodes.filter(n => n.type !== 'extract_gate');
+      run(g, 0.55, { forward: 1, sprint: true });
+      expect(p.pos.z).toBeCloseTo(face + 0.39);
+    });
+
+  it.each(HOME_LAYOUT.dynamicProps)('activates $upgradeId on purchase and on reload', prop => {
+    mockStorage();
+    const safe = prop.upgradeId.startsWith('home_safe');
+    const x = (prop.minX + prop.maxX) / 2, z = (prop.minZ + prop.maxZ) / 2;
+    const start = safe ? pos(prop.maxX + 1.2, z) : pos(x, prop.maxZ + 1.2);
+    const { g, p, s } = scenario(start, safe ? Math.PI / 2 : 0, false, 'home');
+    const gap = (at: Vec3) => safe ? at.x - prop.maxX : at.z - prop.maxZ;
+    run(g, 0.3, { forward: 1 });
+    expect(gap(p.pos)).toBeLessThan(0);
+    p.pos = { ...start };
+    p.cash = 50000;
+    s.phase = 'shop';
+    if (prop.upgradeId === 'home_safe_mk2') expect(g.buyItem('home_safe').ok).toBe(true);
+    expect(g.buyItem(prop.upgradeId).ok).toBe(true);
+    g.closeShop();
+    const restored = new GameSimulation();
+    restored.continueGame();
+    for (const game of [g, restored]) {
+      run(game, 0.4, { forward: 1 });
+      expect(gap(game.getSnapshot().player.pos)).toBeCloseTo(0.39);
+    }
+  });
+
+  it.each(['police','clerk','civilian'] as const)('keeps the player outside a live %s, including when tied', role => {
+    const { s, p, g } = scenario(pos(0, 22));
+    const actor = s.npcs[0];
+    Object.assign(actor, { role, pos: pos(0, 20), suppressedRemaining: 10 });
+    s.npcs = [actor];
+    run(g, 0.5, { forward: 1 });
+    expect(p.pos.z).toBeCloseTo(20.73);
+    actor.tied = true;
+    run(g, 0.5, { forward: 1 });
+    expect(distance(actor.pos, p.pos)).toBeCloseTo(0.73);
+    actor.alive = false;
+    run(g, 0.5, { forward: 1 });
+    expect(p.pos.z).toBeLessThan(20);
+  });
+
+  it('separates coincident NPCs and keeps a parked car solid to them', () => {
+    const { s, g } = scenario(pos(6, 20));
+    const car = s.vehicles[0];
+    Object.assign(car, { pos: pos(0, 20), yaw: 0 });
+    s.npcs = s.npcs.slice(0, 2);
+    for (const n of s.npcs) n.pos = pos(0, 22.4);
+    frame(g);
+    expect(distance(s.npcs[0].pos, s.npcs[1].pos)).toBeGreaterThanOrEqual(0.66 - 1e-6);
+    for (const n of s.npcs) expect(resolveCircleVehicles(n.pos, 0.34, [car])).toEqual(n.pos);
+  });
+
+  it('stops a boosted 44 m/s supercar at a 0.45 m partition even on a long frame', () => {
+    const car = makeVehicle('fast', 'getaway', { pos: pos(0, 5), yaw: 0 });
+    car.speed = 44;
+    car.tuning.isSupercar = true;
+    driveVehicle(car, { ...idle, forward: 1, sprint: true }, 0.25, [wall], closed);
+    expect(car.boosting).toBe(true);
+    expect(car.pos.z).toBeGreaterThanOrEqual(2.23 - 1e-8);
+    expect(car.hp).toBeLessThan(car.maxHp);
+  });
+
+  it.each([true, false])('transfers overlap away from a car pinned to a building, pinned first %s', first => {
+    const pinned = makeVehicle('pinned', 'getaway', { pos: pos(0, 2.23), yaw: 0 });
+    const ram = makeVehicle('ram', 'police', { pos: pos(0, 5.9), yaw: 0 });
+    ram.speed = 20;
+    resolveVehicleCollisions(first ? [pinned, ram] : [ram, pinned], [{ ...wall, tag: 'building' }], closed);
+    expect(pinned.pos.z).toBeCloseTo(2.23);
+    expect(ram.pos.z - pinned.pos.z).toBeCloseTo(4.46);
+  });
+
+  it('resolves a boosted broadside before the nose can tunnel past a pinned cruiser', () => {
+    const { s, p, g } = scenario(pos(-84.9, 52), Math.PI / 2);
+    const car = s.vehicles[0];
+    const cruiser = makeVehicle('patrol', 'police', { pos: pos(-88.67, 52), yaw: 0 });
+    s.vehicles.push(cruiser);
+    Object.assign(car, { pos: { ...p.pos }, yaw: p.yaw, speed: 44 });
+    applyTuning(car, { ...p.carTuning, isSupercar: true, hasChassis: true });
+    frame(g, { vehicleTogglePressed: true, forward: 1, sprint: true });
+    expect(cruiser.hp).toBeLessThan(cruiser.maxHp);
+    expect(cruiser.pos.x).toBeGreaterThanOrEqual(-88.67 - 1e-6);
+    expect(car.pos.x - cruiser.pos.x).toBeGreaterThanOrEqual(3.31 - 1e-6);
+  });
+
+  it('rejects a turn that buries the bumper in a wall', () => {
+    const car = makeVehicle('turn', 'getaway', { pos: pos(0, 1.08), yaw: Math.PI / 2 });
+    car.speed = 3.5;
+    car.steerAngle = 0.56;
+    driveVehicle(car, { ...idle, right: 1, forward: 1 }, 0.05, [wall], closed);
+    expect(car.yaw).toBeCloseTo(Math.PI / 2);
+    expect(car.pos.z).toBeCloseTo(1.08);
+  });
+
+  it('blocks sprint jumps at a door jamb, a live barricade and a ceiling', () => {
+    const { s, p, g } = scenario(pos(-8.6, 6), 0, false, 'home');
+    run(g, 0.55, { forward: 1, jump: true, sprint: true });
+    expect(p.pos.z).toBeCloseTo(4.64);
+    p.pos = pos(-6, 1);
+    p.vel.y = 80;
+    frame(g);
+    expect(p.pos.y + 1.8).toBeCloseTo(4.4 - 0.15);
+    expect(p.vel.y).toBe(0);
+    Object.assign(p, { pos: pos(-6.5, 3), yaw: Math.PI, grounded: true, cash: 5000 });
+    s.phase = 'shop';
+    expect(g.buyItem('barricade_wood').ok).toBe(true);
+    g.closeShop();
+    run(g, 0.8, { forward: 1, sprint: true, jump: true });
+    expect(p.pos.z).toBeCloseTo(HOME_LAYOUT.barricadeSpec.minZ - 0.39);
+    expect(p.pos.y).toBe(0);
+  });
+
+  it('limits crash damage to one proportional hit per 0.45 seconds and stops a pinned pedestrian', () => {
+    const { s, p, g } = scenario(pos(-93, 68));
+    const car = s.vehicles[0];
+    Object.assign(car, { pos: pos(-93, 70.8), yaw: 0, speed: 17 });
+    const hits = () => frame(g).filter(e => e.type === 'player_damaged' && e.source === 'crash');
+    expect(hits()).toMatchObject([{ amount: 25 }]);
+    for (let i = 0; i < 8; i++) {
+      car.speed = 17;
+      expect(hits()).toHaveLength(0);
+    }
+    car.speed = 17;
+    expect(hits()).toMatchObject([{ amount: 25 }]);
+    expect(p.hp).toBe(50);
+    expect(p.pos.z).toBeGreaterThanOrEqual(62.64 - 1e-6);
+    expect(car.pos.z - p.pos.z).toBeGreaterThanOrEqual(2.62 - 1e-6);
+  });
+
+  it('damages a rammed officer once per impact and skips seated officers', () => {
+    const { s, p, g } = scenario(pos(0, 20));
+    const car = s.vehicles[0], officer = s.npcs[0];
+    Object.assign(car, { pos: { ...p.pos }, yaw: 0, speed: 10.25 });
+    Object.assign(officer, { role: 'police', pos: pos(0, 17.2), hp: 130, suppressedRemaining: 10 });
+    s.npcs = [officer];
+    frame(g, { vehicleTogglePressed: true });
+    expect(officer.hp).toBe(60);
+    expect(officer.pos.z).toBeLessThan(17.2);
+    expect(p.wantedLevel).toBeGreaterThanOrEqual(2);
+    officer.seatedInVehicleId = car.id;
+    frame(g);
+    expect(officer.hp).toBe(60);
+    expect(officer.pos).toEqual(car.pos);
   });
 });
 
@@ -974,9 +1174,10 @@ describe('stealth and surveillance', () => {
     const cam = s.cameras[0], cop = s.npcs.find(n => n.id === 'cop_foot_pawn')!;
     s.npcs = [cop];
     s.cameras = [cam];
-    cam.pos = pos(0, 10, 3.4);
+    // Keep the smoke sightline clear of the streetlamp at (0, 12.1).
+    cam.pos = pos(1, 10, 3.4);
     cam.fovHalfAngle = Math.PI;
-    cop.pos = pos(0, 10);
+    cop.pos = pos(1, 10);
     cop.yaw = Math.PI;
     p.smokeCount = 1;
     expect(frame(g, { smokePressed: true, maskTogglePressed: true })).toContainEqual(
@@ -1140,11 +1341,14 @@ describe('career and preferences', () => {
     frame(g, { firePressed: true });
     expect(g.getCameraState().shake).toBeGreaterThan(0);
     g.updateSettings({ mouseSensitivity: 99, masterVolume: -9, fov: 100, cameraShake: false, reduceMotion: true });
-    expect(g.getSettings().graphicsQuality).toBe('high');
-    g.updateSettings({ graphicsQuality: 'standard' });
-    g.updateSettings({ graphicsQuality: 'ultra' as never });
+    expect(g.getSettings().graphicsQuality).toBe('ultra');
+    for (const graphicsQuality of ['high', 'standard', 'ultra'] as const) {
+      g.updateSettings({ graphicsQuality });
+      expect(new GameSimulation().getSettings().graphicsQuality).toBe(graphicsQuality);
+    }
+    g.updateSettings({ graphicsQuality: 'potato' as never });
     const settings = { mouseSensitivity: 2.5, masterVolume: 0, fov: 80, cameraShake: false, reduceMotion: true,
-      graphicsQuality: 'standard' };
+      graphicsQuality: 'ultra' };
     expect(JSON.parse(store.get('rob-run.settings.v2')!)).toEqual(settings);
     expect(g.getCameraState()).toMatchObject({ fov: 80, shake: 0 });
     const another = new GameSimulation();
@@ -1156,8 +1360,8 @@ describe('career and preferences', () => {
     expect(new GameSimulation().getSettings()).toEqual(settings);
     another.updateSettings({ graphicsQuality: 'high' });
     expect(new GameSimulation().getSettings().graphicsQuality).toBe('high');
-    store.set('rob-run.settings.v2', JSON.stringify({ graphicsQuality: 'ultra' }));
-    expect(new GameSimulation().getSettings().graphicsQuality).toBe('high');
+    store.set('rob-run.settings.v2', JSON.stringify({ graphicsQuality: 'potato' }));
+    expect(new GameSimulation().getSettings().graphicsQuality).toBe('ultra');
   });
 
   it('softens camera extension and clamps the spring below the safehouse ceiling', () => {

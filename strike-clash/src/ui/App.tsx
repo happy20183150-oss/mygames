@@ -16,7 +16,10 @@ import { SquadView } from './SquadView';
 import { MarketClubView } from './MarketClubView';
 import { WorldRecordsView } from './WorldRecordsView';
 import { money, phaseLabel } from './careerCommon';
+import { TitleScreen } from './TitleScreen';
+import { StoryScreen } from './StoryScreen';
 import '../styles/career.css';
+import '../styles/cinema.css';
 
 const tabs = [
   [Shield, 'クラブ経営'],
@@ -32,6 +35,9 @@ const labTabs = [
   [BookOpen, '競技・キャラ図鑑'],
 ] as const;
 export function App({ engine, career }: { engine: SportEngineApi; career: CareerEngineApi }) {
+  const [screen, setScreen] = useState<'title' | 'story' | 'app'>('title');
+  const [hasEnteredApp, setHasEnteredApp] = useState(false);
+  const [storyReplay, setStoryReplay] = useState(false);
   const [state, setState] = useState(() => career.getState());
   const [feedback, notify] = useState<CareerActionResult>();
   const [official, setOfficial] = useState<PendingCareerMatch>();
@@ -149,12 +155,62 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
     });
     begin();
   }
+  function showTitle() {
+    navigate(official ? 0 : tab);
+    notify(undefined);
+    setScreen('title');
+  }
+  function openStory(replay: boolean) {
+    notify(undefined);
+    setStoryReplay(replay);
+    setScreen('story');
+    window.scrollTo(0, 0);
+  }
+  function enterApp(destination: number) {
+    setState(career.getState());
+    setHasEnteredApp(true);
+    setScreen('app');
+    navigate(destination);
+  }
+  function startCareer(options?: Parameters<CareerEngineApi['newCareer']>[0]) {
+    if (options) career.newCareer(options);
+    else career.newCareer();
+    enterApp(0);
+  }
+  if (screen === 'title') {
+    return (
+      <TitleScreen
+        canResume={hasEnteredApp}
+        onResume={() => enterApp(tab)}
+        onContinue={(json) => {
+          const result = career.importSave(json);
+          if (result.ok) enterApp(0);
+          return result;
+        }}
+        onNew={() => openStory(false)}
+        onQuickStart={() => startCareer()}
+        onSandbox={() => {
+          setLabTab(0);
+          enterApp(4);
+        }}
+      />
+    );
+  }
+  if (screen === 'story') {
+    return (
+      <StoryScreen
+        replay={storyReplay}
+        onExit={() => (storyReplay ? enterApp(tab) : showTitle())}
+        onStart={startCareer}
+      />
+    );
+  }
   const lab = { engine, draft, edit, watch };
   return (
     <>
       <header>
         <div className="shell navbar">
-          <div className="brand">
+          <button className="brand" onClick={showTitle} title="タイトル画面へ">
             <svg viewBox="0 0 50 42" aria-hidden="true">
               <path fill="#22d3ee" d="M10 4H47L39 13H26L22 18H42L19 41L25 26H4L18 11H5Z" />
               <path fill="#fff" d="M0 16H11L6 22H0ZM1 30H19L15 36H6Z" />
@@ -162,7 +218,7 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
             <span>
               STRIKE <em>CLASH</em>
             </span>
-          </div>
+          </button>
           <nav aria-label="メインナビゲーション">
             {tabs.map(([Icon, label], i) => (
               <button key={label} aria-current={tab === i ? 'page' : undefined} onClick={() => navigate(i)}>
@@ -184,6 +240,8 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
             runRound={runRound}
             startOfficial={startOfficial}
             openSquad={() => navigate(1)}
+            showTitle={showTitle}
+            replayStory={() => openStory(true)}
           />
         )}
         {tab === 1 && <SquadView {...management} />}

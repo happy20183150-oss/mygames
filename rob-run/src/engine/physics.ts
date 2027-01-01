@@ -17,38 +17,91 @@ export const direction = (a: Vec3, b: Vec3): Vec3 => {
 };
 
 export const PLAYER_RADIUS = 0.39;
+export const NPC_RADIUS = 0.34;
+
+export function separateCircle(pos: Vec3, other: Vec3, gap: number, share = 1): Vec3 {
+  const dx = pos.x - other.x, dz = pos.z - other.z;
+  if (dx*dx + dz*dz >= gap*gap - 1e-10 || Math.abs(pos.y - other.y) >= 1.8) return pos;
+  const d = Math.hypot(dx, dz), push = (gap - d) * share;
+  return { x: pos.x + (d ? dx / d : 1) * push, y: pos.y, z: pos.z + (d ? dz / d : 0) * push };
+}
+
 export type OpenDoors = ReadonlySet<string>;
+
+// Static geometry is immutable. Cache each 12 m tile with a 6 m apron so
+// local sweeps and projections need just one lookup, even across a tile edge.
+// Door/upgrade state is still evaluated on every contact.
+const tiles = new WeakMap<readonly AABB[], Map<string, AABB[]>>();
+export function localSolids(boxes: readonly AABB[], x: number, z: number, reach: number): readonly AABB[] {
+  if (boxes.length < 64 || reach > 6) return boxes;
+  let grid = tiles.get(boxes);
+  if (!grid) {
+    grid = new Map();
+    tiles.set(boxes, grid);
+  }
+  const left = Math.floor(x / 12) * 12, top = Math.floor(z / 12) * 12;
+  const key = left + ',' + top;
+  let tile = grid.get(key);
+  if (!tile) {
+    tile = boxes.filter(b => b.minX <= left + 18 && b.maxX >= left - 6 && b.minZ <= top + 18 && b.maxZ >= top - 6);
+    grid.set(key, tile);
+  }
+  return tile;
+}
 
 /** Project a moved circle out of solids. Only the penetrating normal component
  * is removed, so the remaining tangential motion slides along the surface. */
 export function resolveCircleAABB(pos: Vec3, radius: number, height: number,
                                   boxes: readonly AABB[], open: OpenDoors): Vec3 {
   let { x, y, z } = pos;
-  for (let pass = 0; pass < 5; pass++) {
-    let changed = false;
-    for (const b of boxes) {
-      if (b.minY >= y + height || b.maxY <= y || (b.dynamicId && open.has(b.dynamicId)) ||
-          x <= b.minX - radius || x >= b.maxX + radius ||
-          z <= b.minZ - radius || z >= b.maxZ + radius) continue;
+  for (let pass = 0; pass < 8; pass++) {
+    let deepest = 0, pushX = 0, pushZ = 0;
+    for (const b of localSolids(boxes, x, z, radius)) {
+      if (x <= b.minX - radius || x >= b.maxX + radius || z <= b.minZ - radius || z >= b.maxZ + radius ||
+          b.minY >= y + height || b.maxY <= y || (b.dynamicId && open.has(b.dynamicId))) continue;
       const dx = x - clamp(x, b.minX, b.maxX), dz = z - clamp(z, b.minZ, b.maxZ);
       const d2 = dx * dx + dz * dz;
       if (d2 >= radius * radius - 1e-10) continue;
       if (d2 > 0) {
-        const k = radius / Math.sqrt(d2) - 1;
-        x += dx * k;
-        z += dz * k;
+        const d = Math.sqrt(d2);
+        if (radius - d <= deepest) continue;
+        deepest = radius - d;
+        pushX = dx * deepest / d;
+        pushZ = dz * deepest / d;
       } else {
         const min = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
-        if (min === x - b.minX) x = b.minX - radius;
-        else if (min === b.maxX - x) x = b.maxX + radius;
-        else if (min === z - b.minZ) z = b.minZ - radius;
-        else z = b.maxZ + radius;
+        if (radius + min <= deepest) continue;
+        deepest = radius + min;
+        pushX = min === x - b.minX ? -deepest : min === b.maxX - x ? deepest : 0;
+        pushZ = pushX ? 0 : min === z - b.minZ ? -deepest : deepest;
       }
-      changed = true;
     }
-    if (!changed) break;
+    if (!deepest) break;
+    x += pushX;
+    z += pushZ;
   }
   return { x, y, z };
+}
+
+/** Sweep the center through each short step, then project the full circle.
+ * Keep the original step vector so blocked motion never accumulates at a corner. */
+export function moveCircleSubstepped(from: Vec3, to: Vec3, radius: number, height: number,
+                                     boxes: readonly AABB[], open: OpenDoors, maxStep = 0.15): Vec3 {
+  const steps = Math.max(1, Math.ceil(distance(from, to) / (maxStep > 0 ? maxStep : 0.15)));
+  const dx = (to.x - from.x) / steps, dz = (to.z - from.z) / steps;
+  let pos = from;
+  for (let i = 1; i <= steps; i++) {
+    const y = i === steps ? to.y : from.y + (to.y - from.y) * i / steps;
+    const next = { x: pos.x + dx, y, z: pos.z + dz };
+    if (dx || dz) {
+      const hit = raycastAABB({ x: pos.x, y, z: pos.z }, { x: dx, y: 0, z: dz }, 1,
+        boxes, open, 0, 'movement', height);
+      if (hit?.normal.x) next.x = hit.point.x + hit.normal.x * radius;
+      if (hit?.normal.z) next.z = hit.point.z + hit.normal.z * radius;
+    }
+    pos = resolveCircleAABB(next, radius, height, boxes, open);
+  }
+  return pos;
 }
 
 export interface RayHit extends Pick<AABB, 'tag' | 'buildingId' | 'dynamicId'> {
@@ -62,18 +115,22 @@ const axes = [['x', 'minX', 'maxX'], ['y', 'minY', 'maxY'], ['z', 'minZ', 'maxZ'
 /** Slab intersection. Use a normalized direction for world-space distances.
  * Padding inflates the boxes for a camera near plane or an agent's radius. */
 export function raycastAABB(origin: Vec3, dir: Vec3, maxT: number, boxes: readonly AABB[],
-                            open: OpenDoors, padding = 0, mode: 'solid' | 'sight' = 'solid'): RayHit | null {
+                            open: OpenDoors, padding = 0, mode: 'solid' | 'sight' | 'movement' = 'solid',
+                            height = 0): RayHit | null {
   let closest: RayHit | null = null;
   const endX = origin.x + maxT * dir.x, endZ = origin.z + maxT * dir.z;
   const x0 = Math.min(origin.x, endX) - padding, x1 = Math.max(origin.x, endX) + padding;
   const z0 = Math.min(origin.z, endZ) - padding, z1 = Math.max(origin.z, endZ) + padding;
-  next: for (const b of boxes) {
+  const reach = Math.max(Math.abs(endX - origin.x), Math.abs(endZ - origin.z)) + padding;
+  next: for (const b of localSolids(boxes, origin.x, origin.z, reach)) {
     if (b.minX > x1 || b.maxX < x0 || b.minZ > z1 || b.maxZ < z0) continue;
+    if (mode === 'movement' && (b.tag === 'prop' || b.maxY <= origin.y || b.minY >= origin.y + height)) continue;
     if (mode === 'sight' && b.tag === 'glass') continue;
     if (b.dynamicId && open.has(b.dynamicId)) continue;
     let near = 0, far = closest?.t ?? maxT;
     let axis: keyof Vec3 = 'x', sign = 0;
     for (const [key, min, max] of axes) {
+      if (mode === 'movement' && key === 'y') continue;
       const d = dir[key], p = origin[key], lo = b[min] - padding, hi = b[max] + padding;
       if (Math.abs(d) < 1e-10) {
         if (p < lo || p > hi) continue next;

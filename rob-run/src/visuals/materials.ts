@@ -704,8 +704,8 @@ function sobelNormals(height: Float32Array, s: number, strength: number): Uint8A
   return out;
 }
 
-function dataTexture(data: Uint8Array<ArrayBuffer>, s: number): THREE.DataTexture {
-  const tex = new THREE.DataTexture(data, s, s, THREE.RGBAFormat);
+function dataTexture(data: Uint8Array<ArrayBuffer>, s: number, format: THREE.PixelFormat = THREE.RGBAFormat): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, s, s, format);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -734,8 +734,8 @@ function buildSurfaceSet(kind: SurfaceKind): SurfaceSet {
   const a = canvases[0].getContext('2d', { willReadFrequently: true });
   const d = canvases[1].getContext('2d', { willReadFrequently: true });
   const height = new Float32Array(s * s);
-  const half = s / 2;
-  const rough = new Uint8Array(half * half * 4).fill(255);
+  // three.js reads roughness from green, so two channels carry it at full resolution for half the memory
+  const rough = new Uint8Array(s * s * 2).fill(255);
   let mean = 0.6;
   if (a && d) {
     recipe.draw({ a, d, s, rnd: createRng(kind.length * 7919 + kind.charCodeAt(0)) });
@@ -758,10 +758,7 @@ function buildSurfaceSet(kind: SurfaceKind): SurfaceSet {
       sum += px[o + 1];
       const x = i % s;
       const y = (i / s) | 0;
-      if (!(x & 1) && !(y & 1)) {
-        const r = (half - 1 - (y >> 1)) * half * 4 + (x >> 1) * 4;
-        rough[r + 1] = clamp01(data[o + 1] / 255 + f * gr + c * cr) * 255;
-      }
+      rough[((s - 1 - y) * s + x) * 2 + 1] = clamp01(data[o + 1] / 255 + f * gr + c * cr) * 255;
     }
     a.putImageData(albedo, 0, 0);
     mean = Math.pow(sum / height.length / 255, 2.2);
@@ -771,26 +768,250 @@ function buildSurfaceSet(kind: SurfaceKind): SurfaceSet {
   map.anisotropy = ANISOTROPY;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   const normalMap = dataTexture(sobelNormals(height, s, recipe.relief), s);
-  const roughnessMap = dataTexture(rough, half);
+  const roughnessMap = dataTexture(rough, s, THREE.RGFormat);
   for (const tex of [map, normalMap, roughnessMap]) tex.repeat.set(1 / recipe.tile, 1 / recipe.tile);
   return { map, normalMap, roughnessMap, mean };
 }
 
-/** Slow tone drift over many metres, plus optional damp sheen in the dark patches. */
-function addMacro(mat: THREE.MeshStandardMaterial, strength: number, mean: number, wet: boolean): void {
-  const key = `macro:${strength}:${mean.toFixed(3)}:${wet}`;
+/* ------------------------------------------------------------------ */
+/* Micro detail: what a surface is made of, seen from arm's length      */
+/* ------------------------------------------------------------------ */
+
+const MICRO_PX = 512;
+
+/** Packs a height field's slopes in RG, with an albedo tone in B and a roughness tone in A (all centred on 0.5). */
+function packDetail(height: Float32Array, tone: Float32Array, gloss: Float32Array, s: number, strength: number): Uint8Array<ArrayBuffer> {
+  const out = sobelNormals(height, s, strength);
+  const mean = (f: Float32Array): number => f.reduce((sum, v) => sum + v, 0) / f.length;
+  const mt = mean(tone);
+  const mg = mean(gloss);
+  for (let y = 0; y < s; y++) {
+    const row = (s - 1 - y) * s * 4;
+    for (let x = 0; x < s; x++) {
+      out[row + x * 4 + 2] = clamp01(0.5 + tone[y * s + x] - mt) * 255;
+      out[row + x * 4 + 3] = clamp01(0.5 + gloss[y * s + x] - mg) * 255;
+    }
+  }
+  return out;
+}
+
+/** Jittered cells on a torus. Calls back per pixel with the distance to the nearest seed (in cells) and that seed's index. */
+function eachCell(s: number, cells: number, rnd: Rng, fn: (i: number, distance: number, cell: number) => void): void {
+  const jx = Float32Array.from({ length: cells * cells }, () => rnd());
+  const jy = Float32Array.from({ length: cells * cells }, () => rnd());
+  for (let y = 0; y < s; y++) {
+    const cy = (y / s) * cells;
+    for (let x = 0; x < s; x++) {
+      const cx = (x / s) * cells;
+      let best = 9;
+      let cell = 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const gx = Math.floor(cx) + ox;
+          const gy = Math.floor(cy) + oy;
+          const c = ((gy + cells) % cells) * cells + ((gx + cells) % cells);
+          const dx = gx + jx[c] - cx;
+          const dy = gy + jy[c] - cy;
+          const d = dx * dx + dy * dy;
+          if (d < best) {
+            best = d;
+            cell = c;
+          }
+        }
+      }
+      fn(y * s + x, Math.sqrt(best), cell);
+    }
+  }
+}
+
+/** Seamless aggregate: rounded pebbles in a gritty binder, with the odd bright or dark mineral. */
+function drawMicro(): Uint8Array<ArrayBuffer> {
+  const s = MICRO_PX;
+  const rnd = createRng(60606);
+  const cells = 44;
+  const size = Float32Array.from({ length: cells * cells }, () => Math.pow(rnd(), 1.6));
+  const shade = Float32Array.from({ length: cells * cells }, () => {
+    const mineral = rnd();
+    return mineral > 0.95 ? 0.34 : mineral < 0.06 ? -0.32 : (rnd() - 0.5) * 0.22;
+  });
+  const { fine, soft } = tileNoise();
+  const height = new Float32Array(s * s);
+  const tone = new Float32Array(s * s);
+  const gloss = new Float32Array(s * s);
+  eachCell(s, cells, rnd, (i, d, c) => {
+    // Every other texel of the shared 1024 px noise still wraps
+    const n = ((i / s) | 0) * 2 * TILE_PX + (i % s) * 2;
+    const pebble = Math.max(0, 1 - (d / 0.62) ** 2) * size[c];
+    height[i] = pebble * 0.62 + fine[n] * 0.3 + soft[n] * 0.35;
+    tone[i] = shade[c] * Math.min(1, pebble * 3) + pebble * 0.14 + fine[n] * 0.34 + soft[n] * 0.2;
+    gloss[i] = fine[n] * 0.4 - pebble * 0.3 + soft[n] * 0.25;
+  });
+  return packDetail(height, tone, gloss, s, 5);
+}
+
+/** Metallic flake: every cell is a tiny mirror tipped its own way. */
+function drawFlakes(): Uint8Array<ArrayBuffer> {
+  const s = 256;
+  const rnd = createRng(4711);
+  const cells = 72;
+  const tilt = Array.from({ length: cells * cells }, () => {
+    const a = rnd() * Math.PI * 2;
+    const r = Math.pow(rnd(), 1.5);
+    return [Math.cos(a) * r, Math.sin(a) * r, rnd()];
+  });
+  const out = new Uint8Array(s * s * 4);
+  eachCell(s, cells, rnd, (i, _d, c) => {
+    out[i * 4] = (tilt[c][0] * 0.5 + 0.5) * 255;
+    out[i * 4 + 1] = (tilt[c][1] * 0.5 + 0.5) * 255;
+    out[i * 4 + 2] = tilt[c][2] * 255;
+    out[i * 4 + 3] = 128;
+  });
+  return out;
+}
+
+/** Ribbed knit: interlocking V stitches. */
+function drawKnit(): Uint8Array<ArrayBuffer> {
+  const s = 256;
+  const height = new Float32Array(s * s);
+  const tone = new Float32Array(s * s);
+  const { fine } = tileNoise();
+  for (let y = 0; y < s; y++) {
+    for (let x = 0; x < s; x++) {
+      const u = ((x / s) * 10) % 1;
+      const across = Math.abs(u - 0.5) * 2;
+      const v = ((y / s) * 14 + across * 0.55) % 1;
+      const strand = Math.sin(Math.PI * v) * Math.sqrt(Math.sin(Math.PI * Math.min(0.98, across * 0.9 + 0.08)));
+      const i = y * s + x;
+      height[i] = strand + fine[y * 4 * TILE_PX + x * 4] * 0.35;
+      tone[i] = strand * 0.5 + fine[y * 4 * TILE_PX + x * 4] * 0.3;
+    }
+  }
+  return packDetail(height, tone, tone.map((v) => -v * 0.3), s, 4);
+}
+
+/** Micro layer per surface: repeats per tile, then strength of its relief, albedo grain and roughness grain. */
+const MICRO: Record<SurfaceKind, [repeat: number, relief: number, albedo: number, rough: number]> = {
+  asphalt: [9, 0.55, 0.5, 0.3],
+  concrete: [7, 0.32, 0.3, 0.26],
+  pavers: [8, 0.34, 0.32, 0.26],
+  stucco: [7, 0.45, 0.24, 0.2],
+  brick: [7, 0.42, 0.34, 0.24],
+  metal: [7, 0.05, 0.08, 0.2],
+  tile: [9, 0.035, 0.07, 0.12],
+  marble: [11, 0.02, 0.06, 0.1],
+  wood: [7, 0.13, 0.18, 0.2],
+  sand: [11, 0.5, 0.3, 0.16],
+  grass: [9, 0.3, 0.34, 0.2],
+  dirt: [11, 0.5, 0.42, 0.24]
+};
+
+interface SurfaceDetail {
+  micro: THREE.Texture;
+  kind: SurfaceKind;
+  /** Average brightness of the albedo, so tone drift stays neutral. */
+  mean: number;
+}
+
+/**
+ * Two scales on top of the tile. Far: slow tone drift over many metres, with optional damp sheen in the dark
+ * patches. Near: a fine second normal and grain layer that fades out before it could shimmer.
+ */
+function addSurfaceDetail(mat: THREE.MeshStandardMaterial, { micro, kind, mean }: SurfaceDetail): void {
+  const { macro, damp: wet } = TILES[kind];
+  const [repeat, relief, albedo, rough] = MICRO[kind];
   mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <map_fragment>', /* glsl */ `#include <map_fragment>
+    shader.uniforms.microMap = { value: micro };
+    let fragment = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D microMap;');
+    if (macro) {
+      fragment = fragment
+        .replace('#include <map_fragment>', /* glsl */ `#include <map_fragment>
         float macroTone = dot(texture2D(map, vMapUv * 0.171 + vec2(0.31, 0.57), 3.0).rgb, vec3(0.3333)) / ${mean.toFixed(4)};
         macroTone = mix(macroTone, dot(texture2D(map, vMapUv.yx * 0.053 + 0.13, 3.0).rgb, vec3(0.3333)) / ${mean.toFixed(4)}, 0.5);
-        diffuseColor.rgb *= mix(1.0, clamp(macroTone, 0.6, 1.4), ${strength.toFixed(3)});`)
-      .replace('#include <roughnessmap_fragment>', wet ? /* glsl */ `#include <roughnessmap_fragment>
+        diffuseColor.rgb *= mix(1.0, clamp(macroTone, 0.6, 1.4), ${macro.toFixed(3)});`)
+        .replace('#include <roughnessmap_fragment>', wet ? /* glsl */ `#include <roughnessmap_fragment>
         float damp = smoothstep(0.98, 0.84, macroTone);
         roughnessFactor *= 1.0 - 0.42 * damp;
         diffuseColor.rgb *= 1.0 - 0.16 * damp;` : '#include <roughnessmap_fragment>');
+    }
+    // Derivatives are taken outside the branch, where they are defined
+    shader.fragmentShader = fragment.replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('mapN.xy *= normalScale;', /* glsl */ `mapN.xy *= normalScale;
+        vec2 microUv = vMapUv * ${repeat.toFixed(1)};
+        vec2 microDx = dFdx(microUv);
+        vec2 microDy = dFdy(microUv);
+        float microFade = 1.0 - smoothstep(8.0, 28.0, length(vViewPosition));
+        if (microFade > 0.01) {
+          // A second tap, turned and finer, hides the repeat of the first
+          const mat2 turn = mat2(1.93, -1.27, 1.27, 1.93);
+          vec4 coarse = textureGrad(microMap, microUv, microDx, microDy) * 2.0 - 1.0;
+          vec4 grit = textureGrad(microMap, turn * microUv + 0.37, turn * microDx, turn * microDy) * 2.0 - 1.0;
+          grit.xy = grit.xy * turn * 0.433;
+          vec4 micro = (coarse * 0.62 + grit * 0.48) * microFade;
+          mapN.xy += micro.xy * ${relief.toFixed(3)};
+          diffuseColor.rgb *= 1.0 + micro.b * ${albedo.toFixed(3)};
+          roughnessFactor = clamp(roughnessFactor + micro.a * ${rough.toFixed(3)}, 0.04, 1.0);
+        }`));
   };
+  mat.customProgramCacheKey = () => `surface:${kind}:${mean.toFixed(3)}`;
+}
+
+interface BodyDetail {
+  map: THREE.Texture;
+  /** Metres per repeat. */
+  tile: number;
+  relief: number;
+  albedo: number;
+  rough: number;
+  /** Distances (m) over which the layer fades out. */
+  near: number;
+  far: number;
+  /** Leaves bright vertex colours alone, so skin and eyes set into a dark knit stay smooth. */
+  darkOnly?: boolean;
+}
+
+/**
+ * Fine detail for vertex-coloured models, which carry no usable UVs: projected in object space along the
+ * dominant axis, so it sticks to moving parts. Bends the base normal only; a clear coat stays mirror smooth.
+ */
+function addBodyDetail(mat: THREE.MeshStandardMaterial, d: BodyDetail): void {
+  const f = (v: number): string => v.toFixed(4);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.detailMap = { value: d.map };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vDetailPos;\nvarying vec3 vDetailNormal;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvDetailPos = position * ${f(1 / d.tile)};\nvDetailNormal = normal;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nvarying vec3 vDetailPos;\nvarying vec3 vDetailNormal;')
+      .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
+        vec3 detailPx = dFdx(vDetailPos), detailPy = dFdy(vDetailPos);
+        vec3 detailVx = dFdx(-vViewPosition), detailVy = dFdy(-vViewPosition);
+        float detailFade = 1.0 - smoothstep(${f(d.near)}, ${f(d.far)}, length(vViewPosition));
+        if (detailFade > 0.01) {
+          vec3 facing = abs(vDetailNormal);
+          bool flatTop = facing.y > max(facing.x, facing.z);
+          bool sideways = facing.x > facing.z;
+          vec2 duv = flatTop ? vDetailPos.xz : sideways ? vDetailPos.zy : vDetailPos.xy;
+          vec2 ddx = flatTop ? detailPx.xz : sideways ? detailPx.zy : detailPx.xy;
+          vec2 ddy = flatTop ? detailPy.xz : sideways ? detailPy.zy : detailPy.xy;
+          vec4 detail = (textureGrad(detailMap, duv, ddx, ddy) * 2.0 - 1.0) * detailFade${d.darkOnly ? ' * (1.0 - smoothstep(0.2, 0.42, vColor.r))' : ''};
+          vec3 q0 = cross(normal, detailVx), q1 = cross(detailVy, normal);
+          vec3 dT = q1 * ddx.x + q0 * ddy.x;
+          vec3 dB = q1 * ddx.y + q0 * ddy.y;
+          float dLen = max(dot(dT, dT), dot(dB, dB));
+          if (dLen > 0.0) normal = normalize(normal + (dT * detail.x + dB * detail.y) * inversesqrt(dLen) * ${f(d.relief)});
+          diffuseColor.rgb *= 1.0 + detail.b * ${f(d.albedo)};
+          roughnessFactor = clamp(roughnessFactor + detail.a * ${f(d.rough)}, 0.04, 1.0);
+        }`);
+  };
+  const key = `body:${d.tile}:${d.relief}:${d.albedo}:${d.rough}:${d.near}:${d.far}:${d.darkOnly ?? false}`;
   mat.customProgramCacheKey = () => key;
+}
+
+/** Copies the shader patches that `Material.clone` leaves behind. */
+function cloneWithHooks<T extends THREE.Material>(base: T): T {
+  const m = base.clone();
+  m.onBeforeCompile = base.onBeforeCompile;
+  m.customProgramCacheKey = base.customProgramCacheKey;
+  return m;
 }
 
 export interface SignStyle {
@@ -1304,13 +1525,17 @@ export class MaterialLibrary {
     return set;
   }
 
+  /** One 512 px aggregate shared by every surface: normal in RG, albedo grain in B, roughness grain in A. */
+  private microDetail(): THREE.Texture {
+    return this.texture('micro-detail', () => dataTexture(drawMicro(), MICRO_PX));
+  }
+
   /** Tiled PBR surface; geometry must carry metre-scaled UVs (see `applyWorldUv`). */
   surface(kind: SurfaceKind, color = 0xffffff, roughness = 0.92, metalness = 0): THREE.MeshStandardMaterial {
     return this.material(`surface:${kind}:${color}:${roughness}:${metalness}`, () => {
       const { map, normalMap, roughnessMap, mean } = this.surfaceSet(kind);
       const mat = new THREE.MeshStandardMaterial({ map, normalMap, roughnessMap, color, roughness, metalness });
-      const { macro, damp: wet } = TILES[kind];
-      if (macro) addMacro(mat, macro, mean, wet ?? false);
+      addSurfaceDetail(mat, { micro: this.microDetail(), kind, mean });
       return mat;
     });
   }
@@ -1318,10 +1543,7 @@ export class MaterialLibrary {
   /** Copy of a ground material pulled toward the viewer so stacked paving never z-fights. */
   overlay(base: THREE.MeshStandardMaterial, level = 1): THREE.MeshStandardMaterial {
     return this.material(`overlay:${base.uuid}:${level}`, () => {
-      const m = base.clone();
-      // `clone` leaves shader patches behind
-      m.onBeforeCompile = base.onBeforeCompile;
-      m.customProgramCacheKey = base.customProgramCacheKey;
+      const m = cloneWithHooks(base);
       m.userData.renderOrder = base.userData.renderOrder;
       m.polygonOffset = true;
       m.polygonOffsetFactor = -1.5 * level;
@@ -1372,10 +1594,81 @@ export class MaterialLibrary {
 
   /** Vertex-coloured material used by all PartBuilder meshes. */
   painted(roughness = 0.78, metalness = 0): THREE.MeshStandardMaterial {
-    return this.material(
-      `painted:${roughness}:${metalness}`,
-      () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness })
-    );
+    return this.material(`painted:${roughness}:${metalness}`, () => {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness });
+      // Cast and brushed metal shows its grain in the sheen, everything else in the tone
+      const metal = metalness > 0.3;
+      addBodyDetail(mat, { map: this.microDetail(), tile: 0.32, relief: metal ? 0.05 : 0.12, albedo: metal ? 0.1 : 0.16, rough: 0.2, near: 3, far: 14 });
+      return mat;
+    });
+  }
+
+  /** Vertex-coloured knit for masks, gloves and bags. */
+  cloth(roughness = 0.94): THREE.MeshStandardMaterial {
+    return this.material(`cloth:${roughness}`, () => {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0 });
+      const map = this.texture('knit', () => dataTexture(drawKnit(), 256));
+      addBodyDetail(mat, { map, tile: 0.06, relief: 0.55, albedo: 0.9, rough: 0.1, near: 2, far: 9, darkOnly: true });
+      return mat;
+    });
+  }
+
+  /** Woven rug: the knit at yarn scale, readable from standing height. */
+  carpet(color: number): THREE.MeshStandardMaterial {
+    return this.material(`carpet:${color}`, () => {
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.97, metalness: 0 });
+      const map = this.texture('knit', () => dataTexture(drawKnit(), 256));
+      addBodyDetail(mat, { map, tile: 0.3, relief: 0.8, albedo: 0.95, rough: 0.05, near: 4, far: 16 });
+      return mat;
+    });
+  }
+
+  /** Ambient-occlusion bands (see `ContactShade`): black with a per-vertex alpha, laid over every paving layer. */
+  contactBand(): THREE.MeshBasicMaterial {
+    return this.material('contact-band', () => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x000000, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -8.5, polygonOffsetUnits: -36
+      });
+      mat.userData.renderOrder = -1;
+      return mat;
+    });
+  }
+
+  /** Soft shadow decal under something that stands (`blob`) or parks (`chassis`) on the ground. */
+  contactShadow(shape: 'blob' | 'chassis', opacity: number): THREE.MeshBasicMaterial {
+    return this.material(`contact:${shape}:${opacity}`, () => {
+      const alphaMap = this.texture(`contact:${shape}`, () => {
+        const w = 128;
+        const h = shape === 'blob' ? 128 : 256;
+        const tex = makeCanvasTexture(w, h, 1, (ctx) => {
+          const img = ctx.createImageData(w, h);
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const u = Math.abs(((x + 0.5) / w) * 2 - 1);
+              const v = Math.abs(((y + 0.5) / h) * 2 - 1);
+              // Chassis: distance outside a rounded core, so the shadow keeps the car's outline
+              const d = shape === 'blob' ? Math.hypot(u, v) : Math.hypot(Math.max(0, u - 0.6) / 0.4, Math.max(0, v - 0.8) / 0.2);
+              // Both keep a solid core: the falloff has to start outside the shoes or the sills to be seen
+              const k = clamp01((1 - d) / (shape === 'blob' ? 0.72 : 1));
+              const a = k * k * (3 - 2 * k) * 255;
+              const o = (y * w + x) * 4;
+              img.data[o] = img.data[o + 1] = img.data[o + 2] = a;
+              img.data[o + 3] = 255;
+            }
+          }
+          ctx.putImageData(img, 0, 0);
+        });
+        tex.colorSpace = THREE.NoColorSpace;
+        return tex;
+      });
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x000000, alphaMap, transparent: true, opacity, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -30
+      });
+      mat.userData.renderOrder = -1;
+      return mat;
+    });
   }
 
   /**
@@ -1537,19 +1830,20 @@ export class MaterialLibrary {
 
   /** Vertex-coloured car body: metallic base under a glossy lacquer coat. */
   carPaint(roughness = 0.34, metalness = 0.42): THREE.MeshPhysicalMaterial {
-    return this.material(
-      `carpaint:${roughness}:${metalness}`,
-      () =>
-        new THREE.MeshPhysicalMaterial({
-          vertexColors: true,
-          roughness,
-          metalness,
-          clearcoat: 1,
-          clearcoatRoughness: 0.08,
-          envMap: this.environment,
-          envMapIntensity: 0.95
-        })
-    );
+    return this.material(`carpaint:${roughness}:${metalness}`, () => {
+      const mat = new THREE.MeshPhysicalMaterial({
+        vertexColors: true,
+        roughness,
+        metalness,
+        clearcoat: 1,
+        clearcoatRoughness: 0.08,
+        envMap: this.environment,
+        envMapIntensity: 0.95
+      });
+      const map = this.texture('paint-flake', () => dataTexture(drawFlakes(), 256));
+      addBodyDetail(mat, { map, tile: 0.2, relief: 0.1, albedo: 0.12, rough: 0, near: 2.5, far: 11 });
+      return mat;
+    });
   }
 
   /** Wheels in one draw: dark vertex colours stay rubber, bright ones become polished rim. */
@@ -1570,7 +1864,7 @@ export class MaterialLibrary {
   /** Lacquer for traffic: white-modelled body panels multiplied by the car's own colour. */
   trafficPaint(color: number): THREE.MeshPhysicalMaterial {
     return this.material(`traffic-paint:${color}`, () => {
-      const mat = this.carPaint(0.28, 0.35).clone();
+      const mat = cloneWithHooks(this.carPaint(0.28, 0.35));
       mat.color.setHex(color);
       return mat;
     });
@@ -2025,7 +2319,7 @@ export class PartBuilder {
   }
 
   capsule(color: number, x: number, y: number, z: number, r: number, len: number, p?: Placement): this {
-    return this.add(new THREE.CapsuleGeometry(r, len, 4, 10), color, x, y, z, p);
+    return this.add(new THREE.CapsuleGeometry(r, len, 6, 16), color, x, y, z, p);
   }
 
   build(): THREE.BufferGeometry {
@@ -2056,9 +2350,113 @@ export class PartBuilder {
   }
 }
 
+type Point = [x: number, y: number, z: number];
+
+/** Dark gradient bands where walls and furniture meet the floor. One draw call per map. */
+export class ContactShade {
+  /** Distance and remaining strength of each row: a quick falloff with a long tail. */
+  private static readonly ROWS: ReadonlyArray<[t: number, k: number]> = [[0, 1], [0.2, 0.64], [0.52, 0.24], [1, 0]];
+  private readonly pos: number[] = [];
+  private readonly rgba: number[] = [];
+  private readonly index: number[] = [];
+
+  /** Band from the dark edge a-b out to the clear edge a2-b2. `ka` and `kb` weigh the two ends. */
+  band(a: Point, b: Point, a2: Point, b2: Point, strength: number, ka = 1, kb = 1): this {
+    const first = this.pos.length / 3;
+    for (const [t, k] of ContactShade.ROWS) {
+      for (const [p, q, e] of [[a, a2, ka], [b, b2, kb]] as const) {
+        this.pos.push(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t);
+        this.rgba.push(1, 1, 1, strength * k * e);
+      }
+    }
+    for (let r = 0; r < ContactShade.ROWS.length - 1; r++) {
+      const o = first + r * 2;
+      this.index.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
+    }
+    return this;
+  }
+
+  /** Mitred band on the floor around a box footprint; `filled` darkens the footprint too, for things standing on legs. */
+  ring(cx: number, cz: number, sx: number, sz: number, y: number, reach: number, strength: number, yaw = 0, filled = false): this {
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const corner = (kx: number, kz: number, grow: number): Point => {
+      const x = kx * (sx / 2 + grow);
+      const z = kz * (sz / 2 + grow);
+      return [cx + x * cos + z * sin, y, cz - x * sin + z * cos];
+    };
+    const at = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (let i = 0; i < 4; i++) {
+      const [a, b] = [at[i], at[(i + 1) % 4]];
+      this.band(corner(a[0], a[1], 0), corner(b[0], b[1], 0), corner(a[0], a[1], reach), corner(b[0], b[1], reach), strength);
+    }
+    if (filled) {
+      const o = this.pos.length / 3;
+      for (const [x, z] of at) {
+        this.pos.push(...corner(x, z, 0));
+        this.rgba.push(1, 1, 1, strength);
+      }
+      this.index.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    }
+    return this;
+  }
+
+  /** Round pool under a post or trunk of radius `r`. */
+  disc(cx: number, cz: number, r: number, y: number, reach: number, strength: number): this {
+    const n = 12;
+    const at = (i: number, d: number): Point => [cx + Math.cos((i / n) * Math.PI * 2) * d, y, cz + Math.sin((i / n) * Math.PI * 2) * d];
+    for (let i = 0; i < n; i++) this.band(at(i, r * 0.8), at(i + 1, r * 0.8), at(i, r + reach), at(i + 1, r + reach), strength);
+    return this;
+  }
+
+  /** Bands climbing the four faces of a box, starting at height `y`. */
+  skirt(cx: number, cz: number, sx: number, sz: number, y: number, height: number, strength: number): this {
+    const e = 0.004;
+    const [x0, x1, z0, z1] = [cx - sx / 2 - e, cx + sx / 2 + e, cz - sz / 2 - e, cz + sz / 2 + e];
+    const c = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+    for (let i = 0; i < 4; i++) {
+      const [ax, az] = c[i];
+      const [bx, bz] = c[(i + 1) % 4];
+      this.band([ax, y, az], [bx, y, bz], [ax, y + height, az], [bx, y + height, bz], strength);
+    }
+    return this;
+  }
+
+  build(parent: THREE.Object3D, lib: MaterialLibrary): void {
+    if (this.index.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(this.rgba, 4));
+    geo.setIndex(this.index);
+    const mat = lib.contactBand();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = mat.userData.renderOrder as number;
+    parent.add(mesh);
+    this.pos.length = this.rgba.length = this.index.length = 0;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Weapon models (hands, first-person view and the safehouse rack)      */
 /* ------------------------------------------------------------------ */
+
+/** Picatinny rail: a flat bed with evenly cut teeth, running along Z on top (or below, with `up` = -1). */
+function rail(pb: PartBuilder, y: number, z0: number, z1: number, width = 0.021, up = 1): void {
+  const pitch = 0.0125;
+  pb.box(0x191c20, 0, y, (z0 + z1) / 2, width * 0.78, 0.006, Math.abs(z1 - z0));
+  for (let z = Math.min(z0, z1) + pitch / 2; z < Math.max(z0, z1); z += pitch) pb.box(0x22262b, 0, y + up * 0.0045, z, width, 0.0045, pitch * 0.56);
+}
+
+/** Two-chamber muzzle brake ending at `z`, with dark ports cut through both sides. */
+function muzzleBrake(pb: PartBuilder, y: number, z: number, r: number): void {
+  const rx = Math.PI / 2;
+  pb.cyl(0x2b2f34, 0, y, z + 0.03, r, r, 0.06, 18, { rx });
+  for (let i = 0; i < 3; i++) {
+    pb.box(0x060708, 0, y, z + 0.013 + i * 0.016, r * 2.03, r * 0.95, 0.0085);
+    pb.cyl(0x3a3f46, 0, y, z + 0.005 + i * 0.016, r * 1.07, r * 1.07, 0.003, 18, { rx });
+  }
+  pb.cyl(0x050606, 0, y, z - 0.0004, r * 0.55, r * 0.55, 0.002, 14, { rx });
+}
 
 /** Gun models point along -Z with the grip near the origin. */
 export function buildPistol(): THREE.BufferGeometry {
@@ -2071,6 +2469,22 @@ export function buildPistol(): THREE.BufferGeometry {
   pb.box(0xf2f2f2, 0, 0.081, -0.168, 0.007, 0.012, 0.01);
   for (const s of [-1, 1]) pb.box(0x15181c, s * 0.011, 0.081, 0.028, 0.008, 0.012, 0.012);
   for (let i = 0; i < 4; i++) pb.box(0x191c20, 0, 0.055, 0.005 + i * 0.009, 0.0355, 0.036, 0.003);
+  // Front serrations, ejection port with the barrel hood showing, slide stop, magazine release
+  for (let i = 0; i < 4; i++) pb.box(0x191c20, 0, 0.055, -0.158 + i * 0.008, 0.0353, 0.034, 0.0028);
+  pb.box(0x8d949c, 0.0135, 0.068, -0.072, 0.008, 0.0185, 0.042);
+  pb.box(0x0c0d0f, 0.0165, 0.056, -0.072, 0.0018, 0.004, 0.044);
+  pb.box(0x0d0f11, -0.0165, 0.031, -0.022, 0.004, 0.006, 0.03);
+  pb.cyl(0x0d0f11, -0.018, 0.008, -0.012, 0.0045, 0.0045, 0.005, 12, { rz: Math.PI / 2 });
+  // Accessory rail, trigger and guard, hammer
+  rail(pb, 0.0085, -0.138, -0.092, 0.024, -1);
+  pb.box(0x2a2d31, 0, 0.0, -0.043, 0.006, 0.022, 0.006, { rx: 0.3 });
+  pb.box(0x15181c, 0, 0.004, -0.0795, 0.011, 0.03, 0.005);
+  pb.box(0x0d0f11, 0, 0.06, 0.041, 0.009, 0.02, 0.01, { rx: 0.35 });
+  // Chequered grip panels and the magazine's floor plate
+  for (const s of [-1, 1]) for (let i = 0; i < 7; i++) pb.box(0x38241a, s * 0.0172, -0.012 - i * 0.011, 0.0055 + i * 0.0022, 0.0018, 0.0045, 0.038, { rx: -0.2 });
+  pb.box(0x101215, 0, -0.109, 0.026, 0.036, 0.009, 0.058, { rx: -0.2 });
+  pb.cyl(0x050606, 0, 0.056, -0.1925, 0.0075, 0.0075, 0.002, 14, { rx: Math.PI / 2 });
+  for (const s of [-1, 1]) pb.sphere(0xe8f5df, s * 0.011, 0.082, 0.0345, 0.0019);
   return pb.build();
 }
 
@@ -2079,11 +2493,22 @@ export function buildSmg(): THREE.BufferGeometry {
   pb.box(0x2a2e34, 0, 0.06, -0.09, 0.05, 0.075, 0.33);
   pb.box(0x181b1f, 0, 0.055, -0.3, 0.042, 0.052, 0.13);
   pb.cyl(0x0f1113, 0, 0.062, -0.405, 0.013, 0.013, 0.1, 10, { rx: Math.PI / 2 });
-  pb.cyl(0x26292e, 0, 0.062, -0.44, 0.019, 0.019, 0.045, 10, { rx: Math.PI / 2 });
+  muzzleBrake(pb, 0.062, -0.4675, 0.0185);
   pb.box(0x1b1e22, 0, -0.045, 0.012, 0.036, 0.13, 0.05, { rx: -0.2 });
   pb.box(0x111316, 0, -0.085, -0.13, 0.03, 0.22, 0.048, { rx: 0.12 });
   pb.box(0x1b1e22, 0, -0.01, -0.29, 0.03, 0.08, 0.034);
-  pb.box(0x22262b, 0, 0.102, -0.1, 0.02, 0.01, 0.24);
+  rail(pb, 0.1, -0.22, 0.02);
+  // Vented shroud, ejection port, charging handle and fire selector
+  for (const s of [-1, 1]) for (let i = 0; i < 4; i++) pb.box(0x08090a, s * 0.0212, 0.058, -0.253 - i * 0.028, 0.0015, 0.021, 0.013);
+  pb.box(0x7d848c, 0.0252, 0.072, -0.1, 0.002, 0.021, 0.062);
+  pb.cyl(0x3a3f46, -0.034, 0.083, -0.19, 0.0055, 0.0055, 0.022, 12, { rz: Math.PI / 2 });
+  pb.box(0xb8322a, -0.0256, 0.036, 0.022, 0.0025, 0.006, 0.006);
+  pb.box(0x3a3f46, -0.0265, 0.036, 0.012, 0.004, 0.006, 0.018);
+  // Magazine ribs, trigger, folding-stock hinge
+  for (let i = 0; i < 6; i++) pb.box(0x1d2024, 0, -0.05 - i * 0.022, -0.1265 - i * 0.0027, 0.0315, 0.005, 0.0495, { rx: 0.12 });
+  pb.box(0x2a2d31, 0, 0.006, -0.045, 0.006, 0.026, 0.006, { rx: 0.3 });
+  pb.box(0x15181c, 0, -0.012, -0.05, 0.012, 0.006, 0.07);
+  pb.cyl(0x34383f, 0, 0.05, 0.072, 0.017, 0.017, 0.032, 14);
   // Open reflex sight so the ADS view stays clear
   for (const s of [-1, 1]) pb.box(0x15181c, s * 0.021, 0.134, -0.12, 0.004, 0.042, 0.018);
   pb.box(0x15181c, 0, 0.156, -0.12, 0.046, 0.004, 0.018);
@@ -2113,6 +2538,20 @@ export function buildShotgun(): THREE.BufferGeometry {
   pb.box(0x6d4326, 0, -0.03, 0.03, 0.036, 0.105, 0.052, { rx: -0.42 });
   pb.box(0x744829, 0, 0.018, 0.17, 0.036, 0.072, 0.25, { rx: 0.2 });
   pb.box(0x17191c, 0, -0.012, 0.3, 0.038, 0.115, 0.022, { rx: 0.1 });
+  // Ventilated rib with its posts, barrel clamp, crowned muzzle
+  pb.box(0x202327, 0, 0.0895, -0.47, 0.0075, 0.003, 0.55);
+  for (let i = 0; i < 11; i++) pb.box(0x15181c, 0, 0.0862, -0.22 - i * 0.05, 0.006, 0.005, 0.008);
+  for (const s of [-1, 1]) pb.cyl(0x5a6068, s * 0.0115, 0.052, -0.62, 0.0035, 0.0035, 0.02, 10, { rx });
+  pb.cyl(0x30343a, 0, 0.07, -0.762, 0.0162, 0.0162, 0.014, 18, { rx });
+  // Side saddle with spare shells, trigger, checkered wrist, sling stud
+  pb.box(0x14161a, -0.0245, 0.06, -0.09, 0.004, 0.044, 0.125);
+  for (let i = 0; i < 5; i++) {
+    pb.cyl(0xb3262c, -0.0335, 0.066, -0.14 + i * 0.025, 0.0098, 0.0098, 0.046, 14);
+    pb.cyl(0xc79a45, -0.0335, 0.038, -0.14 + i * 0.025, 0.0104, 0.0104, 0.012, 14);
+  }
+  pb.box(0x2a2d31, 0, 0.012, -0.045, 0.006, 0.026, 0.006, { rx: 0.3 });
+  for (const s of [-1, 1]) for (let i = 0; i < 6; i++) pb.box(0x4b2c17, s * 0.0184, 0.0 - i * 0.012, 0.018 + i * 0.0054, 0.0016, 0.004, 0.036, { rx: -0.42 });
+  pb.cyl(0x5a6068, 0, -0.03, 0.262, 0.004, 0.004, 0.014, 10);
   return pb.build();
 }
 
@@ -2125,8 +2564,9 @@ export function buildRifle(): THREE.BufferGeometry {
   pb.box(0x34383f, 0, 0.062, -0.35, 0.05, 0.056, 0.27);
   for (let i = 0; i < 6; i++) for (const s of [-1, 1]) pb.box(0x111316, s * 0.0255, 0.062, -0.25 - i * 0.04, 0.002, 0.024, 0.022);
   pb.cyl(0x15171a, 0, 0.062, -0.56, 0.0105, 0.0105, 0.17, 10, { rx });
-  pb.cyl(0x24272b, 0, 0.062, -0.655, 0.0165, 0.0165, 0.055, 10, { rx });
-  pb.box(0x1b1e22, 0, 0.099, -0.2, 0.02, 0.01, 0.52);
+  muzzleBrake(pb, 0.062, -0.6825, 0.016);
+  rail(pb, 0.097, -0.46, 0.04);
+  rail(pb, 0.0315, -0.475, -0.39, 0.021, -1);
   // Magazine in two raked segments reads as a curve
   pb.box(0x17191d, 0, -0.045, -0.135, 0.027, 0.12, 0.062, { rx: 0.12 });
   pb.box(0x17191d, 0, -0.135, -0.158, 0.027, 0.095, 0.06, { rx: 0.34 });
@@ -2144,6 +2584,23 @@ export function buildRifle(): THREE.BufferGeometry {
   pb.box(0xff4a30, 0, 0.138, -0.116, 0.0022, 0.0022, 0.001);
   // Front post on the gas block
   pb.box(0x15181c, 0, 0.09, -0.475, 0.014, 0.03, 0.014);
+  // Ejection port and its open dust cover, brass deflector, forward assist, charging handle, selector
+  pb.box(0x868d95, 0.0232, 0.07, -0.085, 0.002, 0.021, 0.066);
+  pb.box(0x202327, 0.0275, 0.055, -0.085, 0.009, 0.002, 0.066, { rz: -0.35 });
+  pb.box(0x2f3339, 0.027, 0.071, -0.043, 0.009, 0.022, 0.013, { ry: 0.5 });
+  pb.cyl(0x3a3f46, 0.029, 0.074, -0.018, 0.0068, 0.0068, 0.018, 14, { rx: Math.PI / 2, rz: 0.35 });
+  pb.box(0x15181c, 0, 0.089, 0.045, 0.05, 0.008, 0.014);
+  pb.cyl(0x3a3f46, -0.0215, 0.022, -0.012, 0.006, 0.006, 0.005, 12, { rz: Math.PI / 2 });
+  pb.box(0x3a3f46, -0.024, 0.022, -0.021, 0.004, 0.005, 0.02);
+  pb.box(0x2a2d31, 0, 0.008, -0.045, 0.006, 0.024, 0.006, { rx: 0.3 });
+  // Magazine ribs, castle nut, stock vents, take-down pins
+  for (let i = 0; i < 4; i++) pb.box(0x202327, 0, -0.03 - i * 0.02, -0.1335 - i * 0.0024, 0.0285, 0.0045, 0.0635, { rx: 0.12 });
+  for (let i = 0; i < 3; i++) pb.box(0x202327, 0, -0.115 - i * 0.019, -0.151 - i * 0.0065, 0.0285, 0.0045, 0.0615, { rx: 0.34 });
+  pb.cyl(0x34383f, 0, 0.055, 0.052, 0.0195, 0.0195, 0.01, 8, { rx });
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) pb.box(0x0b0c0e, s * 0.0173, 0.036, 0.178 + i * 0.028, 0.001, 0.03, 0.013);
+    for (const z of [-0.135, 0.02]) pb.cyl(0x4a4f57, s * 0.0205, 0.034, z, 0.0036, 0.0036, 0.003, 10, { rz: Math.PI / 2 });
+  }
   return pb.build();
 }
 

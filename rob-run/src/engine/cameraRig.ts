@@ -26,8 +26,9 @@ function ease(from: Vec3, to: Vec3, t: number): Vec3 {
 function clipArm(focus: Vec3, pos: Vec3, boxes: readonly AABB[], open: OpenDoors) {
   const ray = direction(focus, pos);
   const arm = Math.hypot(pos.x - focus.x, pos.y - focus.y, pos.z - focus.z);
-  const hit = raycastAABB(focus, ray, arm, boxes, open, 0.19);
-  return hit ? offset(focus, ray, Math.max(0, hit.t - 0.03)) : pos;
+  const hit = raycastAABB(focus, ray, arm, boxes, open, 0.28);
+  const safe = hit ? offset(focus, ray, Math.max(0, hit.t - 0.05)) : pos;
+  return { ...safe, y: Math.max(0.25, safe.y) };
 }
 
 export function updateCamera(s: GameSnapshot, dt: number, boxes: readonly AABB[], open: OpenDoors,

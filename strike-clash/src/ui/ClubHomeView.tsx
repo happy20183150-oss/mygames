@@ -2,8 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ChevronRight,
+  Clapperboard,
   Download,
   FastForward,
+  Home,
   Newspaper,
   Radio,
   Save,
@@ -37,6 +39,8 @@ interface HomeProps extends CareerProps {
   startOfficial: () => void;
   runRound: (action: () => CareerActionResult) => void;
   openSquad: () => void;
+  showTitle: () => void;
+  replayStory: () => void;
   notify: (result: CareerActionResult) => void;
 }
 
@@ -297,7 +301,15 @@ function Advance({ state, career, runRound }: HomeProps) {
   );
 }
 
-function SaveDialog({ club, career, dispatch, notify, close }: HomeProps & { close: () => void }) {
+function SaveDialog({
+  club,
+  career,
+  dispatch,
+  notify,
+  close,
+  showTitle,
+  replayStory,
+}: HomeProps & { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(club.name);
   const [short, setShort] = useState(club.shortName);
@@ -407,6 +419,14 @@ function SaveDialog({ club, career, dispatch, notify, close }: HomeProps & { clo
         >
           JSONを読み込む
         </button>
+        <div className="c-row cinema-links">
+          <button onClick={showTitle}>
+            <Home size={16} /> タイトル画面へ
+          </button>
+          <button onClick={replayStory}>
+            <Clapperboard size={16} /> 導入ストーリーを見返す
+          </button>
+        </div>
       </div>
     </dialog>
   );

@@ -271,7 +271,8 @@ const SWITCHES: Array<{ key: SwitchKey; label: string; note: string }> = [
   { key: 'reduceMotion', label: '酔い軽減モード', note: '揺れと画角変化を抑える' }
 ];
 const QUALITIES: Array<{ id: GraphicsQuality; label: string; note: string }> = [
-  { id: 'high', label: '高画質', note: 'GTA風' },
+  { id: 'ultra', label: 'ウルトラ', note: '超高精細' },
+  { id: 'high', label: '高画質', note: '自動調整' },
   { id: 'standard', label: '標準', note: '軽量' }
 ];
 /** Keys a focused slider needs; the game swallows them globally otherwise. */
@@ -295,7 +296,7 @@ class SettingsPanel {
     seg.setAttribute('role', 'group');
     seg.setAttribute('aria-label', 'グラフィック品質');
     for (const q of QUALITIES) {
-      const b = h('button', '', h('b', '', q.label), h('span', '', `(${q.note})`));
+      const b = h('button', '', h('b', '', q.label), h('span', '', q.note));
       b.type = 'button';
       b.addEventListener('click', () => {
         if (b.getAttribute('aria-pressed') !== 'true') cb.onUpdateSettings({ graphicsQuality: q.id });

@@ -661,7 +661,13 @@ test('M3 保存失敗: 既存セーブがあるのに書けないときは、購
   h.app.togglePick(0); h.app.addTicket(); h.app.startRace();
   assert.equal(h.app.getPhase(), 'card'); assert.equal(h.app.getRun(), null); assert.deepEqual(plain(h.app.getState()), mem); assert.equal(h.app.ui.tickets.length, 1, '買い目は残る');
   assert.equal(banner(h), '保存に失敗したため発走できませんでした'); assert.equal(storage.getItem(KEY), disk);
-  restore(); h.app.startRace(); assert.equal(h.app.getPhase(), 'racing'); assert.ok(saved(storage).activeRace);
+  // プレイ中に getItem / setItem の両方が失敗しても、既存セーブを読んだセッションでは操作を取り消す
+  const { getItem } = storage; storage.getItem = () => { throw new Error('SecurityError'); };
+  const snap = plain(h.app.getState());
+  assert.equal(h.app.buyHorse(1), false); assert.deepEqual(plain(h.app.getState()), snap);
+  h.app.startRace(); assert.equal(h.app.getPhase(), 'card'); assert.deepEqual(plain(h.app.getState()), snap);
+  storage.getItem = getItem; restore();
+  h.app.startRace(); assert.equal(h.app.getPhase(), 'racing'); assert.ok(saved(storage).activeRace);
 
   // 精算だけ書けなかったとき：警告し、保存できるまで次へ進めない
   const fix = quota(storage); h.app.skipRace(); const done = plain(h.app.getState());
@@ -776,6 +782,18 @@ test('人気の情報: 確定時点の表示1番人気と一致し、以後は�
   for (let i = -1; i < 8; i++) {
     h.app.ui.mode = i < 0 ? 'watch' : 'ride'; h.app.ui.rideIdx = Math.max(0, i); h.app.setType('win');
     assert.equal(h.getEl('btn-event').innerHTML, btnHtml, '確定後は騎乗馬を切り替えても情報が変化しない');
+  }
+
+  // summary が欠けた破損セーブでも通常人気で固定され、騎乗馬切替による覗き見はできない
+  const hEmpty = createHarness(createStorage(v2Save({
+    v: 2, raceSeed: 12,
+    eventState: { key: '1:0:12', id: 'fans', resolved: true, choiceIdx: 0, summary: '' }
+  })));
+  const emptyHtml = hEmpty.getEl('btn-event').innerHTML;
+  assert.ok(emptyHtml.includes(race.horses[base].number + '番' + race.horses[base].name), emptyHtml);
+  for (let i = -1; i < 8; i++) {
+    hEmpty.app.ui.mode = i < 0 ? 'watch' : 'ride'; hEmpty.app.ui.rideIdx = Math.max(0, i); hEmpty.app.setType('win');
+    assert.equal(hEmpty.getEl('btn-event').innerHTML, emptyHtml);
   }
 });
 

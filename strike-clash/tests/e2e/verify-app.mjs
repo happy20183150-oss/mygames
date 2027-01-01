@@ -55,6 +55,39 @@ async function checkNoOverflow(page, label) {
   );
 }
 
+async function assertImagesLoaded(page, containerSelector, label) {
+  const result = await page.evaluate((sel) => {
+    const imgs = [...document.querySelectorAll(`${sel} img`)];
+    return imgs.map((img) => ({
+      src: img.getAttribute('src'),
+      complete: img.complete,
+      naturalWidth: img.naturalWidth,
+      naturalHeight: img.naturalHeight,
+    }));
+  }, containerSelector);
+  assert.ok(result.length > 0, `${label}: expected at least 1 <img> inside ${containerSelector}`);
+  for (const img of result) {
+    assert.ok(img.complete && img.naturalWidth > 0, `${label}: image failed to load: ${JSON.stringify(img)}`);
+  }
+}
+
+async function checkNoViewportScroll(page, label) {
+  const metrics = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    innerHeight: window.innerHeight,
+  }));
+  assert.ok(
+    metrics.scrollWidth <= metrics.innerWidth + 2,
+    `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
+  );
+  assert.ok(
+    metrics.scrollHeight <= metrics.innerHeight + 4,
+    `Vertical overflow on ${label}: scrollHeight=${metrics.scrollHeight} > innerHeight=${metrics.innerHeight}`,
+  );
+}
+
 async function main() {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   const executablePath = findExecutable();
@@ -91,12 +124,63 @@ async function main() {
       pageErrors.push(String(err));
     });
 
-    // Clear storage to guarantee fresh Season 1 Div.2 start
+    // Clear storage to guarantee fresh start on Title Screen
     await page.goto(PREVIEW_URL, { waitUntil: 'networkidle' });
     await page.evaluate(() => window.localStorage.clear());
     await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="title-screen"]');
+    await page.waitForTimeout(450);
+
+    // 0a. Flow 0a: Title Screen (fresh, no save)
+    await assertImagesLoaded(page, '[data-testid="title-screen"]', 'Title Screen');
+    await checkNoViewportScroll(page, 'Title Screen 1440x900');
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, '00-title-screen.png'), fullPage: false });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(200);
+    await checkNoViewportScroll(page, 'Title Screen 1280x800');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(200);
+    console.log('Flow 0a OK: Title Screen rendered hero art cleanly with zero overflow at 1440x900 & 1280x800');
+
+    // 0b. Flow 0b: 5-Act Story Cinema & Club Founding
+    await page.locator('[data-testid="title-new-btn"]').click();
+    await page.waitForSelector('[data-testid="story-screen"]');
+    await page.waitForTimeout(350);
+    await assertImagesLoaded(page, '[data-testid="story-screen"]', 'Story Act 1');
+    await checkNoViewportScroll(page, 'Story Act 1 1440x900');
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, '00b-story-act1.png'), fullPage: false });
+
+    await page.locator('[data-testid="story-next-btn"]').click();
+    await page.waitForTimeout(350);
+    await assertImagesLoaded(page, '[data-testid="story-screen"]', 'Story Act 2');
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, '00c-story-act2.png'), fullPage: false });
+
+    await page.locator('[data-testid="story-next-btn"]').click();
+    await page.waitForTimeout(300);
+    await assertImagesLoaded(page, '[data-testid="story-screen"]', 'Story Act 3');
+
+    await page.locator('[data-testid="story-next-btn"]').click();
+    await page.waitForTimeout(300);
+    await assertImagesLoaded(page, '[data-testid="story-screen"]', 'Story Act 4');
+
+    await page.locator('[data-testid="story-next-btn"]').click();
+    await page.waitForSelector('[data-testid="story-start-btn"]');
+    await page.waitForTimeout(350);
+    await assertImagesLoaded(page, '[data-testid="story-screen"]', 'Story Act 5 (Founding)');
+    await checkNoViewportScroll(page, 'Story Act 5 1440x900');
+    const clubNameInput = page.locator('[data-testid="story-screen"] input').first();
+    await clubNameInput.fill('KIBOU RISING');
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, '00d-story-founding.png'), fullPage: false });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(150);
+    await checkNoViewportScroll(page, 'Story Act 5 1280x800');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
+
+    await page.locator('[data-testid="story-start-btn"]').click();
     await page.waitForSelector('.overview');
     await page.waitForTimeout(450);
+    console.log('Flow 0b OK: 5-Act Story Cinema loaded all artworks and founded KIBOU RISING');
 
     // 1. Flow 1: Club Home (Career Dashboard)
     const homeText = await page.locator('main').innerText();
@@ -223,14 +307,22 @@ async function main() {
     await page.waitForSelector('section.batch');
     console.log('Flow 6 OK: Sandbox Spectator, Team Lab, Rules Lab & Encyclopedia preserved cleanly');
 
-    // 7. Flow 7: localStorage auto-save persistence across reload
-    await page.waitForTimeout(400);
+    // 7. Flow 7: localStorage auto-save -> reload lands on Title Screen with Continue button showing 第2節
+    await page.waitForTimeout(450);
     await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="title-screen"]');
+    await page.waitForTimeout(400);
+    const continueBtn = page.locator('[data-testid="title-continue-btn"]');
+    assert.ok(await continueBtn.isVisible(), 'Expected Continue button on Title Screen after reload');
+    const continueText = await continueBtn.innerText();
+    assert.ok(continueText.includes('第2節'), `Expected Continue preview to show 第2節, got:\n${continueText}`);
+    await page.screenshot({ path: path.join(ARTIFACTS_DIR, '07-title-continue.png'), fullPage: false });
+    await continueBtn.click();
     await page.waitForSelector('.overview');
     await page.waitForTimeout(300);
     const reloadedHeader = await page.locator('header').innerText();
-    assert.ok(reloadedHeader.includes('第2節'), `Expected persisted 第2節 after reload, got:\n${reloadedHeader}`);
-    console.log('Flow 7 OK: localStorage save persisted 第2節 cleanly across reload');
+    assert.ok(reloadedHeader.includes('第2節'), `Expected persisted 第2節 after continuing, got:\n${reloadedHeader}`);
+    console.log('Flow 7 OK: Reloaded to Title Screen with 第2節 save preview and resumed cleanly');
 
     assert.equal(consoleErrors.length, 0, `Console/HTTP errors:\n${consoleErrors.join('\n')}`);
     assert.equal(pageErrors.length, 0, `Page errors:\n${pageErrors.join('\n')}`);

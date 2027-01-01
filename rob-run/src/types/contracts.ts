@@ -86,6 +86,40 @@ export interface InteriorPropSpec {
   solid?: boolean;
 }
 
+export type ExteriorPropKind =
+  | 'lamp'
+  | 'signal'
+  | 'planter'
+  | 'bench'
+  | 'bollard'
+  | 'palm'
+  | 'fence_van'
+  | 'fence_booth'
+  | 'casino_pillar'
+  | 'gate_pylon';
+
+export interface ExteriorPropSpec {
+  id: string;
+  kind: ExteriorPropKind;
+  pos: Vec3;
+  size: Vec3;
+  yaw?: number;
+  /** For streetlamps / signals: unit vector pointing toward the road. */
+  dir?: Vec2;
+  solid?: boolean;
+}
+
+export interface HomeDynamicPropSpec {
+  id: string;
+  upgradeId: UpgradeId;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export type EnterableBuildingId =
   | 'home_house'
   | 'casino_hall'
@@ -724,7 +758,7 @@ export interface CasinoState {
   bjStatus: 'idle' | 'playing' | 'win' | 'blackjack' | 'lose' | 'push';
 }
 
-export type GraphicsQuality = 'high' | 'standard';
+export type GraphicsQuality = 'ultra' | 'high' | 'standard';
 
 export interface GameSettings {
   mouseSensitivity: number;
@@ -741,7 +775,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 65,
   cameraShake: true,
   reduceMotion: false,
-  graphicsQuality: 'high'
+  graphicsQuality: 'ultra'
 };
 
 export interface WeaponRuntimeState {

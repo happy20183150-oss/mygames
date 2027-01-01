@@ -66,12 +66,15 @@ interface HumanGeometry {
 
 function buildHead(pb: PartBuilder, look: HumanLook): void {
   pb.cyl(look.skin, 0, 0.03, 0.005, 0.052, 0.06, 0.12, 10);
-  pb.sphere(look.skin, 0, 0.18, 0, 0.122, 0.9, 1.12, 1, 16);
-  pb.sphere(look.skin, 0, 0.115, -0.03, 0.078, 0.95, 0.8, 1, 12);
+  pb.sphere(look.skin, 0, 0.18, 0, 0.122, 0.9, 1.12, 1, 28);
+  pb.sphere(look.skin, 0, 0.115, -0.03, 0.078, 0.95, 0.8, 1, 20);
   pb.box(look.skin, 0, 0.165, -0.124, 0.026, 0.045, 0.034);
   for (const s of [-1, 1]) {
-    pb.sphere(0xffffff, s * 0.042, 0.195, -0.108, 0.018, 1, 0.8, 0.6, 8);
-    pb.sphere(0x221a16, s * 0.042, 0.195, -0.118, 0.01, 1, 1, 0.7, 6);
+    pb.sphere(0xffffff, s * 0.042, 0.195, -0.108, 0.018, 1, 0.8, 0.6, 12);
+    pb.sphere(0x221a16, s * 0.042, 0.195, -0.118, 0.01, 1, 1, 0.7, 10);
+    // Upper lids and nostril wings catch the light a face needs
+    pb.sphere(look.skin, s * 0.042, 0.203, -0.106, 0.02, 1.05, 0.55, 0.72, 12);
+    pb.sphere(look.skin, s * 0.013, 0.147, -0.132, 0.0105, 1, 0.8, 1, 8);
     pb.box(look.hair, s * 0.043, 0.224, -0.114, 0.042, 0.01, 0.012);
     pb.sphere(look.skin, s * 0.112, 0.18, 0.005, 0.026, 0.5, 1.1, 0.9, 8);
   }
@@ -79,7 +82,8 @@ function buildHead(pb: PartBuilder, look: HumanLook): void {
 }
 
 function buildHair(pb: PartBuilder, look: HumanLook): void {
-  pb.sphere(look.hair, 0, 0.222, 0.018, 0.127, 0.95, 0.95, 1.02, 14);
+  pb.sphere(look.hair, 0, 0.222, 0.018, 0.127, 0.95, 0.95, 1.02, 24);
+  for (let i = 0; i < 5; i++) pb.capsule(look.hair, (i - 2) * 0.042, 0.318 - Math.abs(i - 2) * 0.009, 0.012, 0.018, 0.1, { rx: Math.PI / 2 + 0.12 });
   pb.box(look.hair, 0.02, 0.29, -0.07, 0.15, 0.05, 0.08, { rx: 0.35, rz: -0.12 });
   if (look.longHair) {
     pb.capsule(look.hair, 0, 0.1, 0.09, 0.075, 0.16);
@@ -91,10 +95,15 @@ function buildHumanGeometry(look: HumanLook, withHair: boolean): HumanGeometry {
   const torso = new PartBuilder();
   torso.capsule(look.pants, 0, 0.0, 0, 0.115, 0.12, { rz: Math.PI / 2 });
   torso.box(0x2a2019, 0, 0.075, 0, 0.32, 0.045, 0.215);
-  torso.cyl(look.top, 0, 0.29, 0, 0.19, 0.158, 0.42, 14);
+  torso.box(0xb9b2a0, 0, 0.075, -0.109, 0.042, 0.034, 0.006);
+  for (const s of [-1, 1]) for (const z of [-1, 1]) torso.box(look.pants, s * 0.1, 0.075, z * 0.108, 0.014, 0.056, 0.008);
+  torso.cyl(look.top, 0, 0.29, 0, 0.19, 0.158, 0.42, 26);
+  // Ribbed hem and shoulder yoke seam
+  torso.cyl(look.top, 0, 0.098, 0, 0.166, 0.163, 0.03, 26);
+  torso.cyl(look.top, 0, 0.425, 0, 0.1885, 0.1885, 0.006, 26);
   torso.capsule(look.top, 0, SHOULDER_Y - 0.03, 0, 0.088, 0.27, { rz: Math.PI / 2 });
   torso.box(look.under, 0, 0.34, -0.155, 0.12, 0.38, 0.06, { rx: -0.076 });
-  torso.cyl(look.under, 0, 0.56, 0, 0.07, 0.09, 0.07, 12);
+  torso.cyl(look.under, 0, 0.56, 0, 0.07, 0.09, 0.07, 20);
   look.dressTorso?.(torso);
 
   const head = new PartBuilder();
@@ -104,22 +113,35 @@ function buildHumanGeometry(look: HumanLook, withHair: boolean): HumanGeometry {
 
   const upper = new PartBuilder();
   upper.capsule(look.sleeve, 0, -0.12, 0, 0.062, 0.2);
+  if (look.shortSleeve) upper.cyl(look.sleeve, 0, -0.222, 0, 0.0655, 0.0655, 0.022, 16);
 
   const fore = new PartBuilder();
   fore.capsule(look.shortSleeve ? look.skin : look.sleeve, 0, -0.1, 0, look.shortSleeve ? 0.044 : 0.053, 0.17);
-  fore.sphere(look.skin, 0, -0.245, 0, 0.048, 0.85, 1.25, 1, 10);
-  fore.box(look.skin, 0, -0.245, -0.045, 0.024, 0.05, 0.03);
+  if (!look.shortSleeve) fore.cyl(look.sleeve, 0, -0.198, 0, 0.0565, 0.0565, 0.026, 16);
+  fore.sphere(look.skin, 0, -0.242, 0, 0.046, 0.72, 1.05, 1, 14);
+  for (let i = 0; i < 4; i++) fore.capsule(look.skin, 0, -0.284 + Math.abs(i - 1.5) * 0.005, (i - 1.5) * 0.0205, 0.0105, 0.034);
+  fore.capsule(look.skin, 0, -0.252, -0.049, 0.0115, 0.03, { rx: 0.5 });
 
   const thigh = new PartBuilder();
   thigh.capsule(look.pants, 0, -0.2, 0, 0.083, 0.27);
 
   const shin = new PartBuilder();
   shin.capsule(look.shorts ? look.skin : look.pants, 0, -0.18, 0, look.shorts ? 0.055 : 0.066, 0.27);
-  shin.box(look.shoes, 0, -0.42, -0.045, 0.105, 0.08, 0.25);
-  shin.box(0xf4efe4, 0, -0.465, -0.045, 0.115, 0.03, 0.265);
+  if (!look.shorts) shin.cyl(look.pants, 0, -0.352, 0, 0.07, 0.072, 0.03, 16);
+  // Shoe: padded collar, vamp, rounded toe, laces and a moulded sole
+  shin.box(look.shoes, 0, -0.418, 0.012, 0.1, 0.084, 0.13);
+  shin.box(look.shoes, 0, -0.426, -0.085, 0.1, 0.062, 0.13, { rx: 0.16 });
+  shin.sphere(look.shoes, 0, -0.436, -0.14, 0.05, 1, 0.68, 0.85, 16);
+  for (let i = 0; i < 3; i++) shin.box(0xf4efe4, 0, -0.391 - i * 0.0055, -0.062 - i * 0.022, 0.056, 0.006, 0.008, { rx: 0.16 });
+  shin.box(0xf4efe4, 0, -0.465, -0.025, 0.112, 0.03, 0.225);
+  shin.cyl(0xf4efe4, 0, -0.465, -0.137, 0.056, 0.056, 0.03, 20);
+  shin.box(0x2a2a2c, 0, -0.4785, -0.045, 0.108, 0.006, 0.24);
 
   return { torso: torso.build(), head: head.build(), upperArm: upper.build(), foreArm: fore.build(), thigh: thigh.build(), shin: shin.build() };
 }
+
+/** Lift of the contact decals over the floor: clears the thickest carpet in the casino. */
+const DECAL_Y = 0.034;
 
 class HumanRig {
   readonly root = new THREE.Group();
@@ -143,8 +165,11 @@ class HumanRig {
   private lastX = NaN;
   private lastZ = NaN;
   private groundY = 0;
+  /** Soft shade under the feet. Stays on whatever the figure last stood on. */
+  private readonly contact: THREE.Mesh;
+  private support = 0;
 
-  constructor(geo: HumanGeometry, mat: THREE.Material) {
+  constructor(kit: EntityKit, geo: HumanGeometry, mat: THREE.Material) {
     const mesh = (g: THREE.BufferGeometry): THREE.Mesh => {
       const m = new THREE.Mesh(g, mat);
       m.castShadow = true;
@@ -152,7 +177,8 @@ class HumanRig {
       this.meshes.push(m);
       return m;
     };
-    this.root.add(this.body);
+    this.contact = kit.contact('blob', 1.1, 1.1, 0.82);
+    this.root.add(this.body, this.contact);
     this.body.add(this.hips);
     this.hips.position.y = HIP_Y;
     this.hips.add(mesh(geo.torso), this.head, this.shoulderL, this.shoulderR);
@@ -194,6 +220,10 @@ class HumanRig {
     this.groundY = damp(this.groundY, groundAt(x, z), 16, dt);
     this.root.position.set(x, y + this.groundY, z);
     this.root.rotation.y = yaw;
+    if (!airborne) this.support = y;
+    const height = Math.max(0, y - this.support);
+    this.contact.position.set(0, DECAL_Y - height, 0);
+    this.contact.scale.setScalar(Math.max(0.01, 0.95 * (1 - height / 1.8)));
     const r = clamp01(ratio);
     this.phase += moved * ((Math.PI * 2) / (1.25 + r * 1.35));
     this.crouch = damp(this.crouch, crouching ? 1 : 0, 12, dt);
@@ -212,6 +242,12 @@ class HumanRig {
       knee.rotation.x = airborne ? -1.0 : -lift * amp * 1.35 - c * 1.75;
     }
     return Math.sin(this.phase) * amp;
+  }
+
+  /** Stretches the contact shade under a body lying behind (+1) or ahead (-1) of its feet. Call after `locomote`. */
+  layContact(k: number, side: 1 | -1): void {
+    this.contact.position.z = side * 0.86 * k;
+    this.contact.scale.set(0.95 + 0.25 * k, 1, 0.95 + 1.3 * k);
   }
 
   /** Kneeling with both wrists cuffed behind the back. Call after `locomote`. */
@@ -607,6 +643,53 @@ interface VehicleGeometry {
   barRed?: THREE.BufferGeometry;
   barBlue?: THREE.BufferGeometry;
   exhaustGlow?: THREE.BufferGeometry;
+  /** Clear covers standing proud of the lamp reflectors. */
+  lens: THREE.BufferGeometry;
+  /** Number plates, with 0..1 UVs for a printed texture. */
+  plates: THREE.BufferGeometry;
+}
+
+/** Front and rear number plate faces. */
+function buildPlates(style: CarStyle): THREE.BufferGeometry {
+  const [rearY, rearZ] = style === 'super' ? [0.42, 2.392] : [0.565, style === 'hatch' ? 2.138 : 2.338];
+  const faces = [new THREE.PlaneGeometry(0.44, 0.15).translate(0, rearY, rearZ)];
+  // Supercars wear none in front: there is only air intake to screw it to
+  if (style !== 'super') faces.push(new THREE.PlaneGeometry(0.44, 0.15).rotateY(Math.PI).translate(0, 0.4, -2.368));
+  const merged = mergeGeometries(faces, false);
+  faces.forEach((f) => f.dispose());
+  return merged;
+}
+
+const PLATES = ['7KRB·204', '3LTY·881', '9GPM·777', '5BAY·016', '8DSK·452', '2NEN·309'];
+function plateMaterial(lib: MaterialLibrary, id: string, police: boolean): THREE.MeshStandardMaterial {
+  const hash = [...id].reduce((h, c) => (h * 33 + c.charCodeAt(0)) >>> 0, 5);
+  const text = police ? `LBPD·${10 + (hash % 6)}` : PLATES[hash % PLATES.length];
+  return lib.canvas(`plate:${text}`, 512, 174, (ctx, w, h) => {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, police ? '#dfe6f4' : '#fbe3b4');
+    g.addColorStop(0.55, '#fbf8ee');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#1d3a5f';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(7, 7, w - 14, h - 14);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#b8352c';
+    ctx.font = 'italic 700 30px Georgia, serif';
+    ctx.fillText('Looty Bay', w / 2, 40);
+    // Embossed characters: a light edge up-left of a dark face
+    ctx.font = '900 96px "Arial Narrow", "Arial Black", Arial, sans-serif';
+    for (const [o, c] of [[-3, 'rgba(255,255,255,0.9)'], [3, 'rgba(0,0,0,0.28)'], [0, '#1d3a5f']] as const) {
+      ctx.fillStyle = c;
+      ctx.fillText(text, w / 2 + o, 130 + o, w - 60);
+    }
+    ctx.fillStyle = '#6e737a';
+    for (const x of [40, w - 40]) for (const y of [28, h - 24]) {
+      ctx.beginPath();
+      ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
 }
 
 function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
@@ -639,7 +722,13 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
     pb.add(cp, roofColor, s * (g.w / 2 - 0.012), 0, 0);
     pb.box(roofColor, s * (g.w / 2 - 0.012), (g.cowlY + g.roofY) / 2, sedan ? 0.42 : 0.34, 0.05, g.roofY - g.cowlY, 0.09);
     // Mirrors, door seams, handles, sill
-    pb.box(sedan ? trim : paint, s * (W / 2 + 0.04), g.cowlY + 0.12, g.cowl + 0.32, 0.17, 0.11, 0.1);
+    // Mirror: stalk, rounded shell and a real reflecting face toward the driver
+    const mx = s * (W / 2 + 0.05);
+    const mz = g.cowl + 0.32;
+    pb.box(trim, s * (W / 2 - 0.03), g.cowlY + 0.065, mz, 0.12, 0.025, 0.05, { rz: s * 0.35 });
+    pb.sphere(sedan ? trim : paint, mx, g.cowlY + 0.125, mz, 0.1, 1, 0.62, 0.62, 18);
+    pb.box(trim, mx, g.cowlY + 0.125, mz + 0.043, 0.172, 0.104, 0.024);
+    bright.box(0xe9eef2, mx, g.cowlY + 0.125, mz + 0.056, 0.154, 0.088, 0.004, { ry: -s * 0.08 });
     if (s > 0) {
       pb.box(trim, s * (W / 2 + 0.001), 0.62, DOOR_FRONT, 0.012, 0.52, 0.014);
       pb.box(trim, s * (W / 2 + 0.001), 0.62, DOOR_FRONT + DOOR_LENGTH, 0.012, 0.52, 0.014);
@@ -659,14 +748,28 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   (sedan ? bright : pb).box(bumper, 0, 0.4, -2.3, W - 0.2, 0.16, 0.12);
   (sedan ? bright : pb).box(bumper, 0, 0.4, 2.29, W - 0.2, 0.16, 0.12);
   if (!exotic) pb.box(0x07080a, 0, 0.62, style === 'hatch' ? -2.19 : -2.315, sedan ? 1.0 : 1.2, 0.17, 0.05);
-  if (!exotic && style !== 'hatch') for (let i = 0; i < 3; i++) bright.box(chrome, 0, 0.56 + i * 0.055, -2.345, sedan ? 0.98 : 1.18, 0.014, 0.022);
+  if (!exotic) {
+    // Fine slats in a bright surround, with a round badge
+    const gz = style === 'hatch' ? -2.218 : -2.345;
+    const gw = sedan ? 0.98 : 1.18;
+    for (let i = 0; i < 6; i++) bright.box(chrome, 0, 0.553 + i * 0.027, gz, gw, 0.0075, 0.02);
+    for (const x of [-0.5, -0.17, 0.17, 0.5]) pb.box(0x0b0c0e, x * gw * 0.92, 0.62, gz - 0.004, 0.008, 0.16, 0.02);
+    for (const y of [0.533, 0.707]) bright.box(chrome, 0, y, gz - 0.004, gw + 0.03, 0.013, 0.034);
+    for (const s of [-1, 1]) bright.box(chrome, s * (gw / 2 + 0.008), 0.62, gz - 0.004, 0.013, 0.187, 0.034);
+    bright.cyl(chrome, 0, 0.62, gz - 0.016, 0.044, 0.044, 0.014, 24, { rx: Math.PI / 2 });
+    pb.cyl(police ? 0x1d4ed8 : CRIMSON, 0, 0.62, gz - 0.0235, 0.033, 0.033, 0.006, 24, { rx: Math.PI / 2 });
+  }
   for (const s of [-1, 1]) {
     // Bright beltline moulding and headlamp bezels catch the low sun
     if (!police && !exotic) bright.box(chrome, s * (g.w / 2 + 0.03), g.cowlY + 0.01, (g.cowl + g.tail) / 2, 0.018, 0.018, g.tail - g.cowl - 0.2);
     if (sedan) for (const o of [0.6, 0.82]) bright.add(new THREE.TorusGeometry(0.095, 0.014, 6, 20), chrome, s * o, 0.67, -2.325);
     else if (!exotic && !traffic) for (const y of [0.56, 0.72]) bright.box(chrome, s * 0.76, y, -2.32, 0.33, 0.014, 0.06);
   }
-  pb.box(0xf3ead2, 0, 0.56, 2.32, 0.46, 0.16, 0.03);
+  if (!exotic) {
+    const pz = style === 'hatch' ? 2.115 : 2.315;
+    pb.box(trim, 0, 0.565, pz, 0.48, 0.18, 0.03);
+    pb.box(trim, 0, 0.67, pz + 0.01, 0.3, 0.025, 0.05);
+  }
   // Cabin interior: seats, dash, wheel
   pb.box(0x211a18, 0, g.cowlY - 0.02, g.cowl + 0.3, 1.36, 0.16, 0.3);
   const seatTop = g.roofY - 0.36;
@@ -675,27 +778,108 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
     pb.box(0x6b5648, s * 0.37, seatTop, 0.6, 0.48, 0.52, 0.12, { rx: 0.18 });
     pb.box(0x5a473b, s * 0.37, seatTop + 0.3, 0.66, 0.24, 0.13, 0.08, { rx: 0.18 });
   }
-  pb.add(new THREE.TorusGeometry(0.16, 0.018, 6, 18), 0x0f1012, SEAT_X, g.cowlY + 0.07, g.cowl + 0.52, { rx: 0.35 });
+  for (const s of [-1, 1]) {
+    // Bolsters, piping, headrest posts and belts
+    for (const e of [-1, 1]) {
+      pb.box(0x54433a, s * 0.37 + e * 0.225, 0.8, 0.28, 0.07, 0.2, 0.46);
+      pb.box(0x54433a, s * 0.37 + e * 0.215, seatTop - 0.02, 0.575, 0.07, 0.44, 0.13, { rx: 0.18 });
+      pb.cyl(0xb7bec4, s * 0.37 + e * 0.06, seatTop + 0.24, 0.65, 0.007, 0.007, 0.1, 8, { rx: 0.18 });
+    }
+    pb.box(0xd8b25a, s * 0.37, seatTop, 0.533, 0.012, 0.46, 0.012, { rx: 0.18 });
+    pb.box(0x191a1d, s * 0.37 + s * 0.05, seatTop - 0.02, 0.527, 0.04, 0.5, 0.008, { rx: 0.18, rz: s * 0.55 });
+  }
+  // Three-spoke wheel on its column, cowled dials, centre screen, console and lever
+  const wz = g.cowl + 0.52;
+  const wy = g.cowlY + 0.07;
+  pb.add(new THREE.TorusGeometry(0.16, 0.0155, 12, 40), 0x0f1012, SEAT_X, wy, wz, { rx: 0.35 });
+  pb.cyl(0x1a1c20, SEAT_X, wy, wz, 0.045, 0.045, 0.03, 20, { rx: Math.PI / 2 + 0.35 });
+  for (const a of [0, Math.PI, -Math.PI / 2]) pb.box(0x8b9299, SEAT_X + Math.cos(a) * 0.095, wy + Math.sin(a) * 0.09, wz - Math.sin(a) * 0.033, 0.11, 0.022, 0.01, { rx: 0.35, rz: a });
+  pb.cyl(0x15171a, SEAT_X, wy - 0.045, wz - 0.13, 0.026, 0.03, 0.24, 12, { rx: Math.PI / 2 + 0.35 });
+  pb.box(0x15120f, SEAT_X, g.cowlY + 0.085, g.cowl + 0.3, 0.42, 0.07, 0.2);
+  for (const o of [-0.09, 0.09]) {
+    pb.cyl(0x0a0b0d, SEAT_X + o, g.cowlY + 0.085, g.cowl + 0.402, 0.055, 0.055, 0.006, 24, { rx: Math.PI / 2 });
+    pb.box(0xff6a3a, SEAT_X + o + 0.014, g.cowlY + 0.095, g.cowl + 0.407, 0.004, 0.045, 0.003, { rz: -0.7 });
+  }
+  pb.box(0x0b1a22, 0.04, g.cowlY + 0.02, g.cowl + 0.453, 0.24, 0.12, 0.006);
+  for (const o of [-0.56, -0.2, 0.3, 0.56]) pb.box(0x0a0a0b, o, g.cowlY + 0.028, g.cowl + 0.452, 0.09, 0.035, 0.005);
+  pb.box(0x1d1816, 0, 0.78, 0.12, 0.16, 0.16, 0.9);
+  pb.cyl(0xb7bec4, 0, 0.92, -0.02, 0.008, 0.008, 0.14, 10, { rx: -0.2 });
+  pb.sphere(0x15171a, 0, 0.995, -0.035, 0.024, 1, 1, 1, 12);
+  pb.box(trim, 0, g.roofY - 0.085, g.roofF - 0.01, 0.24, 0.06, 0.02, { rx: 0.2 });
+  if (!sport && !exotic) {
+    pb.box(0x6b5648, 0, 0.78, 1.0, 1.24, 0.16, 0.34);
+    pb.box(0x5a473b, 0, 0.98, 1.17, 1.24, 0.36, 0.1, { rx: 0.2 });
+  }
+
+  const lens = new PartBuilder();
+  /** Recessed lamp: dark deep-sided housing round the glowing reflector, a clear cover on top. `z` is the reflector face. */
+  const housing = (x: number, y: number, z: number, w: number, h: number, out: 1 | -1): void => {
+    const deep = 0.032;
+    const t = 0.013;
+    const zc = z + out * (deep / 2 - 0.008);
+    for (const e of [-1, 1]) {
+      pb.box(0x0b0c0e, x, y + e * (h / 2 + t / 2), zc, w + t * 2, t, deep + 0.016);
+      pb.box(0x0b0c0e, x + e * (w / 2 + t / 2), y, zc, t, h, deep + 0.016);
+    }
+    lens.box(0xffffff, x, y, z + out * deep, w, h, 0.004);
+  };
+  /** Twin projector rings and fluting over a rectangular headlamp. */
+  const projectors = (x: number, y: number, z: number, w: number, h: number): void => {
+    housing(x, y, z, w, h, -1);
+    for (const e of [-1, 1]) {
+      bright.add(new THREE.TorusGeometry(h * 0.36, 0.0085, 8, 28), 0xe6eaed, x + e * w * 0.23, y, z - 0.009);
+      bright.add(new THREE.TorusGeometry(h * 0.2, 0.004, 6, 22), 0xe6eaed, x + e * w * 0.23, y, z - 0.004);
+    }
+    pb.box(0x15171a, x, y, z - 0.006, 0.012, h, 0.014);
+  };
+  /** Ribbed tail lamp: fine dark bars break the red into cells. */
+  const cells = (x: number, y: number, z: number, w: number, h: number): void => {
+    housing(x, y, z, w, h, 1);
+    const across = w > h;
+    const n = Math.max(2, Math.round(Math.max(w, h) / 0.05));
+    for (let i = 1; i < n; i++) {
+      const o = (i / n - 0.5) * (across ? w : h);
+      pb.box(0x2a0306, x + (across ? o : 0), y + (across ? 0 : o), z + 0.004, across ? 0.004 : w, across ? h : 0.004, 0.01);
+    }
+  };
 
   const head = new PartBuilder();
   const tail = new PartBuilder();
   for (const s of [-1, 1]) {
-    if (sedan) for (const o of [0.6, 0.82]) head.cyl(0xffffff, s * o, 0.67, -2.3, 0.088, 0.088, 0.06, 18, { rx: Math.PI / 2 });
+    if (sedan) for (const o of [0.6, 0.82]) {
+      // Sealed beams: bulb shield and fluted glass behind a deep chrome bezel
+      head.cyl(0xffffff, s * o, 0.67, -2.3, 0.088, 0.088, 0.06, 32, { rx: Math.PI / 2 });
+      bright.sphere(chrome, s * o, 0.67, -2.334, 0.024, 1, 1, 0.6, 14);
+      bright.add(new THREE.TorusGeometry(0.1, 0.012, 10, 36), chrome, s * o, 0.67, -2.352);
+      for (let i = -2; i <= 2; i++) pb.box(0x8d9298, s * o + i * 0.028, 0.67, -2.333, 0.0025, 0.15 - Math.abs(i) * 0.024, 0.004);
+      lens.cyl(0xffffff, s * o, 0.67, -2.356, 0.092, 0.092, 0.005, 32, { rx: Math.PI / 2 });
+    }
     else if (exotic) {
       // Slim blades raked back over the wings
       head.box(0xffffff, s * 0.68, 0.675, -2.13, 0.4, 0.035, 0.07, { ry: -s * 0.4, rx: 0.7 });
       head.box(0xffffff, s * 0.84, 0.56, -2.24, 0.05, 0.2, 0.05, { rx: 0.5 });
     } else if (traffic) {
       const y = style === 'suv' ? 0.82 : 0.68;
-      head.box(0xffffff, s * 0.76, y, style === 'hatch' ? -2.17 : -2.29, 0.32, style === 'saloon' ? 0.11 : 0.16, 0.08);
+      const h = style === 'saloon' ? 0.11 : 0.16;
+      const z = style === 'hatch' ? -2.17 : -2.29;
+      head.box(0xffffff, s * 0.76, y, z, 0.32, h, 0.08);
+      projectors(s * 0.76, y, z - 0.04, 0.32, h);
     } else {
       head.box(0xffffff, s * 0.76, 0.64, -2.315, 0.3, 0.14, 0.06);
+      projectors(s * 0.76, 0.64, -2.345, 0.3, 0.14);
       head.box(0xffffff, s * 0.7, 0.4, -2.365, 0.16, 0.06, 0.02);
     }
     if (exotic) tail.box(0xffffff, s * 0.47, 0.8, 2.34, 0.9, 0.035, 0.05);
-    else if (style === 'hatch' || style === 'suv') tail.box(0xffffff, s * 0.83, style === 'suv' ? 1.0 : 0.92, style === 'suv' ? 2.25 : 2.1, 0.16, 0.34, 0.06);
-    else if (sport) for (let i = 0; i < 3; i++) tail.box(0xffffff, s * (0.42 + i * 0.17), 0.75, 2.3, 0.13, 0.14, 0.05);
-    else tail.box(0xffffff, s * (sedan ? 0.8 : 0.74), sedan ? 0.72 : 0.78, sedan ? 2.265 : 2.32, sedan ? 0.2 : 0.36, sedan ? 0.24 : 0.15, 0.05);
+    else {
+      const lamps: Array<[x: number, y: number, z: number, w: number, h: number]> =
+        style === 'hatch' || style === 'suv' ? [[0.83, style === 'suv' ? 1.0 : 0.92, style === 'suv' ? 2.25 : 2.1, 0.16, 0.34]]
+        : sport ? [0, 1, 2].map((i) => [0.42 + i * 0.17, 0.75, 2.3, 0.13, 0.14])
+        : [sedan ? [0.8, 0.72, 2.265, 0.2, 0.24] : [0.74, 0.78, 2.32, 0.36, 0.15]];
+      for (const [x, y, z, w, h] of lamps) {
+        tail.box(0xffffff, s * x, y, z, w, h, 0.05);
+        cells(s * x, y, z + 0.025, w, h);
+      }
+    }
   }
 
   // Driver door, hinge at the local origin, skin facing -X
@@ -720,7 +904,9 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
     chrome: null as unknown as THREE.BufferGeometry,
     glass: glass.build(),
     head: head.build(),
-    tail: tail.build()
+    tail: tail.build(),
+    lens: null as unknown as THREE.BufferGeometry,
+    plates: buildPlates(style)
   };
   if (sedan) {
     // Sun-baked paint: primer accents on a fender and boot lid, rub strips, one lost hubcap elsewhere
@@ -852,6 +1038,9 @@ function buildVehicleGeometry(style: CarStyle): VehicleGeometry {
   out.body = pb.build();
   out.chrome = bright.build();
   out.door = door.build();
+  // The supercar's lamps are bare light blades: a sliver under each keeps the draw non-empty
+  if (lens.isEmpty) for (const s of [-1, 1]) lens.box(0xffffff, s * 0.68, 0.655, -2.15, 0.38, 0.004, 0.06, { ry: -s * 0.4, rx: 0.7 });
+  out.lens = lens.build();
   return out;
 }
 
@@ -878,36 +1067,53 @@ function buildArmorKit(): THREE.BufferGeometry {
   return pb.build();
 }
 
-function buildWheel(kind: 'steel' | 'alloy'): THREE.BufferGeometry {
+const SPORT_TIRE_W = 0.33;
+const SPOKE_R = 0.262;
+
+/** Tyre with bulged sidewalls, rounded shoulders and three tread grooves, bored for a rim of radius `bore`. */
+function tyre(pb: PartBuilder, width: number, bore: number): void {
+  const h = width / 2;
+  const side: Array<[number, number]> = [[bore, -h + 0.014], [bore + 0.012, -h + 0.002], [bore + 0.04, -h - 0.004], [WHEEL_R - 0.024, -h + 0.004], [WHEEL_R - 0.007, -h + 0.018], [WHEEL_R, -h + 0.04]];
+  const tread: Array<[number, number]> = [-0.24, 0, 0.24].flatMap((k): Array<[number, number]> => {
+    const y = k * width;
+    return [[WHEEL_R, y - 0.009], [WHEEL_R - 0.01, y - 0.006], [WHEEL_R - 0.01, y + 0.006], [WHEEL_R, y + 0.009]];
+  });
+  const profile = [...side, ...tread, ...side.map(([r, y]): [number, number] => [r, -y]).reverse()].map(([r, y]) => new THREE.Vector2(r, y));
+  pb.add(new THREE.LatheGeometry(profile, 48), 0x101113, 0, 0, 0, { rz: Math.PI / 2 });
+  // Raised sidewall band
+  for (const s of [-1, 1]) pb.add(new THREE.TorusGeometry(bore + 0.05, 0.0028, 5, 48), 0x1d1f22, s * (h + 0.003), 0, 0, { ry: Math.PI / 2 });
+}
+
+/** Pressed-steel wheel with a dog-dish cap, vent slots and exposed nuts. */
+function buildSteelWheel(): THREE.BufferGeometry {
   const pb = new PartBuilder();
   const rz = Math.PI / 2;
-  pb.cyl(0x141518, 0, 0, 0, WHEEL_R, WHEEL_R, 0.25, 26, { rz });
-  if (kind === 'steel') {
-    pb.cyl(0x6d6f70, 0, 0, 0, 0.235, 0.235, 0.262, 22, { rz });
-    pb.cyl(0x8f918f, 0, 0, 0, 0.13, 0.13, 0.276, 18, { rz });
-    for (let i = 0; i < 6; i++) pb.cyl(0x26282b, 0, Math.cos((i / 6) * 6.283) * 0.18, Math.sin((i / 6) * 6.283) * 0.18, 0.026, 0.026, 0.268, 8, { rz });
-    return pb.build();
+  tyre(pb, 0.25, 0.236);
+  pb.cyl(0x6d6f70, 0, 0, 0, 0.237, 0.237, 0.222, 40, { rz });
+  for (const s of [-1, 1]) pb.add(new THREE.TorusGeometry(0.228, 0.011, 8, 44), 0x9a9c9a, s * 0.112, 0, 0, { ry: rz });
+  pb.cyl(0x7d7f7f, 0, 0, 0, 0.16, 0.19, 0.236, 36, { rz });
+  pb.cyl(0x8f918f, 0, 0, 0, 0.088, 0.088, 0.262, 32, { rz });
+  pb.sphere(0xa4a6a4, 0, 0, 0, 0.088, 1.62, 0.96, 0.96, 24);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    pb.cyl(0x141518, 0, Math.cos(a) * 0.205, Math.sin(a) * 0.205, 0.015, 0.015, 0.2245, 10, { rz });
+    if (i % 2) pb.cyl(0x55585a, 0, Math.cos(a) * 0.122, Math.sin(a) * 0.122, 0.0125, 0.0125, 0.25, 6, { rz });
   }
-  pb.cyl(0x3b4047, 0, 0, 0, 0.245, 0.245, 0.262, 22, { rz });
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    pb.box(0xd4dadf, 0, Math.cos(a) * 0.12, Math.sin(a) * 0.12, 0.274, 0.23, 0.055, { rx: a });
-  }
-  pb.cyl(0xd4dadf, 0, 0, 0, 0.055, 0.055, 0.285, 12, { rz });
   return pb.build();
 }
 
-const SPORT_TIRE_W = 0.33;
-
-/** Open-spoke racing alloy on a wide slick; the brake caliper shows through the spokes. */
-function buildSportWheel(): THREE.BufferGeometry {
+/** Open-spoke alloy with a drilled rotor behind it, so disc and caliper show through. `sport` is the wide gold-lipped racing version. */
+function buildAlloyWheel(kind: 'alloy' | 'sport'): THREE.BufferGeometry {
+  const sport = kind === 'sport';
   const pb = new PartBuilder();
   const rz = Math.PI / 2;
-  const h = SPORT_TIRE_W / 2;
-  const tire = [[0.262, -h], [0.33, -h], [WHEEL_R, -h + 0.03], [WHEEL_R, h - 0.03], [0.33, h], [0.262, h]].map(([r, y]) => new THREE.Vector2(r, y));
-  pb.add(new THREE.LatheGeometry(tire, 30), 0x0f1012, 0, 0, 0, { rz });
+  const width = sport ? SPORT_TIRE_W : 0.25;
+  const h = width / 2;
+  const metal = sport ? 0xe6ebee : 0xd4dadf;
+  const accent = sport ? GOLD : 0xc3cacf;
+  tyre(pb, width, SPOKE_R);
   // Barrel seen from inside, so its winding is flipped
-  const barrel = new THREE.CylinderGeometry(0.262, 0.262, SPORT_TIRE_W - 0.02, 26, 1, true);
+  const barrel = new THREE.CylinderGeometry(SPOKE_R, SPOKE_R, width - 0.02, 40, 1, true);
   barrel.scale(-1, 1, 1);
   const idx = barrel.getIndex();
   if (idx) for (let i = 0; i < idx.count; i += 3) {
@@ -916,26 +1122,45 @@ function buildSportWheel(): THREE.BufferGeometry {
     idx.setX(i + 1, a);
   }
   pb.add(barrel, 0x4a4f55, 0, 0, 0, { rz });
-  pb.cyl(0x9aa3aa, 0, 0, 0, 0.17, 0.17, 0.03, 26, { rz });
+  // Ventilated rotor: two faces with an air gap, drilled swirls, a dark bell in the middle
+  for (const s of [-1, 1]) pb.cyl(0x9aa3aa, s * 0.011, 0, 0, 0.178, 0.178, 0.009, 44, { rz });
+  pb.cyl(0x3a3f45, 0, 0, 0, 0.17, 0.17, 0.014, 32, { rz });
+  pb.cyl(0x4d535a, 0, 0, 0, 0.082, 0.082, 0.05, 28, { rz });
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const r = 0.108 + (i % 3) * 0.024;
+    pb.cyl(0x15171a, 0, Math.cos(a) * r, Math.sin(a) * r, 0.0055, 0.0055, 0.0325, 6, { rz });
+  }
   for (const s of [-1, 1]) {
-    pb.add(new THREE.TorusGeometry(0.255, 0.014, 6, 30), GOLD, s * (h - 0.012), 0, 0, { ry: rz });
+    pb.add(new THREE.TorusGeometry(0.255, 0.013, 10, 48), accent, s * (h - 0.012), 0, 0, { ry: rz });
     for (let i = 0; i < 10; i++) {
-      const a = (Math.floor(i / 2) / 5) * Math.PI * 2 + (i % 2 ? 0.17 : -0.17);
-      pb.box(0xe6ebee, s * (h - 0.03), Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.03, 0.22, 0.024, { rx: a });
+      const a = (Math.floor(i / 2) / 5) * Math.PI * 2 + (i % 2 ? 0.17 : -0.17) * (sport ? 1 : 0.62);
+      pb.box(metal, s * (h - 0.03), Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.03, 0.22, sport ? 0.022 : 0.03, { rx: a });
+      pb.box(accent, s * (h - 0.0135), Math.cos(a) * 0.145, Math.sin(a) * 0.145, 0.004, 0.2, 0.007, { rx: a });
     }
-    pb.cyl(0x23272c, s * (h - 0.03), 0, 0, 0.055, 0.06, 0.05, 14, { rz });
-    pb.cyl(GOLD, s * (h - 0.003), 0, 0, 0.026, 0.026, 0.01, 10, { rz });
+    pb.cyl(0x23272c, s * (h - 0.03), 0, 0, 0.055, 0.06, 0.05, 24, { rz });
+    pb.cyl(accent, s * (h - 0.003), 0, 0, 0.026, 0.026, 0.01, 20, { rz });
+    for (let i = 0; i < 5; i++) {
+      const a = ((i + 0.5) / 5) * Math.PI * 2;
+      pb.cyl(0xb9c1c8, s * (h - 0.006), Math.cos(a) * 0.041, Math.sin(a) * 0.041, 0.0062, 0.0062, 0.014, 6, { rz });
+    }
   }
   return pb.build();
 }
 
-function buildCaliper(): THREE.BufferGeometry {
+/** Six-pot caliper wrapped over the rotor's edge. */
+function buildCaliper(sport: boolean): THREE.BufferGeometry {
   const pb = new PartBuilder();
+  const cast = sport ? CRIMSON : 0x6a7077;
   for (let i = -2; i <= 2; i++) {
     const a = i * 0.22;
-    pb.box(CRIMSON, 0, Math.sin(a) * 0.185, Math.cos(a) * 0.185, 0.17, 0.05, 0.075, { rx: -a });
+    pb.box(cast, 0, Math.sin(a) * 0.185, Math.cos(a) * 0.185, 0.15, 0.05, 0.07, { rx: -a });
   }
-  for (const s of [-1, 1]) pb.box(GOLD, s * 0.087, 0, 0.185, 0.006, 0.09, 0.03);
+  for (const s of [-1, 1]) {
+    for (let i = -1; i <= 1; i++) pb.cyl(sport ? 0x8f0e18 : 0x565c63, s * 0.079, Math.sin(i * 0.28) * 0.182, Math.cos(i * 0.28) * 0.182, 0.016, 0.018, 0.012, 14, { rz: Math.PI / 2 });
+    pb.box(sport ? GOLD : 0x9aa1a8, s * 0.0765, 0, 0.206, 0.005, 0.1, 0.012);
+  }
+  pb.cyl(0x15171a, 0, -0.105, 0.165, 0.007, 0.007, 0.1, 8, { rz: 1.1 });
   return pb.build();
 }
 
@@ -960,6 +1185,7 @@ class DriverBust {
     this.head.add(mesh(geo.head));
     if (player) {
       this.mask = mesh(kit.mask());
+      this.mask.material = kit.lib.cloth();
       this.hair = mesh(kit.playerHair());
       this.head.add(this.mask, this.hair);
     }
@@ -984,11 +1210,13 @@ class DriverBust {
   }
 }
 
+const BODY_PARTS = ['body', 'chrome', 'glass', 'head', 'tail', 'door', 'lens', 'plates'] as const;
+
 class VehicleView {
   readonly root = new THREE.Group();
   private readonly chassis = new THREE.Group();
   private readonly door = new THREE.Group();
-  private readonly parts: Record<'body' | 'chrome' | 'glass' | 'head' | 'tail' | 'door', THREE.Mesh>;
+  private readonly parts: Record<(typeof BODY_PARTS)[number], THREE.Mesh>;
   private readonly armor: THREE.Mesh;
   private readonly wheels: THREE.Mesh[] = [];
   private readonly calipers: THREE.Mesh[] = [];
@@ -1041,8 +1269,11 @@ class VehicleView {
       glass: add(geo.glass, glassMat, false),
       head: add(geo.head, this.headMat, false),
       tail: add(geo.tail, this.tailMat, false),
-      door: add(geo.door, paint, true, this.door)
+      door: add(geo.door, paint, true, this.door),
+      lens: add(geo.lens, kit.lib.glass(0xffffff, 0.08, 1.1), false),
+      plates: add(geo.plates, plateMaterial(kit.lib, v.id, v.kind === 'police'), false)
     };
+    this.root.add(kit.contact('chassis', 2.95, 5.7, 0.92));
     this.parts.glass.renderOrder = 2;
     if (geo.barRed && geo.barBlue) {
       this.redMat = new THREE.MeshStandardMaterial({ color: 0x5c0a10, emissive: 0xff0020, emissiveIntensity: 0.2, roughness: 0.2 });
@@ -1059,7 +1290,7 @@ class VehicleView {
       const wheel = new THREE.Mesh(kit.wheel('alloy'), kit.lib.wheel());
       wheel.castShadow = true;
       this.casters.push(wheel);
-      const caliper = new THREE.Mesh(kit.geo('caliper', buildCaliper), kit.lib.painted(0.35, 0.3));
+      const caliper = new THREE.Mesh(undefined, kit.lib.painted(0.35, 0.3));
       pivot.add(wheel, caliper);
       this.root.add(pivot);
       this.wheels.push(wheel);
@@ -1085,7 +1316,7 @@ class VehicleView {
     if (build === this.build) return;
     this.build = build;
     const geo = this.kit.vehicle(this.style);
-    for (const key of ['body', 'chrome', 'glass', 'head', 'tail', 'door'] as const) this.parts[key].geometry = geo[key];
+    for (const key of BODY_PARTS) this.parts[key].geometry = geo[key];
     // The starter beater stays sun-faded and dull; everything above it wears real lacquer
     const { lib } = this.kit;
     const sedan = this.style === 'sedan';
@@ -1099,7 +1330,13 @@ class VehicleView {
     const wheel = this.kit.wheel(tuning.hasTires || this.style === 'super' ? 'sport' : this.style === 'sedan' ? 'steel' : 'alloy');
     const track = 0.85 + (tuning.hasTires ? 0.02 : 0) + (this.style === 'widebody' || this.style === 'super' ? 0.1 : 0);
     this.wheels.forEach((w) => (w.geometry = wheel));
-    this.calipers.forEach((c) => (c.visible = tuning.hasTires || this.style === 'super'));
+    // Pressed-steel wheels hide the brakes altogether
+    const sport = tuning.hasTires || this.style === 'super';
+    const caliper = this.kit.geo(`caliper:${sport}`, () => buildCaliper(sport));
+    this.calipers.forEach((c) => {
+      c.geometry = caliper;
+      c.visible = sport || this.style !== 'sedan';
+    });
     this.pivots.forEach((p) => (p.position.x = Math.sign(p.position.x) * track));
     // Seated height follows the roof line so nobody's head pokes through
     for (const d of [this.drivers.player, this.drivers.officer]) d?.root.position.set(SEAT_X, this.seatY(), 0.3);
@@ -1131,6 +1368,7 @@ class VehicleView {
       this.casting = cast;
       for (const m of this.casters) m.castShadow = cast;
     }
+    this.parts.lens.visible = this.parts.plates.visible = distance < 60;
     this.style = styleOf(v);
     this.fit(v.tuning, v.colorHex);
     const target = groundAt(v.pos.x, v.pos.z);
@@ -1224,7 +1462,16 @@ class EntityKit {
     return g;
   }
 
-  wheel = (kind: WheelKind): THREE.BufferGeometry => this.geo(`wheel:${kind}`, () => (kind === 'sport' ? buildSportWheel() : buildWheel(kind)));
+  /** Contact-shadow decal lying on the ground; the caller parents and moves it. */
+  contact(shape: 'blob' | 'chassis', w: number, d: number, opacity: number): THREE.Mesh {
+    const geo = this.geo(`contact:${shape}:${w}:${d}`, () => new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2));
+    const mesh = new THREE.Mesh(geo, this.lib.contactShadow(shape, opacity));
+    mesh.renderOrder = -1;
+    mesh.position.y = DECAL_Y;
+    return mesh;
+  }
+
+  wheel = (kind: WheelKind): THREE.BufferGeometry => this.geo(`wheel:${kind}`, () => (kind === 'steel' ? buildSteelWheel() : buildAlloyWheel(kind)));
   suppressor = (): THREE.BufferGeometry => this.geo('suppressor', buildSuppressor);
   mask = (): THREE.BufferGeometry => this.geo('ski-mask', buildSkiMask);
   playerHair = (): THREE.BufferGeometry => this.geo('player-hair', () => {
@@ -1270,17 +1517,36 @@ class EntityKit {
 function buildSkiMask(): THREE.BufferGeometry {
   const pb = new PartBuilder();
   const black = 0x111215;
-  pb.sphere(black, 0, 0.186, 0.004, 0.137, 0.93, 1.13, 1, 18);
-  pb.sphere(black, 0, 0.115, -0.03, 0.092, 0.98, 0.82, 1, 14);
-  pb.cyl(black, 0, 0.035, 0.004, 0.072, 0.084, 0.12, 14);
-  // Eye slots sit proud of the knit so they read from a distance
+  pb.sphere(black, 0, 0.186, 0.004, 0.137, 0.93, 1.13, 1, 36);
+  pb.sphere(black, 0, 0.115, -0.03, 0.092, 0.98, 0.82, 1, 26);
+  pb.cyl(black, 0, 0.035, 0.004, 0.072, 0.084, 0.12, 28);
+  pb.sphere(black, 0, 0.158, -0.124, 0.036, 0.85, 1.1, 0.9, 18);
+  // Eye slots sit proud of the knit so they read from a distance, each bound with a stitched rim
   for (const s of [-1, 1]) {
-    pb.sphere(0xe2ac84, s * 0.045, 0.198, -0.113, 0.031, 1.15, 0.72, 0.62, 12);
-    pb.sphere(0xffffff, s * 0.045, 0.198, -0.125, 0.017, 1.15, 0.8, 0.6, 8);
-    pb.sphere(0x15100d, s * 0.045, 0.198, -0.135, 0.009, 1, 1, 0.6, 6);
+    pb.sphere(0xe2ac84, s * 0.045, 0.198, -0.113, 0.031, 1.15, 0.72, 0.62, 18);
+    pb.sphere(0xffffff, s * 0.045, 0.198, -0.125, 0.017, 1.15, 0.8, 0.6, 14);
+    pb.sphere(0x15100d, s * 0.045, 0.198, -0.135, 0.009, 1, 1, 0.6, 12);
+    const rim = new THREE.TorusGeometry(0.0315, 0.0042, 8, 28);
+    rim.scale(1.13, 0.74, 1);
+    pb.add(rim, 0x2c2f35, s * 0.045, 0.198, -0.1225, { ry: -s * 0.32 });
   }
   pb.box(0x74312c, 0, 0.112, -0.118, 0.05, 0.014, 0.014);
-  for (let i = 0; i < 3; i++) pb.add(new THREE.TorusGeometry(0.124 - i * 0.012, 0.004, 5, 24), 0x24262b, 0, 0.245 + i * 0.026, 0.004, { rx: Math.PI / 2 });
+  const lip = new THREE.TorusGeometry(0.031, 0.0036, 8, 26);
+  lip.scale(1.05, 0.42, 1);
+  pb.add(lip, 0x2c2f35, 0, 0.112, -0.1225);
+  // Crown ribs, a flat-felled seam from brow to nape, ribbed neck and rolled hem
+  for (let i = 0; i < 5; i++) {
+    const y = 0.24 + i * 0.0175;
+    const r = 0.137 * Math.sqrt(Math.max(0, 1 - ((y - 0.186) / (0.137 * 1.13)) ** 2));
+    const ring = new THREE.TorusGeometry(r + 0.0008, 0.0026, 6, 40);
+    ring.scale(0.93, 1, 1);
+    pb.add(ring, 0x24262b, 0, y, 0.004, { rx: Math.PI / 2 });
+  }
+  const seam = new THREE.TorusGeometry(0.1375, 0.0026, 6, 44, Math.PI * 0.98);
+  seam.scale(1, 1.13, 1);
+  pb.add(seam, 0x2c2f35, 0, 0.186, 0.004, { ry: Math.PI / 2 });
+  for (let i = 0; i < 4; i++) pb.add(new THREE.TorusGeometry(0.0745 + i * 0.0026, 0.0034, 6, 32), 0x1d1f24, 0, 0.075 - i * 0.022, 0.004, { rx: Math.PI / 2 });
+  pb.add(new THREE.TorusGeometry(0.083, 0.0065, 8, 32), 0x1a1c20, 0, -0.022, 0.004, { rx: Math.PI / 2 });
   return pb.build();
 }
 
@@ -1303,9 +1569,9 @@ class PlayerView {
 
   constructor(kit: EntityKit) {
     const mat = kit.lib.painted(0.78, 0);
-    this.rig = new HumanRig(kit.human(PLAYER_LOOK, false), mat);
+    this.rig = new HumanRig(kit, kit.human(PLAYER_LOOK, false), mat);
     this.hair = new THREE.Mesh(kit.playerHair(), mat);
-    this.mask = new THREE.Mesh(kit.mask(), mat);
+    this.mask = new THREE.Mesh(kit.mask(), kit.lib.cloth());
     this.rig.head.add(this.hair, this.mask);
 
     this.bag = new THREE.Group();
@@ -1322,8 +1588,14 @@ class PlayerView {
       pb.box(0x7fc58a, 0.05, 0.165, 0.2, 0.15, 0.05, 0.08, { rx: 0.4, rz: 0.2 });
       pb.box(0x7fc58a, -0.1, 0.165, 0.16, 0.13, 0.05, 0.08, { rx: -0.3, rz: -0.25 });
       pb.sphere(0xf3efe2, 0, 0.01, 0.33, 0.055, 1, 1, 0.35, 12);
+      // Zip pull, end-panel piping and webbing stitched right round
+      pb.box(0xf0d48a, 0.2, 0.185, 0.17, 0.03, 0.008, 0.012, { rz: -0.5 });
+      for (const s of [-1, 1]) {
+        pb.add(new THREE.TorusGeometry(0.172, 0.006, 8, 32), 0x2c3324, s * 0.185, 0, 0.17, { ry: Math.PI / 2 });
+        for (const o of [-0.026, 0.026]) pb.add(new THREE.TorusGeometry(0.1745, 0.0022, 6, 32), 0x8b9570, s * 0.13 + o, 0, 0.17, { ry: Math.PI / 2 });
+      }
       return pb.build();
-    }), mat);
+    }), kit.lib.cloth(0.9));
     this.bag.add(bagMesh);
     this.rig.hips.add(this.bag);
     for (const m of [this.hair, this.mask, bagMesh]) m.castShadow = true;
@@ -1475,7 +1747,7 @@ class ViewModel {
 
   constructor(kit: EntityKit) {
     const gunMat = kit.lib.painted(0.36, 0.55);
-    const armMat = kit.lib.painted(0.8, 0);
+    const armMat = kit.lib.cloth(0.88);
     const build = (id: GunId): THREE.Group => {
       const g = new THREE.Group();
       const arms = new THREE.Mesh(kit.geo(`viewarms:${id}`, () => {
@@ -1489,6 +1761,14 @@ class ViewModel {
         const [ly, lz] = HANDLING[id].hand;
         pb.capsule(glove, -0.022, ly, lz, 0.037, 0.045, { rx: 0.4, rz: 0.7 });
         pb.capsule(sleeve, -0.125, ly - 0.085, lz + 0.205, 0.046, 0.36, { rx: 1.94, rz: 0.42 });
+        // Fingers wrapped round grip and fore-end, moulded knuckles, wrist straps
+        for (let i = 0; i < 3; i++) pb.capsule(glove, -0.016, -0.036 - i * 0.021, -0.012 + i * 0.004, 0.0105, 0.034, { rz: Math.PI / 2 - 0.2 });
+        for (let i = 0; i < 4; i++) {
+          pb.capsule(glove, 0.012, ly + 0.012, lz - 0.034 + i * 0.022, 0.0105, 0.032, { rz: 0.9 });
+          pb.sphere(0x2b2d33, -0.052, ly + 0.012, lz - 0.034 + i * 0.022, 0.0095, 1, 0.8, 1, 10);
+        }
+        pb.cyl(0x2b2d33, 0.028, -0.074, 0.078, 0.047, 0.048, 0.028, 20, { rx: 1.94, rz: -0.3 });
+        pb.cyl(0x2b2d33, -0.066, ly - 0.032, lz + 0.052, 0.047, 0.048, 0.028, 20, { rx: 1.94, rz: 0.42 });
         return pb.build();
       }), armMat);
       g.add(new THREE.Mesh(kit.weapon(id), gunMat), arms);
@@ -1589,7 +1869,7 @@ class NpcView {
   private readonly spot = new THREE.Vector3();
 
   constructor(n: NpcState, private readonly kit: EntityKit) {
-    this.rig = new HumanRig(kit.human(lookFor(n)), kit.lib.painted(0.78, 0));
+    this.rig = new HumanRig(kit, kit.human(lookFor(n)), kit.lib.painted(0.78, 0));
     this.far = new THREE.Mesh(undefined, kit.lib.painted(0.78, 0));
     this.far.visible = false;
     this.rig.root.add(this.far);
@@ -1706,6 +1986,7 @@ class NpcView {
     rig.body.rotation.x = this.fall * (Math.PI / 2) - ease * (Math.PI / 2 - 0.03);
     rig.body.rotation.z = ease * 0.05;
     rig.body.position.y = this.fall * 0.14 + ease * 0.13;
+    rig.layContact(Math.max(this.fall, ease), this.fall > ease ? 1 : -1);
     const sink = clamp01((this.downTime - 7) / 1.2);
     rig.root.visible = sink < 1;
     if (sink > 0) rig.root.position.y -= sink * 0.45;

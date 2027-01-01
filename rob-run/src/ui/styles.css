@@ -409,9 +409,10 @@
 .rr-setting input::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: #fff8ea; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
 .rr-setting input:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; border-radius: 6px; }
 .rr-setting.is-quality { grid-template-columns: 116px 1fr; }
-.rr-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, 0.12); }
-.rr-seg button { min-height: 36px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--dim); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; pointer-events: auto; transition: background-color 0.14s; }
-.rr-seg button span { margin-left: 3px; font-size: 11.5px; font-weight: 600; }
+.rr-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, 0.12); }
+.rr-seg button { display: grid; justify-items: center; align-content: center; gap: 1px; min-width: 0; min-height: 44px; padding: 4px 2px; border: 0; border-radius: 7px; background: none; color: var(--dim); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; pointer-events: auto; transition: background-color 0.14s; }
+.rr-seg button :is(b, span) { max-width: 100%; overflow: hidden; line-height: 1.25; text-overflow: ellipsis; }
+.rr-seg button span { font-size: 11.5px; font-weight: 600; }
 .rr-seg button:hover { color: var(--ink); }
 .rr-seg button[aria-pressed="true"] { background: var(--gold); color: #14161d; }
 .rr-seg button:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
@@ -595,6 +596,9 @@
   .rr-inv-body, .rr-inv-body.is-home { grid-template-columns: minmax(0, 1fr); }
   .rr-inv-sheet { max-height: none; }
   .rr-raid { top: auto; bottom: 200px; width: 90vw; }
+}
+@media (max-width: 480px) {
+  .rr-setting.is-quality { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rr-hud *, .rr-hud *::before { animation: none !important; transition: none !important; }
