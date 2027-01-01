@@ -717,6 +717,11 @@ class PostPipeline {
     this.setSize(width, height);
   }
 
+  /** Where the scene pass lands; programs are specific to their target's colour space and sample count. */
+  get sceneTarget(): THREE.WebGLRenderTarget {
+    return this.composer.renderTarget2;
+  }
+
   /** Physical pixels. */
   setSize(width: number, height: number): void {
     this.composer.setSize(width, height);
@@ -796,7 +801,7 @@ class WorldRenderer implements IWorldRenderer {
     canvas.style.inset = '0';
     canvas.style.width = '100%';
     canvas.style.height = '100%';
-    canvas.setAttribute('aria-label', 'ROB RUN 3D ビュー');
+    canvas.setAttribute('aria-label', 'SUNSET SYNDICATE 3D ビュー');
     container.appendChild(canvas);
 
     this.scene.fog = this.fog;
@@ -1004,6 +1009,13 @@ class WorldRenderer implements IWorldRenderer {
 
   update(snapshot: GameSnapshot, events: GameEvent[], dt: number): void {
     if (this.disposed) return;
+    this.sync(snapshot, events, dt);
+    if (this.post) this.post.render(this.clock);
+    else this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Brings every layer in line with a snapshot without drawing it. */
+  private sync(snapshot: GameSnapshot, events: GameEvent[], dt: number): void {
     const step = Math.min(0.1, Math.max(0, dt));
     const frozen = snapshot.phase === 'paused' || snapshot.phase === 'shop' || snapshot.phase === 'caught' || snapshot.phase === 'gameover';
     // The sea and palms keep breathing behind menus; actors and particles hold still.
@@ -1047,12 +1059,35 @@ class WorldRenderer implements IWorldRenderer {
     this.city.updateGlass(snapshot.brokenGlassIds);
     this.city.updateNodes(snapshot, t, title ? undefined : snapshot.player.pos);
     this.city.updateLive(snapshot, events, t, actorDt);
-    if (snapshot.currentMap === 'casino') this.city.updateCasino(snapshot.casino, t, actorDt);
+    if (snapshot.currentMap === 'casino') this.city.updateCasino(snapshot.casino, snapshot.player.cash, t, actorDt);
     this.entities.update(snapshot, events, t, actorDt, this.daylight.night);
     this.vfx.update(snapshot, events, this.entities.muzzle, t, actorDt, this.height * this.renderer.getPixelRatio(), !frozen);
+  }
 
-    if (this.post) this.post.render(t);
-    else this.renderer.render(this.scene, this.camera);
+  /**
+   * Readies a view behind a loading screen: the target map is dressed for the snapshot, its programs compile,
+   * its textures reach the GPU and one frame is drawn, so the first visible frame has nothing left to wait for.
+   */
+  prepareView(snapshot: GameSnapshot): void {
+    if (this.disposed) return;
+    this.sync(snapshot, [], 0);
+    const previous = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.post?.sceneTarget ?? null);
+    this.renderer.compile(this.scene, this.camera);
+    this.renderer.setRenderTarget(previous);
+    const seen = new Set<THREE.Texture>();
+    this.scene.traverseVisible((o) => {
+      const material = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!material) return;
+      for (const m of Array.isArray(material) ? material : [material]) for (const value of Object.values(m)) {
+        // Render targets and textures still waiting for their image have nothing to upload
+        if (!(value instanceof THREE.Texture) || seen.has(value) || value.isRenderTargetTexture || !value.image) continue;
+        seen.add(value);
+        this.renderer.initTexture(value);
+      }
+    });
+    this.update(snapshot, [], 0);
+    this.governor.reset();
   }
 
   dispose(): void {

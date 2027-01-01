@@ -1,4 +1,5 @@
-import { CASINO_STATIONS, SHOP_CATALOG, type CasinoGameKind, type CasinoState } from '../types/contracts';
+import { createInitialJuggler } from './jugglerEngine';
+import { CASINO_STATIONS, SHOP_CATALOG, type CasinoGameKind, type CasinoState, type JugglerFlag } from '../types/contracts';
 import type { AABB, ContainerSlot, LootCategory, LootRarity, WeaponId, LootItem, EnterableBuildingId, GameEvent, GameSnapshot, HeistNodeSpec, HeistNodeState,
   InputState, MapId, NpcState, PlayerState, ToastTone, WeaponRuntimeState } from '../types/contracts';
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
@@ -8,6 +9,7 @@ import type { PoliceAI } from './policeAI';
 
 export function newCasino(): CasinoState {
   return {
+    juggler: createInitialJuggler(),
     activeGame: 'slots', busy: false, playerAction: 'idle', playerActionTimer: 0, lastMessage: '', lastDelta: 0,
     slotsPhase: 'idle', slotsElapsedSec: 0, slotsBet: 0, slotsLeverPull: 0, slotsWinGlow: 0,
     slotsReelAngles: [0, 0, 0], slotsReelLocked: [true, true, true], slotsReels: ['🍒', '🍋', '🔔'], slotsSpinId: 0,
@@ -51,7 +53,7 @@ const breakers: Record<string, EnterableBuildingId> = {
 export function updateRank(stats: GameSnapshot['stats']) {
   const ranks = [
     [15000, '新人泥棒'], [60000, '街の強盗'], [180000, 'プロ・ハイスター'],
-    [500000, '伝説の怪盗'], [Infinity, 'キング・オブ・ルーティベイ']
+    [500000, '伝説の怪盗'], [Infinity, 'キング・オブ・パームベイ']
   ] as const;
   const [next, title] = ranks.find(([goal]) => stats.totalCashEarned < goal)!;
   stats.rankTitle = title;
@@ -344,6 +346,9 @@ export class HeistSystems {
         p.stamina = p.maxStamina = 125;
         toast(this.events, 'スタミナ +25%（5分間）', 'success');
         return;
+      case 'casino_juggler':
+        enterCasinoStation(this.s, 'juggler');
+        return;
       case 'casino_slots':
       case 'casino_blackjack':
       case 'casino_roulette':
@@ -439,6 +444,7 @@ export class HeistSystems {
     let justJammed = false;
     this.s.activeInteraction = null;
     if (this.s.currentMap === 'home' && p.inVehicleId && !this.s.raid.active && p.pos.z > 6) return 'city';
+    if (this.s.currentMap === 'casino' && p.pos.z >= 17.4 && Math.abs(p.pos.x) <= 4.5) return 'city';
     let best: HeistNodeState | undefined, nearest = Infinity;
     for (const node of nodes) {
       if (node.status === 'drilling') {
@@ -526,6 +532,7 @@ export interface RaidRuntime {
 export interface SaveData {
   world: GameSnapshot;
   bjDealDelay?: number;
+  jugglerFlag?: JugglerFlag;
   weapons: Record<Exclude<WeaponId, 'none'>, WeaponRuntimeState>;
   containers: [string, ContainerSlot[]][];
   raidRuntime: RaidRuntime;
@@ -562,6 +569,12 @@ export function readSave(): SaveData | null {
         ![p.ownedTools,p.ownedWeapons,p.ownedBusinesses,p.upgrades,p.lootBag,p.homeStash,
           s.smokeClouds,s.vehicles,s.npcs,s.nodes,s.cameras,s.brokenGlassIds,data.containers].every(Array.isArray))
       return null;
+    // Original v4 casino saves predate the fourth station and store the old exit locations.
+    if (s.currentMap === 'casino' && !s.casino.juggler) {
+      if (!s.nodes.some(n => n.id === 'casino_juggler')) s.nodes.push(makeNode(nodeSpecs.get('casino_juggler')!));
+      s.nodes = s.nodes.map(n => n.type === 'exit_casino_city' || n.type === 'exit_casino_home'
+        ? makeNode(nodeSpecs.get(n.id)!) : n);
+    }
     const validItem = (item: LootItem) => typeof item.id === 'string' && Object.hasOwn(revealSeconds, item.rarity) &&
       Number.isFinite(item.value) && item.value > 0 && Number.isFinite(item.weight) && item.weight > 0;
     if (p.ownedWeapons.some(id => !Object.hasOwn(weapons, id)) ||
@@ -593,8 +606,14 @@ export function readSave(): SaveData | null {
         s.cameras.length !== (s.currentMap === 'city' ? cameraSpecs.size : 0)) return null;
     // Original v4 hands were already dealt. Keep the wager and resume at the player's decision.
     const old = s.casino;
-    s.casino = { ...newCasino(), ...old };
-    const c = s.casino;
+    const defaults = newCasino();
+    s.casino = { ...defaults, ...old, juggler: { ...defaults.juggler, ...old.juggler } };
+    const c = s.casino, j = c.juggler;
+    if (![j.reelAngles, j.reelSpinning, j.reelStoppedIndex, j.reelSlipFrames, j.buttonPress]
+        .every(values => Array.isArray(values) && values.length === 3) ||
+        !j.reelAngles.every(Number.isFinite) || ![20, 100, 500].includes(j.coinValue) ||
+        ((j.phase === 'ready' || j.phase === 'spinning') && (s.currentMap !== 'casino' || c.activeGame !== 'juggler')))
+      return null;
     if (!old.bjPhase && c.bjActive) {
       c.activeGame = 'blackjack';
       c.bjPhase = 'player_turn';

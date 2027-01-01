@@ -937,6 +937,8 @@ class SoundEngine implements ISoundEngine {
         this.casinoSfx(g, e.kind);
         break;
       case 'casino_result': {
+        // A pachislot speaks for itself: hopper, replay jingle and fanfares arrive as their own cues
+        if (e.game === 'juggler') break;
         // The simulation settles only once reels, cards and ball are at rest; leave their last clunk a beat
         const wait = 0.08;
         const o = this.out(g, { gain: 1, pan: 0 }, wait + (e.jackpot ? 4 : 1.4));
@@ -1944,6 +1946,148 @@ class SoundEngine implements ISoundEngine {
         }
         this.tone(o, 'sine', 330, 208, 0.16, 0.26, 0.38);
         this.tone(o, 'triangle', 660, 430, 0.16, 0.13, 0.12);
+        break;
+      }
+      case 'juggler_bet':
+      case 'juggler_lever':
+      case 'juggler_stop':
+      case 'juggler_gako':
+      case 'juggler_payout':
+      case 'juggler_replay':
+      case 'juggler_fanfare_big':
+      case 'juggler_fanfare_reg':
+        this.pachislot(g, kind, jitter);
+        break;
+    }
+  }
+
+  /** A nickel medal landing: inharmonic partials over a tiny noise tick. */
+  private medal(to: AudioNode, at: number, level: number, pitch = 1, ring = 0.14): void {
+    const f = (2680 + Math.random() * 380) * pitch;
+    this.tone(to, 'sine', f, f * 0.994, at, ring, level);
+    this.tone(to, 'sine', f * 1.47, f * 1.465, at, ring * 0.72, level * 0.62);
+    this.tone(to, 'sine', f * 2.23, f * 2.22, at, ring * 0.45, level * 0.34);
+    this.burst(to, 'highpass', 6200, 5200, 0.9, at, 0.012, level * 1.5);
+  }
+
+  /** Lead line of a cabinet's sound chip: two squares a hair apart, a soft octave, a clipped tail. */
+  private chip(to: AudioNode, freq: number, at: number, len: number, level: number): void {
+    this.tone(to, 'square', freq * 0.998, freq * 0.998, at, len, level);
+    this.tone(to, 'square', freq * 1.003, freq * 1.003, at, len, level * 0.8);
+    this.tone(to, 'triangle', freq * 2, freq * 2, at, len * 0.8, level * 1.1);
+  }
+
+  /** The pachislot cabinet: medal slot, micro-switches, stop solenoids, the lamp relay and its FM chip. */
+  private pachislot(g: Graph, kind: Extract<GameEvent, { type: 'casino_sfx' }>['kind'], jitter: number): void {
+    const voice = (len: number, gain = 1, send = 0.35): GainNode => this.out(g, { gain, pan: 0, send }, len);
+    switch (kind) {
+      case 'juggler_bet': {
+        // Medal rolls down the selector, trips the sensor, drops on the pile; the credit chirps
+        const o = voice(0.8);
+        this.medal(o, 0, 0.26, 0.92, 0.2);
+        this.burst(o, 'bandpass', 3100, 1900, 3, 0.02, 0.09, 0.16, 0.02);
+        this.medal(o, 0.085, 0.2, 1.06, 0.16);
+        this.tone(o, 'triangle', 420 * jitter, 210, 0.13, 0.06, 0.34);
+        this.medal(o, 0.14, 0.24, 0.84, 0.26);
+        this.tone(o, 'square', 1318, 1318, 0.17, 0.055, 0.055);
+        this.tone(o, 'square', 1760, 1760, 0.225, 0.08, 0.055);
+        break;
+      }
+      case 'juggler_lever': {
+        // Knob knocks the stop, the micro-switch snaps both ways, three steppers ramp up
+        const o = voice(1);
+        this.burst(o, 'highpass', 4300, 3200, 1.2, 0, 0.012, 0.75);
+        this.tone(o, 'square', 1900 * jitter, 720, 0, 0.018, 0.24);
+        this.tone(o, 'triangle', 205 * jitter, 78, 0.004, 0.1, 0.7);
+        this.burst(o, 'bandpass', 1500, 600, 1.4, 0.004, 0.05, 0.45);
+        this.burst(o, 'highpass', 3600, 4200, 1.4, 0.085, 0.01, 0.34);
+        for (let i = 0; i < 3; i++) this.tone(o, 'sawtooth', 58 + i * 7, 232 + i * 9, 0.05 + i * 0.012, 0.42, 0.045);
+        this.burst(o, 'bandpass', 340, 1250, 2.4, 0.05, 0.62, 0.17, 0.14);
+        break;
+      }
+      case 'juggler_stop': {
+        // Plastic button bottoming out, then the solenoid locking the drum
+        const o = voice(0.42);
+        this.burst(o, 'bandpass', 3900 * jitter, 2300, 2.2, 0, 0.014, 0.85);
+        this.tone(o, 'square', 1150 * jitter, 520, 0, 0.016, 0.16);
+        this.tone(o, 'triangle', 168 * jitter, 58, 0.018, 0.11, 0.9);
+        this.tone(o, 'sine', 92, 46, 0.018, 0.13, 0.5);
+        this.burst(o, 'lowpass', 1300, 260, 1, 0.018, 0.05, 0.6);
+        this.burst(o, 'bandpass', 2600, 2100, 5, 0.075, 0.014, 0.2);
+        break;
+      }
+      case 'juggler_gako': {
+        // ガコッ!  A heavy relay throws (GA), rebounds off its frame (KO), and the lamp glass sings
+        const o = voice(1.9, 1.25, 0.6);
+        this.burst(o, 'lowpass', 2600, 340, 1.1, 0, 0.07, 1);
+        this.burst(o, 'bandpass', 2150, 980, 2.6, 0, 0.045, 0.95);
+        this.tone(o, 'triangle', 248, 84, 0, 0.13, 1);
+        this.tone(o, 'square', 412, 176, 0, 0.055, 0.3);
+        this.tone(o, 'sine', 74, 40, 0, 0.2, 0.7);
+        this.burst(o, 'bandpass', 1420, 640, 2.4, 0.092, 0.06, 1);
+        this.tone(o, 'triangle', 322, 128, 0.092, 0.14, 0.95);
+        this.tone(o, 'square', 586, 268, 0.092, 0.045, 0.26);
+        this.burst(o, 'highpass', 5200, 4200, 1, 0.092, 0.014, 0.5);
+        [2093, 2637, 3136, 4186, 5274].forEach((n, i) => {
+          this.tone(o, 'sine', n, n * 1.002, 0.17 + i * 0.034, 1.25 - i * 0.14, 0.085 - i * 0.011);
+          this.tone(o, 'sine', n * 1.006, n * 1.004, 0.17 + i * 0.034, 1 - i * 0.12, 0.045);
+        });
+        break;
+      }
+      case 'juggler_payout': {
+        // Hopper disc kicks medals out at a steady eighteen a second into a steel tray
+        const o = voice(1.35);
+        this.burst(o, 'bandpass', 260, 320, 3, 0, 0.86, 0.1, 0.05);
+        for (let i = 0; i < 15; i++) {
+          const at = 0.02 + i * 0.055 + Math.random() * 0.008;
+          this.medal(o, at, 0.17 * (i < 2 ? 0.8 : 1), 0.84 + Math.random() * 0.34, 0.1);
+          this.tone(o, 'triangle', 330, 190, at, 0.022, 0.13);
+        }
+        this.medal(o, 0.93, 0.13, 0.9, 0.3);
+        this.medal(o, 1.02, 0.07, 1.1, 0.24);
+        break;
+      }
+      case 'juggler_replay': {
+        const o = voice(0.95);
+        [784, 988, 1175, 1568, 1976, 2349].forEach((n, i) => this.chip(o, n, i * 0.058, i === 5 ? 0.3 : 0.075, 0.05));
+        this.tone(o, 'triangle', 392, 392, 0, 0.16, 0.16);
+        this.tone(o, 'triangle', 587, 587, 0.174, 0.34, 0.16);
+        break;
+      }
+      case 'juggler_fanfare_big': {
+        // Circus-brass call: pick-up triplet, a leap, a run home and a held major chord under a bell roll
+        const o = voice(4.1, 0.95, 0.55);
+        const lead: [number, number, number][] = [
+          [784, 0, 0.11], [784, 0.13, 0.11], [784, 0.26, 0.11], [1047, 0.39, 0.34], [1319, 0.78, 0.17], [1047, 0.97, 0.17],
+          [1568, 1.17, 0.5], [1397, 1.72, 0.11], [1319, 1.85, 0.11], [1175, 1.98, 0.11], [1319, 2.11, 0.17], [1568, 2.3, 0.17], [2093, 2.5, 1.25]
+        ];
+        for (const [n, at, len] of lead) {
+          this.chip(o, n, at, len, 0.062);
+          this.tone(o, 'sawtooth', n / 2, n / 2, at, len, 0.055);
+          this.tone(o, 'triangle', n * 0.749, n * 0.749, at, len, 0.07);
+        }
+        for (const [n, at] of [[131, 0], [196, 0.39], [165, 0.78], [196, 1.17], [175, 1.72], [196, 2.11], [131, 2.5]]) {
+          this.tone(o, 'triangle', n, n, at, 0.34, 0.3);
+          this.tone(o, 'sine', 128, 44, at, 0.16, 0.5);
+          this.burst(o, 'highpass', 6800, 7600, 0.7, at, 0.06, 0.11);
+        }
+        for (const at of [0.195, 0.585, 0.975, 1.365, 1.755, 2.145]) this.burst(o, 'bandpass', 2100, 1300, 0.8, at, 0.09, 0.15);
+        this.burst(o, 'highpass', 5200, 3400, 0.5, 2.5, 1.1, 0.16);
+        for (const n of [523, 659, 784, 1047]) this.tone(o, 'triangle', n, n, 2.5, 1.35, 0.08);
+        for (let i = 0; i < 18; i++) this.tone(o, 'sine', i % 2 ? 3136 : 4186, i % 2 ? 3136 : 4186, 2.5 + i * 0.062, 0.09, 0.05);
+        break;
+      }
+      case 'juggler_fanfare_reg': {
+        const o = voice(1.9, 0.9, 0.5);
+        for (const [n, at, len] of [[1047, 0, 0.1], [1319, 0.12, 0.1], [1568, 0.24, 0.2], [1319, 0.47, 0.1], [1568, 0.59, 0.1], [2093, 0.72, 0.68]]) {
+          this.chip(o, n, at, len, 0.058);
+          this.tone(o, 'triangle', n / 2, n / 2, at, len, 0.1);
+        }
+        for (const [n, at] of [[262, 0], [196, 0.24], [220, 0.47], [262, 0.72]]) {
+          this.tone(o, 'triangle', n, n, at, 0.24, 0.24);
+          this.burst(o, 'highpass', 6800, 7600, 0.7, at, 0.045, 0.1);
+        }
+        for (const n of [523, 659, 784]) this.tone(o, 'triangle', n, n, 0.72, 0.8, 0.07);
         break;
       }
     }

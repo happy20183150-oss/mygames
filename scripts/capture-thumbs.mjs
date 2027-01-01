@@ -92,6 +92,7 @@ async function main() {
       await page.setViewportSize({ width: thumb.width, height: thumb.height });
       await page.goto(gameUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.addStyleTag({ content: '#arcade-portal-return-root { display: none !important; }' });
+      await page.waitForFunction(() => !document.getElementById('boot-loader'), { timeout: 15000 }).catch(() => {});
 
       if (game.slug === 'keiba-game') {
         const closeBtn = page.locator('#btn-close');

@@ -1,5 +1,5 @@
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT } from '../world/cityLayout';
-import type { GameSnapshot, HeistNodeState, HeistNodeType, MapId, Vec2, VehicleState } from '../types/contracts';
+import type { EnterableBuildingId, GameSnapshot, HeistNodeState, HeistNodeType, MapId, Vec2, VehicleState } from '../types/contracts';
 
 const SIZE = 204;
 const CENTER = SIZE / 2;
@@ -17,6 +17,17 @@ const RANGE_CASINO = 23;
 const MAP = { minX: -360, maxX: 360, minZ: -330, maxZ: 320, ppm: 2 } as const;
 const BEACH_Z = 134;
 const SHORE_Z = 175;
+
+/** Building the player picked from the target bar; its bearing stays on the dial until it is cleared. */
+export const pinnedBuilding: { id: EnterableBuildingId | null } = { id: null };
+
+/** Short enough to sit on a footprint at dial scale. */
+export const MAP_LABEL: Partial<Record<EnterableBuildingId, string>> = {
+  corner_store: 'コンビニ', pharmacy: '薬局', pawn_shop: '質屋', laundromat: 'ランドリー', jewelry_store: '宝石店',
+  art_gallery: '美術館', shell_office: 'ハーバー社', bank: '中央銀行'
+};
+const PIN = '#3fe6ff';
+const PIN_INK = '#02222b';
 
 const TIER_COLORS: Record<0 | 1 | 2 | 3, string> = { 0: '#f5a524', 1: '#38c98b', 2: '#e7bd4f', 3: '#f27b50' };
 const LOOT_TYPES: ReadonlySet<HeistNodeType> = new Set(['goods_shelf', 'register_valuables', 'jewelry_case', 'art_piece', 'safe', 'vault_door', 'gold_stack', 'bullion_case']);
@@ -322,7 +333,7 @@ export class Minimap {
     const { minX, maxX, minZ, maxZ } = hall.bounds;
     box('#5c1424', mid.x, mid.z, maxX - minX, maxZ - minZ);
     box('rgba(224,176,74,0.28)', mid.x, mid.z + 3, 5, maxZ - minZ - 6);
-    const tones: Partial<Record<(typeof hall.interiorProps)[number]['kind'], string>> = { slot_bank: '#ff5fa8', bj_table: '#1f8a55', roulette_table: '#1f8a55', bar_counter: '#c08a3e' };
+    const tones: Partial<Record<(typeof hall.interiorProps)[number]['kind'], string>> = { slot_bank: '#ff5fa8', juggler_bank: '#ff3b4e', bj_table: '#1f8a55', roulette_table: '#1f8a55', bar_counter: '#c08a3e' };
     for (const prop of hall.interiorProps) box(tones[prop.kind] ?? 'rgba(255,236,196,0.55)', prop.pos.x, prop.pos.z, prop.size.x, prop.size.z);
     g.strokeStyle = '#ffd06a';
     g.lineWidth = 3;
@@ -337,6 +348,7 @@ export class Minimap {
     g.restore();
 
     const spots: Partial<Record<HeistNodeType, [string, string, string]>> = {
+      casino_juggler: ['ジャグラー', '#ff6a78', '#2a0308'],
       casino_slots: ['スロット', '#ff8cc2', '#2a0315'],
       casino_blackjack: ['BJ', '#58e0a0', '#04200f'],
       casino_roulette: ['ルーレット', '#58e0a0', '#04200f'],
@@ -381,6 +393,8 @@ export class Minimap {
       g.lineWidth = 1.5 + throb;
       g.strokeRect(x, y, w, h);
     }
+
+    this.drawNames(g, s, px, scale, throb);
 
     for (const c of s.smokeClouds) {
       const [x, y] = px(c.pos);
@@ -462,7 +476,80 @@ export class Minimap {
     this.caption(g, 'N', CENTER, 11);
 
     this.drawGoals(g, s, me, px, dt);
+    if (pinnedBuilding.id !== p.activeBuildingId) this.drawPin(g, me, px, t);
     this.playerArrow(g, CENTER, CENTER, car?.yaw ?? p.yaw, p.isMasked);
+  }
+
+  /** Every enterable building carries its name; the pinned one is ringed as well. */
+  private drawNames(g: CanvasRenderingContext2D, s: GameSnapshot, px: (v: Vec2) => [number, number], scale: number, throb: number): void {
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    for (const b of CITY_LAYOUT.enterableBuildings) {
+      const label = MAP_LABEL[b.id];
+      if (!label) continue;
+      const { minX, maxX, minZ, maxZ } = b.bounds;
+      const [x, y] = px({ x: (minX + maxX) / 2, z: (minZ + maxZ) / 2 });
+      if (Math.hypot(x - CENTER, y - CENTER) > RADIUS + 26) continue;
+      const pinned = pinnedBuilding.id === b.id;
+      if (pinned) {
+        const [left, top] = px({ x: minX, z: minZ });
+        g.lineWidth = 1.6 + throb;
+        g.strokeStyle = PIN;
+        g.strokeRect(left - 2, top - 2, (maxX - minX) * scale + 4, (maxZ - minZ) * scale + 4);
+      }
+      g.font = `800 ${pinned ? 10 : 9}px system-ui, "Hiragino Sans", sans-serif`;
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(6,8,13,0.92)';
+      g.strokeText(label, x, y);
+      g.fillStyle = s.alarms[b.id] ? '#ffb0b6' : pinned ? PIN : '#ffffff';
+      g.fillText(label, x, y);
+    }
+  }
+
+  /** Compass arrow on the rim with the distance to the pinned building; over the building itself once it is in range. */
+  private drawPin(g: CanvasRenderingContext2D, me: Vec2, px: (v: Vec2) => [number, number], t: number): void {
+    const b = pinnedBuilding.id && CITY_LAYOUT.enterableBuildings.find((e) => e.id === pinnedBuilding.id);
+    if (!b) return;
+    const metres = Math.hypot(b.doorCenter.x - me.x, b.doorCenter.z - me.z);
+    const [x, y] = px(b.doorCenter);
+    const r = Math.hypot(x - CENTER, y - CENTER);
+    const text = `${Math.round(metres)}m`;
+    const rim = r > RADIUS - 16;
+    if (!rim) {
+      const bob = Math.sin(t * 4) * 1.5;
+      g.save();
+      g.translate(x, y - 9 + bob);
+      this.pinArrow(g, Math.PI / 2, 0.85);
+      g.restore();
+      this.badge(g, x, y - 23 + bob, text, PIN, PIN_INK, 0.85, true);
+      return;
+    }
+    const angle = Math.atan2(y - CENTER, x - CENTER);
+    const cx = Math.cos(angle);
+    const cy = Math.sin(angle);
+    g.save();
+    g.translate(CENTER + cx * (RADIUS - 7), CENTER + cy * (RADIUS - 7));
+    this.pinArrow(g, angle, 1.1 + 0.1 * Math.sin(t * 5));
+    g.restore();
+    // One ring further in than the goal badges, so neither hides the other
+    this.badge(g, CENTER + cx * (RADIUS - 32), CENTER + cy * (RADIUS - 27), text, PIN, PIN_INK, 1, true);
+  }
+
+  private pinArrow(g: CanvasRenderingContext2D, angle: number, zoom: number): void {
+    g.rotate(angle);
+    g.scale(zoom, zoom);
+    g.beginPath();
+    g.moveTo(8, 0);
+    g.lineTo(-6, -7.5);
+    g.lineTo(-2.5, 0);
+    g.lineTo(-6, 7.5);
+    g.closePath();
+    g.fillStyle = PIN;
+    g.fill();
+    g.lineWidth = 1.6;
+    g.strokeStyle = '#ffffff';
+    g.stroke();
   }
 
   /** Nearest fence, the casino and the nearest return gate always stay on the dial; the rest show only in range. */

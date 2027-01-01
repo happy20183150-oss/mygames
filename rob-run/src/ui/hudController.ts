@@ -1,6 +1,8 @@
 import './styles.css';
 import {
+  DEFAULT_KEYBINDS,
   SHOP_CATALOG,
+  formatKeyCode,
   type ActiveInteraction,
   type CasinoGameKind,
   type EnterableBuildingId,
@@ -11,6 +13,10 @@ import {
   type GraphicsQuality,
   type HudCallbacks,
   type IHudController,
+  type JugglerSettingMode,
+  type KeyAction,
+  type KeybindMap,
+  type LoadingOverlayState,
   type LootCategory,
   type LootItem,
   type LootRarity,
@@ -24,7 +30,7 @@ import {
   type WeaponId
 } from '../types/contracts';
 import { rouletteStake } from '../visuals/cityBuilder';
-import { Minimap } from './minimap';
+import { Minimap, pinnedBuilding } from './minimap';
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers – every write is diffed so per-frame updates stay cheap  */
@@ -46,11 +52,48 @@ function setText(el: Element, value: string): void {
   el.textContent = value;
 }
 
-/** Renders "[E] 長押し" with real key caps. */
+/** The player's current bindings. Copy is written with the default keys and shown with these. */
+let binds: KeybindMap = { ...DEFAULT_KEYBINDS };
+let bindsVersion = 0;
+const keyLabel = (action: KeyAction): string => formatKeyCode(binds[action]);
+/** Default cap as written in the copy, e.g. "E" or "Tab", to its action. Cabinet keys reuse walking keys, so they stay out. */
+const CAP_ACTION = new Map<string, KeyAction>(
+  (Object.keys(DEFAULT_KEYBINDS) as KeyAction[]).filter((a) => !a.startsWith('juggler')).map((a) => [formatKeyCode(DEFAULT_KEYBINDS[a]), a])
+);
+
+/** Adopts changed bindings. Returns whether caps on screen need repainting. */
+function adoptBinds(next: Partial<KeybindMap> | undefined): boolean {
+  const merged = { ...DEFAULT_KEYBINDS, ...next };
+  if ((Object.keys(merged) as KeyAction[]).every((a) => merged[a] === binds[a])) return false;
+  binds = merged;
+  bindsVersion++;
+  return true;
+}
+
+/** Renders "[E] 長押し" with real key caps, showing whatever key the action is bound to. */
 function setKeyed(el: Element, value: string): void {
-  if (textCache.get(el) === value) return;
-  textCache.set(el, value);
-  el.replaceChildren(...value.split(/(\[[^\s\]]{1,5}\])/).filter(Boolean).map((part) => (/^\[.+\]$/.test(part) ? h('kbd', '', part.slice(1, -1)) : part)));
+  const key = `${bindsVersion}|${value}`;
+  if (textCache.get(el) === key) return;
+  textCache.set(el, key);
+  (el as HTMLElement).dataset.keyed = value;
+  el.replaceChildren(...value.split(/(\[[^\s\]]{1,5}\])/).filter(Boolean).map((part) => {
+    if (!/^\[.+\]$/.test(part)) return part;
+    const cap = part.slice(1, -1);
+    const action = CAP_ACTION.get(cap);
+    return h('kbd', '', action ? keyLabel(action) : cap);
+  }));
+}
+
+/** A lone key cap that follows its action's binding. */
+function keyCap(action: KeyAction): HTMLElement {
+  const el = h('kbd', '', keyLabel(action));
+  el.dataset.action = action;
+  return el;
+}
+
+function repaintKeys(root: HTMLElement): void {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-keyed]')) setKeyed(el, el.dataset.keyed ?? '');
+  for (const el of root.querySelectorAll<HTMLElement>('[data-action]')) el.textContent = keyLabel(el.dataset.action as KeyAction);
 }
 
 function toggle(el: Element, cls: string, on: boolean): void {
@@ -124,6 +167,7 @@ const CONTROLS: Array<[string, string]> = [
   ['[V]', '一人称ADS（SMG・小銃）'],
   ['[Tab]', 'インベントリ'],
   ['[H]', '救急キットで回復'],
+  ['[U]', 'サウンドのオン・オフ'],
   ['[Esc]', 'ポーズ・設定']
 ];
 
@@ -132,6 +176,20 @@ const TIPS: Array<{ icon: string; title: string; body: string }> = [
   { icon: '割', title: 'ガラス破壊（銃・車突入）', body: '銃撃や車の突入で割って侵入。轟音で気づかれる' },
   { icon: '鍵', title: '裏口ピッキング侵入', body: '赤ランプの扉で [E] 長押し9秒（ロックピック3.8秒）' },
   { icon: '守', title: '深夜0時の襲撃', body: '防壁・タレットで備え、現金は金庫へ。寝ずに迎え撃つこともできる' }
+];
+
+/** Shown in turn on the loading screen. */
+const LOADING_TIPS = [
+  'マスクなしでは何も盗めない。店に入る前に [M]',
+  '[Q] の威嚇で店員は手を上げる。数秒ごとにかけ直そう',
+  'ブレーカーを落とすと、その建物のカメラが45秒止まる',
+  '裏口は通りから見えない。ロックピックがあれば3.8秒',
+  'バッグが重いほど足は遅くなる。欲張る前に故買屋へ',
+  '[G] の煙幕は警官の視線を切る。追われたら路地へ',
+  '深夜0時には襲撃隊が来る。現金は家の金庫へ移しておこう',
+  'エメラルドに光る屋上看板がハーバー社。標的バーからレーダーに固定できる',
+  'ジャグラーはランプが光れば大当たり。1枚掛けで7を狙おう',
+  '操作キーは設定の「キー配置」で変更できる'
 ];
 
 /** One hold at a fence counts out at most this much; mirrors the simulation. */
@@ -224,7 +282,7 @@ function describeEvent(e: GameEvent): { message: string; tone: ToastTone } | nul
     case 'extracted':
       return { message: e.lootCount > 0 ? `無事に帰宅！ 盗品 ${e.lootCount}点を持ち帰った` : '無事に帰宅！ 次の計画を立てよう', tone: 'success' };
     case 'map_changed':
-      return { message: { city: 'LOOTY BAY に到着', home: 'おうちに戻った', casino: 'ゴールデンパームへようこそ' }[e.map], tone: 'info' };
+      return { message: { city: 'PALM BAY に到着', home: 'おうちに戻った', casino: 'ゴールデンパームへようこそ' }[e.map], tone: 'info' };
     case 'medkit_used':
       return { message: `救急キット使用　HP +${Math.round(e.healed)}`, tone: 'success' };
     case 'income_paid':
@@ -278,6 +336,133 @@ const QUALITIES: Array<{ id: GraphicsQuality; label: string; note: string }> = [
 /** Keys a focused slider needs; the game swallows them globally otherwise. */
 const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
+/** Every binding, grouped the way the settings list shows them. */
+const KEY_GROUPS: Array<{ title: string; keys: Array<[KeyAction, string]> }> = [
+  { title: '移動・基本', keys: [
+    ['moveForward', '前進'], ['moveBack', '後退'], ['moveLeft', '左へ移動'], ['moveRight', '右へ移動'], ['sprint', 'ダッシュ・ブースト'],
+    ['jump', 'ジャンプ・ハンドブレーキ'], ['crouch', 'しゃがむ'], ['interact', '盗む・調べる'], ['vehicle', '車の乗り降り']
+  ] },
+  { title: 'ステルス・戦闘', keys: [
+    ['mask', 'マスクの着脱'], ['shout', '大声で威嚇'], ['subdue', '拘束・背後から制圧'], ['suppressor', 'サプレッサー'], ['smoke', 'スモーク'],
+    ['reload', 'リロード'], ['firstPerson', '一人称ADS']
+  ] },
+  { title: '装備・UI', keys: [
+    ['weapon1', 'ピストル'], ['weapon2', 'SMG'], ['weapon3', 'ショットガン'], ['weapon4', 'ライフル'], ['medkit', '救急キット'],
+    ['inventory', 'インベントリ'], ['mute', 'サウンドのオン・オフ']
+  ] },
+  { title: 'ジャグラー', keys: [['jugglerLever', 'レバーON'], ['jugglerStop1', '左停止'], ['jugglerStop2', '中停止'], ['jugglerStop3', '右停止']] }
+];
+/** The cabinet only listens while seated, so its keys may repeat walking keys. All others are live together. */
+const keyContext = (a: KeyAction): boolean => a.startsWith('juggler');
+/** System and browser keys that would be lost or dangerous as controls. */
+const UNBINDABLE = /^(Meta|OS|F\d|ContextMenu|PrintScreen|Power|Sleep|WakeUp|Unidentified)/;
+
+/** Click a cap, press a key. A key already taken trades places, so nothing is ever left unbound. */
+class KeybindPanel {
+  readonly root = h('div', 'rr-binds');
+  private readonly caps = new Map<KeyAction, HTMLButtonElement>();
+  private readonly note = h('p', 'rr-binds-note');
+  private readonly resetBtn: HTMLButtonElement;
+  private current: KeybindMap = { ...DEFAULT_KEYBINDS };
+  private capturing: KeyAction | null = null;
+  private readonly onKey = (e: KeyboardEvent): void => {
+    const action = this.capturing;
+    if (!action) return;
+    // Ahead of every other listener on the page: the key is being named, not used
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (e.repeat) return;
+    if (e.code === 'Escape') {
+      this.stop('変更をキャンセルしました');
+      return;
+    }
+    if (!e.code || UNBINDABLE.test(e.code)) {
+      setText(this.note, 'このキーは割り当てできません。別のキーを押してください');
+      return;
+    }
+    const next = { ...this.current, [action]: e.code };
+    const taken = (Object.keys(this.current) as KeyAction[]).find((a) => a !== action && keyContext(a) === keyContext(action) && this.current[a] === e.code);
+    if (taken) next[taken] = this.current[action];
+    this.current = next;
+    this.stop(taken ? `「${KeybindPanel.label(taken)}」と入れ替えました` : `「${KeybindPanel.label(action)}」を ${formatKeyCode(e.code)} に変更しました`);
+    this.cb.onUpdateSettings({ keybinds: next });
+  };
+  private readonly onPointer = (e: PointerEvent): void => {
+    if (this.capturing && !(e.target instanceof Node && this.caps.get(this.capturing)?.contains(e.target))) this.stop('');
+  };
+
+  constructor(private readonly cb: HudCallbacks) {
+    for (const group of KEY_GROUPS) {
+      const list = h('div', 'rr-binds-list');
+      for (const [action, label] of group.keys) {
+        const b = h('button', 'rr-bind-key');
+        b.type = 'button';
+        b.addEventListener('click', () => (this.capturing === action ? this.stop('') : this.capture(action)));
+        this.caps.set(action, b);
+        list.append(h('div', 'rr-bind', h('span', '', label), b));
+      }
+      this.root.append(h('h4', '', group.title), list);
+    }
+    this.note.setAttribute('role', 'status');
+    this.resetBtn = button('初期配置に戻す', 'is-small', () => {
+      this.current = { ...DEFAULT_KEYBINDS };
+      this.stop('初期配置に戻しました');
+      cb.onUpdateSettings({ keybinds: { ...DEFAULT_KEYBINDS } });
+    });
+    this.paint();
+    window.addEventListener('keydown', this.onKey, true);
+    window.addEventListener('pointerdown', this.onPointer, true);
+  }
+
+  get foot(): HTMLElement {
+    return h('div', 'rr-binds-foot', this.note, this.resetBtn);
+  }
+
+  get isCapturing(): boolean {
+    return this.capturing !== null;
+  }
+
+  private static label(action: KeyAction): string {
+    for (const g of KEY_GROUPS) for (const [a, label] of g.keys) if (a === action) return label;
+    return action;
+  }
+
+  private capture(action: KeyAction): void {
+    this.capturing = action;
+    setText(this.note, 'Escでキャンセル。使用中のキーは入れ替わります');
+    this.paint();
+  }
+
+  stop(note: string): void {
+    this.capturing = null;
+    setText(this.note, note);
+    this.paint();
+  }
+
+  private paint(): void {
+    for (const [action, b] of this.caps) {
+      const on = this.capturing === action;
+      toggle(b, 'is-capturing', on);
+      setText(b, on ? 'キーを押してください…' : formatKeyCode(this.current[action]));
+      b.setAttribute('aria-label', `${KeybindPanel.label(action)}：${on ? 'キー入力待ち' : formatKeyCode(this.current[action])}`);
+    }
+  }
+
+  sync(settings: GameSettings): void {
+    const next = { ...DEFAULT_KEYBINDS, ...settings.keybinds };
+    if ((Object.keys(next) as KeyAction[]).every((a) => next[a] === this.current[a])) return;
+    this.current = next;
+    this.paint();
+  }
+
+  dispose(): void {
+    this.capturing = null;
+    window.removeEventListener('keydown', this.onKey, true);
+    window.removeEventListener('pointerdown', this.onPointer, true);
+  }
+}
+
 /** Live settings form. Used by both the title dialog and the pause menu, always reflecting the snapshot. */
 class SettingsPanel {
   readonly root = h('div', 'rr-settings');
@@ -285,6 +470,10 @@ class SettingsPanel {
   private readonly switches = new Map<SwitchKey, HTMLButtonElement>();
   private readonly qualities = new Map<GraphicsQuality, HTMLButtonElement>();
   private readonly mute: HTMLButtonElement;
+  private readonly general = h('div', 'rr-settings-page');
+  private readonly keys = h('div', 'rr-settings-page is-keys');
+  private readonly tabs: HTMLButtonElement[] = [];
+  private readonly binds: KeybindPanel;
   private dragging: SliderKey | null = null;
   private readonly release = (): void => {
     this.dragging = null;
@@ -304,7 +493,24 @@ class SettingsPanel {
       this.qualities.set(q.id, b);
       seg.append(b);
     }
-    this.root.append(h('div', 'rr-setting is-quality', h('span', '', 'グラフィック品質'), seg));
+    this.binds = new KeybindPanel(cb);
+    this.keys.append(this.binds.root, this.binds.foot);
+    const nav = h('div', 'rr-settings-tabs');
+    nav.setAttribute('role', 'tablist');
+    ['一般', 'キー配置'].forEach((label, i) => {
+      const b = h('button', 'rr-pill', label);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.addEventListener('click', () => {
+        b.blur();
+        this.openPage(i);
+      });
+      this.tabs.push(b);
+      nav.append(b);
+    });
+    this.root.append(nav, this.general, this.keys);
+    this.openPage(0);
+    this.general.append(h('div', 'rr-setting is-quality', h('span', '', 'グラフィック品質'), seg));
     for (const def of SLIDERS) {
       const input = h('input');
       input.type = 'range';
@@ -324,16 +530,35 @@ class SettingsPanel {
       });
       this.sliders.set(def.key, { input, out });
       const row = h('label', 'rr-setting', h('span', '', def.label), input, out);
-      this.root.append(row);
-      if (def.key === 'masterVolume') this.root.append(h('div', 'rr-setting is-switch', h('span', '', 'サウンドを消す'), this.mute));
+      this.general.append(row);
+      if (def.key === 'masterVolume') this.general.append(h('div', 'rr-setting is-switch', h('span', '', 'サウンドを消す'), this.mute));
     }
     for (const def of SWITCHES) {
       const b = this.switchButton(def.label, () => cb.onUpdateSettings({ [def.key]: b.getAttribute('aria-checked') !== 'true' }));
       this.switches.set(def.key, b);
-      this.root.append(h('div', 'rr-setting is-switch', h('span', '', def.label, h('small', '', def.note)), b));
+      this.general.append(h('div', 'rr-setting is-switch', h('span', '', def.label, h('small', '', def.note)), b));
     }
     window.addEventListener('pointerup', this.release);
     window.addEventListener('pointercancel', this.release);
+  }
+
+  private openPage(page: number): void {
+    this.binds.stop('');
+    show(this.general, page === 0);
+    show(this.keys, page === 1);
+    this.tabs.forEach((b, i) => {
+      toggle(b, 'is-active', i === page);
+      b.setAttribute('aria-selected', String(i === page));
+    });
+  }
+
+  get isCapturing(): boolean {
+    return this.binds.isCapturing;
+  }
+
+  /** The form left the screen: a pending capture must not swallow the next key of play. */
+  rest(): void {
+    if (this.binds.isCapturing) this.binds.stop('');
   }
 
   private switchButton(label: string, onClick: () => void): HTMLButtonElement {
@@ -354,6 +579,7 @@ class SettingsPanel {
   }
 
   sync(settings: GameSettings, muted: boolean): void {
+    this.binds.sync(settings);
     for (const [key, row] of this.sliders) {
       // The thumb belongs to the pointer until it is let go
       if (this.dragging === key) continue;
@@ -375,6 +601,7 @@ class SettingsPanel {
   }
 
   dispose(): void {
+    this.binds.dispose();
     window.removeEventListener('pointerup', this.release);
     window.removeEventListener('pointercancel', this.release);
   }
@@ -423,11 +650,11 @@ function dialog(el: HTMLElement, label: string): void {
 /* Inventory: gear, backpack, home vault                               */
 /* ------------------------------------------------------------------ */
 
-const WEAPONS: Array<{ id: Exclude<WeaponId, 'none'>; key: string; short: string }> = [
-  { id: 'pistol', key: '1', short: '拳銃' },
-  { id: 'smg', key: '2', short: 'SMG' },
-  { id: 'shotgun', key: '3', short: '散弾銃' },
-  { id: 'rifle', key: '4', short: '小銃' }
+const WEAPONS: Array<{ id: Exclude<WeaponId, 'none'>; key: KeyAction; short: string }> = [
+  { id: 'pistol', key: 'weapon1', short: '拳銃' },
+  { id: 'smg', key: 'weapon2', short: 'SMG' },
+  { id: 'shotgun', key: 'weapon3', short: '散弾銃' },
+  { id: 'rifle', key: 'weapon4', short: '小銃' }
 ];
 const TOOL_LABEL: Partial<Record<ToolId, string>> = { lockpick: 'ロックピック', mini_drill: 'ミニドリル', quiet_drill: '静音ドリル' };
 /** Mirrors the simulation's repair price per barricade tier. */
@@ -467,14 +694,14 @@ class InventoryPanel {
     for (const w of WEAPONS) {
       const note = h('small');
       const btn = button('', 'rr-gun', () => cb.onEquipWeapon(w.id));
-      btn.append(h('kbd', '', w.key), h('span', '', WEAPON_LABEL[w.id], note));
+      btn.append(keyCap(w.key), h('span', '', WEAPON_LABEL[w.id], note));
       this.guns.set(w.id, { btn, note });
       guns.append(btn);
     }
     this.silencer = button('', 'rr-gun', cb.onToggleSuppressor);
-    this.silencer.append(h('kbd', '', 'X'), h('span', '', 'サプレッサー', this.silencerNote));
+    this.silencer.append(keyCap('suppressor'), h('span', '', 'サプレッサー', this.silencerNote));
     this.medkit = button('', 'rr-gun is-medkit', cb.onUseMedkit);
-    this.medkit.append(h('kbd', '', 'H'), h('span', '', '救急キット', this.medkitNote));
+    this.medkit.append(keyCap('medkit'), h('span', '', '救急キット', this.medkitNote));
 
     const transferRow = (label: string, deposit: boolean): HTMLElement => {
       const row = h('div', 'rr-transfer', h('span', '', label));
@@ -505,7 +732,7 @@ class InventoryPanel {
       this.home
     );
     const close = button('', 'is-ghost', cb.onCloseInventory);
-    close.append('閉じる ', h('kbd', '', 'Tab'));
+    close.append('閉じる ', keyCap('inventory'));
     this.root.append(h('div', 'rr-sheet rr-inv-sheet', h('header', 'rr-sheet-head', h('h2', '', 'インベントリ'), h('div', 'rr-wallet', h('span', '', '所持金'), this.cash), close), this.body));
   }
 
@@ -665,6 +892,7 @@ class SearchPanel {
 
 const CHIPS = [100, 500, 2000, 10000, 50000];
 const GAMES: Array<{ id: CasinoGameKind; label: string }> = [
+  { id: 'juggler', label: 'ジャグラー' },
   { id: 'slots', label: 'スロット' },
   { id: 'blackjack', label: 'ブラックジャック' },
   { id: 'roulette', label: 'ルーレット' }
@@ -679,6 +907,12 @@ const ROULETTE_BETS: Array<{ type: RouletteBetType; label: string; pays: string 
   { type: 'high12', label: '25-36', pays: '3x' },
   { type: 'green', label: '緑0', pays: '14x' }
 ];
+/** Price of one medal. */
+const COIN_RATES = [20, 100, 500];
+const JUGGLER_MODES: Array<{ id: JugglerSettingMode; label: string; title: string }> = [
+  { id: 'vip', label: 'VIP高設定', title: 'VIP専用の甘い抽選' },
+  { id: 'real6', label: '実機設定6', title: '実機の最高設定と同じ確率' }
+];
 /** Seconds a result ribbon stays above the bar. */
 const RIBBON_SEC = 4.2;
 
@@ -687,7 +921,7 @@ class CasinoBar {
   readonly root = h('section', 'rr-casino');
   private readonly cash = h('strong');
   private readonly tabs = new Map<CasinoGameKind, HTMLButtonElement>();
-  private readonly pages: Record<CasinoGameKind, HTMLElement> = { slots: h('div', 'rr-play'), blackjack: h('div', 'rr-play'), roulette: h('div', 'rr-play is-roulette') };
+  private readonly pages: Record<CasinoGameKind, HTMLElement> = { slots: h('div', 'rr-play'), blackjack: h('div', 'rr-play'), roulette: h('div', 'rr-play is-roulette'), juggler: h('div', 'rr-juggler') };
   private readonly chips = new Map<number, HTMLButtonElement>();
   private readonly ribbon = h('p', 'rr-ribbon');
   private readonly leverBtn: HTMLButtonElement;
@@ -700,6 +934,20 @@ class CasinoBar {
   private readonly doubleBtn: HTMLButtonElement;
   private readonly zones = new Map<RouletteBetType, HTMLButtonElement>();
   private readonly spinBtn: HTMLButtonElement;
+  private readonly tray = h('div', 'rr-chiptray');
+  /* pachislot */
+  private readonly counters: Record<'total' | 'big' | 'reg' | 'since', HTMLElement> = { total: h('b'), big: h('b'), reg: h('b'), since: h('b') };
+  private readonly bonusLeft = h('span', 'rr-jg-left');
+  private readonly lamp = h('strong', 'rr-jg-lamp');
+  private readonly lampHint = h('span', 'rr-jg-hint', '1枚掛け推奨');
+  private readonly role = h('span', 'rr-jg-role');
+  private readonly rates = new Map<number, HTMLButtonElement>();
+  private readonly modes = new Map<JugglerSettingMode, HTMLButtonElement>();
+  private readonly oneBet: HTMLButtonElement;
+  private readonly maxBet: HTMLButtonElement;
+  private readonly jugglerLever: HTMLButtonElement;
+  private readonly leverText = h('span');
+  private readonly stops: HTMLButtonElement[] = [];
   private bet = CHIPS[0];
   private zone: RouletteBetType = 'red';
   private ribbonUntil = 0;
@@ -721,7 +969,7 @@ class CasinoBar {
       this.tabs.set(g.id, b);
       nav.append(b);
     }
-    const tray = h('div', 'rr-chiptray');
+    const { tray } = this;
     tray.setAttribute('role', 'group');
     tray.setAttribute('aria-label', 'ベット額');
     CHIPS.forEach((v, i) => {
@@ -761,6 +1009,46 @@ class CasinoBar {
     this.spinBtn = button('スピン', 'is-gold', () => cb.onPlayRoulette(this.bet, this.zone));
     this.pages.roulette.append(bets, this.spinBtn);
 
+    const count = (label: string, value: HTMLElement): HTMLElement => h('span', '', label, value);
+    const c = this.counters;
+    const group = (label: string, ...buttons: HTMLButtonElement[]): HTMLElement => {
+      const g = h('div', 'rr-jg-seg', ...buttons);
+      g.setAttribute('role', 'group');
+      g.setAttribute('aria-label', label);
+      return g;
+    };
+    const option = (label: string, title: string, pick: () => void): HTMLButtonElement => {
+      const b = h('button', '', label);
+      b.type = 'button';
+      b.title = title;
+      b.addEventListener('click', () => {
+        b.blur();
+        pick();
+      });
+      return b;
+    };
+    for (const v of COIN_RATES) this.rates.set(v, option(`$${v}`, `メダル1枚 ${money(v)}`, () => cb.onJugglerSetCoinValue(v)));
+    for (const m of JUGGLER_MODES) this.modes.set(m.id, option(m.label, m.title, () => cb.onJugglerSetMode(m.id)));
+    this.oneBet = button('1枚BET', '', () => cb.onJugglerBet(1));
+    this.maxBet = button('MAX BET (3枚)', '', () => cb.onJugglerBet(3));
+    this.jugglerLever = button('', 'is-gold is-lever', cb.onJugglerLever);
+    this.jugglerLever.append(this.leverText, keyCap('jugglerLever'));
+    (['左停止', '中停止', '右停止'] as const).forEach((label, i) => {
+      const b = button(label, 'rr-jg-stop', () => cb.onJugglerStop(i as 0 | 1 | 2));
+      b.append(keyCap(`jugglerStop${i + 1}` as KeyAction));
+      this.stops.push(b);
+    });
+    this.lamp.setAttribute('role', 'status');
+    this.pages.juggler.append(
+      h('div', 'rr-jg-data',
+        h('div', 'rr-jg-counter', count('総G', c.total), count('BB', c.big), count('RB', c.reg), count('現在G', c.since)),
+        this.lamp, this.lampHint, this.bonusLeft, this.role),
+      h('div', 'rr-jg-controls',
+        group('メダル1枚の値段', ...this.rates.values()),
+        group('設定', ...this.modes.values()),
+        this.oneBet, this.maxBet, this.jugglerLever, ...this.stops)
+    );
+
     this.ribbon.setAttribute('role', 'status');
     this.ribbon.hidden = true;
     const close = button('席を立つ', 'is-ghost', cb.onCloseCasino);
@@ -780,13 +1068,17 @@ class CasinoBar {
   /** The verdict in the machine's own words; the simulation only sends it once everything has come to rest. */
   announce(e: Extract<GameEvent, { type: 'casino_result' }>, s: GameSnapshot): void {
     const c = s.casino;
+    // Most pachislot games lose a few medals; only what the player aimed for earns a ribbon
+    if (e.game === 'juggler' && e.delta <= 0 && c.juggler.activeBonus === null) return;
     const sum = e.delta === 0 ? '±$0' : `${e.delta > 0 ? '+' : '−'}${money(Math.abs(e.delta))}`;
     let word = e.delta > 0 ? 'WIN!' : e.delta < 0 ? 'ハズレ' : '引き分け';
-    if (e.jackpot) word = 'JACKPOT!';
+    if (e.game === 'juggler') word = c.juggler.lastRoleLabel || word;
+    else if (e.jackpot) word = 'JACKPOT!';
     else if (e.game === 'blackjack' && c.bjStatus !== 'idle' && c.bjStatus !== 'playing') {
       word = { win: 'YOU WIN!', blackjack: 'BLACKJACK!', lose: c.bjPlayerTotal > 21 ? 'BUST' : 'ディーラーの勝ち', push: 'PUSH' }[c.bjStatus];
     } else if (e.game === 'roulette' && c.rouletteNumber !== null && c.rouletteColor) word = `${c.rouletteNumber} ${c.rouletteColor.toUpperCase()}`;
     this.ribbon.replaceChildren(h('b', '', word), h('span', '', sum));
+    if (e.game === 'juggler' && e.delta <= 0) this.ribbon.replaceChildren(h('b', '', word));
     const big = e.jackpot === true || (e.game === 'blackjack' && c.bjStatus === 'blackjack');
     this.ribbon.className = `rr-ribbon ${e.delta > 0 ? 'is-win' : e.delta < 0 ? 'is-lose' : ''}${big ? ' is-big' : ''}`;
     // Restart the entrance when two results follow each other
@@ -814,6 +1106,7 @@ class CasinoBar {
       enable(b, active || !locked);
     }
     for (const g of GAMES) show(this.pages[g.id], g.id === c.activeGame);
+    show(this.tray, c.activeGame !== 'juggler');
     for (const [v, b] of this.chips) {
       toggle(b, 'is-on', v === this.bet);
       b.setAttribute('aria-pressed', String(v === this.bet));
@@ -822,7 +1115,8 @@ class CasinoBar {
     const poor = !locked && p.cash < this.bet;
     const ready = !locked && !poor;
 
-    if (c.activeGame === 'slots') {
+    if (c.activeGame === 'juggler') this.updateJuggler(s);
+    else if (c.activeGame === 'slots') {
       setText(this.leverBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'レバーを引く');
       enable(this.leverBtn, ready);
     } else if (c.activeGame === 'blackjack') {
@@ -848,6 +1142,47 @@ class CasinoBar {
       setText(this.spinBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'スピン');
       enable(this.spinBtn, ready);
     }
+  }
+
+  private updateJuggler(s: GameSnapshot): void {
+    const j = s.casino.juggler;
+    setText(this.counters.total, String(j.totalGames));
+    setText(this.counters.big, String(j.bigCount));
+    setText(this.counters.reg, String(j.regCount));
+    setText(this.counters.since, String(j.gamesSinceBonus));
+
+    const lit = j.gogoLit && j.activeBonus === null;
+    setText(this.lamp, j.activeBonus ? 'BONUS消化中' : lit ? 'ペカッ! 7揃い目押し' : '通常時：左BAR狙い');
+    toggle(this.lamp, 'is-lit', lit);
+    toggle(this.lamp, 'is-bonus', j.activeBonus !== null);
+    show(this.lampHint, lit && j.phase === 'idle');
+    show(this.bonusLeft, j.activeBonus !== null);
+    if (j.activeBonus) setText(this.bonusLeft, `${j.activeBonus === 'big' ? 'BIG' : 'REG'} 残り ${j.bonusMedalsRemaining}枚`);
+    const idle = j.phase === 'idle';
+    setText(this.role, j.phase === 'spinning' ? '' : j.isReplayBet && idle ? 'リプレイ：次は無料' : j.lastRoleLabel);
+
+    const free = idle && !j.activeBonus && !j.pendingBonus && !j.isReplayBet;
+    for (const [v, b] of this.rates) {
+      b.setAttribute('aria-pressed', String(v === j.coinValue));
+      enable(b, free || v === j.coinValue);
+    }
+    for (const [id, b] of this.modes) {
+      b.setAttribute('aria-pressed', String(id === j.mode));
+      enable(b, free || id === j.mode);
+    }
+    // Same price the simulation takes: replays ride free, bonus games cost two medals
+    const price = (medals: number): number => (j.isReplayBet ? 0 : (j.activeBonus ? 2 : medals) * j.coinValue);
+    const cash = s.player.cash;
+    enable(this.oneBet, idle && j.pendingBonus !== null && cash >= price(1));
+    enable(this.maxBet, idle && cash >= price(3));
+    const auto = price(j.pendingBonus ? 1 : 3);
+    const broke = idle && cash < auto;
+    setText(this.leverText, broke ? '所持金不足' : 'レバーON');
+    enable(this.jugglerLever, j.phase === 'ready' || (idle && !broke));
+    this.stops.forEach((b, i) => {
+      enable(b, j.reelSpinning[i]);
+      toggle(b, 'is-live', j.reelSpinning[i]);
+    });
   }
 }
 
@@ -930,7 +1265,7 @@ class HudController implements IHudController {
     if (pick) this.cb.onSleepToHour(pick.hour);
   };
   private readonly targets = h('div', 'rr-panel rr-targets');
-  private readonly targetRows = new Map<EnterableBuildingId, HTMLElement>();
+  private readonly targetRows = new Map<EnterableBuildingId, HTMLButtonElement[]>();
   private readonly muteBtns: HTMLButtonElement[] = [];
   private readonly crosshair = h('div', 'rr-crosshair', h('i'), h('i'), h('i'), h('i'), h('b'));
   private readonly clerk = h('div', 'rr-clerk');
@@ -995,7 +1330,19 @@ class HudController implements IHudController {
   private readonly pause = h('section', 'rr-modal rr-pause');
   private readonly resetBtn: HTMLButtonElement;
   private readonly savedAt = h('small');
+  /** The cursor is free here, so the pins are offered a second time. */
+  private readonly pausePins = h('div', 'rr-pins');
   private readonly over = h('section', 'rr-modal rr-over');
+
+  /* loading */
+  private readonly loading = h('div', 'rr-loading');
+  private readonly loadingTitle = h('strong', 'rr-loading-title');
+  private readonly loadingDetail = h('p', 'rr-loading-detail');
+  private readonly loadingBar = h('div', 'rr-loading-track', h('i'));
+  private readonly loadingPct = h('span', 'rr-loading-pct');
+  private readonly loadingTip = h('p', 'rr-loading-tip');
+  private tipTimer = 0;
+  private tipIndex = Math.floor(Math.random() * LOADING_TIPS.length);
 
   constructor(container: HTMLElement, private readonly cb: HudCallbacks) {
     this.startBtn = button('新規スタート', 'is-primary is-large', cb.onStartNewGame);
@@ -1007,13 +1354,13 @@ class HudController implements IHudController {
     this.search = new SearchPanel(cb);
     this.casino = new CasinoBar(cb);
     this.pausePanel = new SettingsPanel(cb);
-    const slot = (key: string, label: string): StealthSlot => {
+    const slot = (key: KeyAction, label: string): StealthSlot => {
       const value = h('b');
-      const root = h('div', 'rr-stealth-slot', h('kbd', '', key), h('span', '', label), value);
+      const root = h('div', 'rr-stealth-slot', keyCap(key), h('span', '', label), value);
       this.stealth.append(root);
       return { root, value };
     };
-    this.stealthSlots = { shout: slot('Q', '威嚇'), tie: slot('T', '結束バンド'), silencer: slot('X', 'サプレッサー'), smoke: slot('G', 'スモーク'), medkit: slot('H', '救急キット') };
+    this.stealthSlots = { shout: slot('shout', '威嚇'), tie: slot('subdue', '結束バンド'), silencer: slot('suppressor', 'サプレッサー'), smoke: slot('smoke', 'スモーク'), medkit: slot('medkit', '救急キット') };
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 56 56');
@@ -1047,7 +1394,75 @@ class HudController implements IHudController {
     for (const [el, label] of [[this.shop, '闇市場'], [this.caught, '警察に包囲された'], [this.pause, 'ポーズメニュー'], [this.over, 'ゲームオーバー']] as const) dialog(el, label);
     window.addEventListener('keydown', this.onBedKey);
     window.addEventListener('keydown', this.onEscape);
+    this.buildLoading();
     container.append(this.root);
+  }
+
+  isCapturingKeybind(): boolean {
+    return this.titlePanel.isCapturing || this.pausePanel.isCapturing;
+  }
+
+  /* ----------------------------- loading ------------------------------ */
+
+  private buildLoading(): void {
+    this.loading.setAttribute('role', 'status');
+    this.loading.setAttribute('aria-live', 'polite');
+    this.loading.append(
+      h('div', 'rr-loading-sun'),
+      h('div', 'rr-loading-main',
+        h('span', 'rr-loading-kicker', 'PALM BAY // HEIST 3D'),
+        h('div', 'rr-loading-logo', 'SUNSET SYNDICATE'),
+        h('div', 'rr-loading-stage', this.loadingTitle, this.loadingPct),
+        this.loadingBar,
+        this.loadingDetail),
+      this.loadingTip
+    );
+    this.loading.inert = true;
+    // Outside the HUD layer, whose own stacking context would hold it below other overlays
+    document.body.append(this.loading);
+  }
+
+  /** Full-screen curtain between places. The caller raises it, prepares the view, then lowers it. */
+  setLoading(state: LoadingOverlayState): void {
+    const open = this.loading.classList.contains('is-open');
+    if (!state.visible) {
+      window.clearInterval(this.tipTimer);
+      this.tipTimer = 0;
+      if (open) setVar(this.loadingBar, '--p', '1');
+      toggle(this.loading, 'is-open', false);
+      this.loading.inert = true;
+      return;
+    }
+    if (!open) {
+      this.loading.inert = false;
+      toggle(this.loading, 'is-open', true);
+      // A new curtain starts from an empty bar instead of sliding back from the last one
+      toggle(this.loadingBar, 'is-reset', true);
+      setVar(this.loadingBar, '--p', '0');
+      void this.loadingBar.offsetWidth;
+      toggle(this.loadingBar, 'is-reset', false);
+      this.tipIndex = (this.tipIndex + 1) % LOADING_TIPS.length;
+    }
+    const known = state.progress !== undefined && Number.isFinite(state.progress);
+    // Accepts 0..1 and, leniently, percentages
+    const raw = known ? (state.progress as number) : 0;
+    const progress = Math.max(0, Math.min(1, raw > 1 ? raw / 100 : raw));
+    toggle(this.loadingBar, 'is-unknown', !known);
+    if (known) setVar(this.loadingBar, '--p', progress.toFixed(3));
+    setText(this.loadingPct, known ? `${Math.round(progress * 100)}%` : '');
+    setText(this.loadingTitle, state.title ?? 'ロード中');
+    setText(this.loadingDetail, state.detail ?? '街とマテリアルを準備しています…');
+    window.clearInterval(this.tipTimer);
+    this.tipTimer = 0;
+    if (state.tip) setKeyed(this.loadingTip, state.tip);
+    else {
+      const tip = (): void => setKeyed(this.loadingTip, LOADING_TIPS[this.tipIndex]);
+      tip();
+      this.tipTimer = window.setInterval(() => {
+        this.tipIndex = (this.tipIndex + 1) % LOADING_TIPS.length;
+        tip();
+      }, 3600);
+    }
   }
 
   /* ------------------------------ build ------------------------------ */
@@ -1073,7 +1488,7 @@ class HudController implements IHudController {
       h(
         'div',
         'rr-title-main',
-        h('h1', '', h('span', 'rr-logo', 'ROB RUN'), h('span', 'rr-logo-sub', h('i', '', '//'), ' LOOTY BAY')),
+        h('h1', '', h('span', 'rr-logo', 'SUNSET SYNDICATE'), h('span', 'rr-logo-sub', h('i', '', '//'), ' PALM BAY')),
         h('p', 'rr-lead', '陽光まぶしい海辺の街で、一攫千金の大仕事を。'),
         steps,
         h('div', 'rr-title-actions', this.startBtn, this.continueBtn, button('設定', 'is-ghost is-settings', () => this.openTitleSettings(true)))
@@ -1094,6 +1509,7 @@ class HudController implements IHudController {
 
   private openTitleSettings(open: boolean): void {
     show(this.titleSettings, open);
+    if (!open) this.titlePanel.rest();
     if (open) this.titleSettings.focus({ preventScroll: true });
   }
 
@@ -1111,11 +1527,9 @@ class HudController implements IHudController {
     const bagPill = h('div', 'rr-pill');
     setKeyed(bagPill, '[Tab] インベントリ');
     this.bag.append(h('div', 'rr-row', h('span', '', 'バッグ'), this.bagValue, this.bagWeight), this.bagBar, bagPill);
-    for (const id of TARGETS) {
-      const chip = h('span', 'rr-target', BUILDING_LABEL[id]);
-      this.targetRows.set(id, chip);
-      this.targets.append(chip);
-    }
+    this.targets.append(h('span', 'rr-targets-title', 'TARGETS'), ...TARGETS.map((id) => this.targetChip(id)));
+    this.targets.setAttribute('role', 'group');
+    this.targets.setAttribute('aria-label', 'レーダーに固定する標的');
     const purse = h('div', 'rr-panel rr-purse', h('div', 'rr-row is-cash', h('span', '', '所持金'), this.cash), this.vaultRow, this.bag);
     const topRight = h('div', 'rr-corner is-tr', this.clock, purse, this.targets);
 
@@ -1131,7 +1545,7 @@ class HudController implements IHudController {
     const bottomLeft = h('div', 'rr-corner is-bl', this.mapRing, this.muteButton('is-compact'));
 
     for (const { id, key, short } of WEAPONS) {
-      const el = h('span', 'rr-slot', h('kbd', '', key), short);
+      const el = h('span', 'rr-slot', keyCap(key), short);
       this.slots.push({ id, el });
     }
     this.weapon.append(
@@ -1157,6 +1571,30 @@ class HudController implements IHudController {
     );
     const centre = h('div', 'rr-centre', this.exchange, this.prompt, this.bed, this.vehiclePrompt, this.stealth);
     this.game.append(this.crosshair, h('div', 'rr-focus', this.subdue, this.clerk), centre, this.raid, topLeft, topRight, bottomLeft, bottomRight);
+  }
+
+  /** Pins its building on the radar; pressing the pinned one again clears it. */
+  private targetChip(id: EnterableBuildingId): HTMLButtonElement {
+    const b = h('button', 'rr-target', BUILDING_LABEL[id]);
+    b.type = 'button';
+    b.title = 'クリックでレーダーに固定';
+    b.addEventListener('click', () => {
+      b.blur();
+      pinnedBuilding.id = pinnedBuilding.id === id ? null : id;
+      this.paintPins();
+      this.pushToast(pinnedBuilding.id ? `${BUILDING_LABEL[id]}をレーダーに固定` : 'レーダーの固定を解除', 'info');
+    });
+    this.targetRows.set(id, [...(this.targetRows.get(id) ?? []), b]);
+    return b;
+  }
+
+  private paintPins(): void {
+    for (const [id, chips] of this.targetRows) for (const el of chips) {
+      const on = String(pinnedBuilding.id === id);
+      if (el.getAttribute('aria-pressed') === on) continue;
+      el.setAttribute('aria-pressed', on);
+      toggle(el, 'is-pinned', on === 'true');
+    }
   }
 
   private buildShop(): void {
@@ -1234,11 +1672,13 @@ class HudController implements IHudController {
   private buildPause(): void {
     const save = button('セーブする', '', this.cb.onManualSave);
     save.append(this.savedAt);
+    this.pausePins.append(h('span', '', 'レーダーに固定'), ...TARGETS.map((id) => this.targetChip(id)));
     this.pause.append(
       h(
         'div',
         'rr-sheet is-wide',
         h('header', 'rr-sheet-head', h('h2', '', 'ポーズ中'), h('div', 'rr-pause-actions', button('ゲームに戻る', 'is-primary', this.cb.onResume), save, button('タイトルに戻る', 'is-ghost', this.cb.onReturnToTitle))),
+        this.pausePins,
         h('div', 'rr-columns', h('section', '', h('h3', '', '設定'), this.pausePanel.root), h('section', '', h('h3', '', '操作方法'), controlsList(), tipsList())),
         h('footer', '', this.resetBtn)
       )
@@ -1325,6 +1765,8 @@ class HudController implements IHudController {
     this.handleEvents(events);
     for (const e of events) if (e.type === 'casino_result') this.casino.announce(e, s);
 
+    if (adoptBinds(s.settings.keybinds)) repaintKeys(this.root);
+
     for (const b of this.muteBtns) {
       setText(b, isMuted ? 'サウンド：オフ' : 'サウンド：オン');
       if (b.getAttribute('aria-pressed') !== String(isMuted)) b.setAttribute('aria-pressed', String(isMuted));
@@ -1364,6 +1806,9 @@ class HudController implements IHudController {
   private enterPhase(phase: GamePhase, shopMode: GameSnapshot['shopMode']): void {
     this.phase = phase;
     show(this.titleSettings, false);
+    this.titlePanel.rest();
+    this.pausePanel.rest();
+    if (phase === 'title') pinnedBuilding.id = null;
     if (phase === 'shop') this.selectTab(shopMode === 'garage' ? 'garage' : 'all');
     show(this.titleScreen, phase === 'title');
     // At the tables only the bar remains: the machines are the interface
@@ -1405,7 +1850,7 @@ class HudController implements IHudController {
 
   private updatePlace(s: GameSnapshot): void {
     const map: MapId = s.currentMap;
-    setText(this.mapBadge, { home: 'おうち / SAFEHOUSE', city: 'LOOTY BAY', casino: 'GOLDEN PALM' }[map]);
+    setText(this.mapBadge, { home: 'おうち / SAFEHOUSE', city: 'PALM BAY', casino: 'GOLDEN PALM' }[map]);
     toggle(this.mapBadge, 'is-home', map === 'home');
     toggle(this.mapBadge, 'is-casino', map === 'casino');
     setText(this.rank, s.stats.rankTitle);
@@ -1450,7 +1895,8 @@ class HudController implements IHudController {
     setText(this.bagValue, load >= 0.98 ? '満杯！' : load >= 0.7 ? '重い！' : p.lootValue > 0 ? money(p.lootValue) : '');
     setVar(this.bagBar, '--v', pct(p.lootWeight, p.maxLootWeight));
     toggle(this.bag, 'is-heavy', load >= 0.7);
-    for (const [id, el] of this.targetRows) {
+    this.paintPins();
+    for (const [id, chips] of this.targetRows) for (const el of chips) {
       toggle(el, 'is-done', s.stats.buildingsHit[id]);
       toggle(el, 'is-alarm', s.alarms[id]);
       toggle(el, 'is-here', p.activeBuildingId === id);
@@ -1520,13 +1966,13 @@ class HudController implements IHudController {
     show(this.prompt, Boolean(a));
     if (a) {
       for (const st of ['prompt', 'progress', 'jammed', 'blocked']) toggle(this.prompt, `is-${st}`, a.status === st);
-      setText(this.promptKey, a.status === 'blocked' ? '!' : 'E');
+      this.setPromptKey(a.status === 'blocked' ? '!' : keyLabel('interact'));
       // The exchange badge spells out the batch size, so the label need not repeat it
       setText(this.promptLabel, a.label.replace(/\s*\/?\s*\$[\d,]+ずつ/, '').replace(/\s*\(\s*\)/, ''));
       const needsMask = a.status === 'blocked' && !p.isMasked && (a.blockedReason ?? '').includes('マスク');
       show(this.promptMask, needsMask);
       toggle(this.prompt, 'is-mask', needsMask);
-      if (needsMask) setText(this.promptKey, 'M');
+      if (needsMask) this.setPromptKey(keyLabel('mask'));
       const raw = a.status === 'blocked' ? a.blockedReason ?? a.hint : a.status === 'jammed' ? 'ジャム解除！' : a.hint;
       // The badge above already spells out the batch size and what is left
       const hint = counting ? raw.replace(/^\[E\]\s*/, '').replace(/\s*\$[\d,]+ずつ.*$/, '') : raw.replace(/^\[E\]\s*/, '');
@@ -1538,6 +1984,12 @@ class HudController implements IHudController {
     show(this.bed, this.bedReady);
     show(this.vehiclePrompt, live && Boolean(s.vehiclePrompt));
     if (s.vehiclePrompt) setKeyed(this.vehiclePrompt, s.vehiclePrompt);
+  }
+
+  /** Long names such as "Space" shrink to fit the ring. */
+  private setPromptKey(label: string): void {
+    setText(this.promptKey, label);
+    toggle(this.promptKey, 'is-long', label.length > 2);
   }
 
   /** Shows the batch being counted out at a fence. Returns whether the badge is up. */
@@ -1665,6 +2117,8 @@ class HudController implements IHudController {
 
   dispose(): void {
     window.clearTimeout(this.resetArmed);
+    window.clearInterval(this.tipTimer);
+    this.loading.remove();
     window.removeEventListener('keydown', this.onEscape);
     window.removeEventListener('keydown', this.onBedKey);
     this.titlePanel.dispose();

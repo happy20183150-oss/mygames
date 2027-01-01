@@ -1,6 +1,19 @@
 import { createSoundEngine } from './audio/soundEngine';
 import { createGameSimulation } from './simulation/gameSimulation';
-import type { GamePhase, HudCallbacks, InputState } from './types/contracts';
+import type {
+  GameEvent,
+  GamePhase,
+  GraphicsQuality,
+  HudCallbacks,
+  IGameSimulation,
+  IHudController,
+  ISoundEngine,
+  IWorldRenderer,
+  InputState,
+  KeyAction,
+  KeybindMap,
+  MapId
+} from './types/contracts';
 import { createHudController } from './ui/hudController';
 import { createWorldRenderer } from './visuals/worldRenderer';
 
@@ -18,17 +31,41 @@ const PREVENT_DEFAULT_CODES = new Set([
   'ArrowRight'
 ]);
 
-const viewport = document.getElementById('viewport');
-const hudRoot = document.getElementById('hud-root');
+const LOADING_TIPS: readonly string[] = [
+  '右上のターゲット名（ハーバー社など）をクリックすると、レーダーに方向と距離をピン留めできます。',
+  'ジャグラー通常時は左リールに BAR を狙ってチェリーをフォロー。ペカッたら 1枚掛けで 7揃い目押し！',
+  '設定の「キー配置」タブから、移動・アクション・ジャグラー停止ボタンまで自由に変更できます。',
+  'ガラスを撃つ・車で突入すると即侵入できますが警報リスク大。裏口ピッキングなら無音で潜入可能です。',
+  '深夜0時になると自宅に襲撃隊が来ます。現金は金庫へ預け、バリケードとタレットで備えましょう。',
+  '重く感じる場合は設定の「グラフィック品質」を「高画質」または「標準」に切り替えてください。'
+];
 
-if (!viewport || !hudRoot) {
+const MAP_LOAD_LABEL: Record<MapId, [string, string]> = {
+  city: ['PALM BAY へ移動中…', '街並み・交通・照明データを展開しています'],
+  home: ['おうちへ帰還中…', '隠れ家とガレージを読み込んでいます'],
+  casino: ['GOLDEN PALM カジノへ入場中…', 'スロット・ジャグラー・テーブルを準備中']
+};
+
+const QUALITY_LABEL: Record<GraphicsQuality, string> = {
+  ultra: 'ウルトラ (超高精細)',
+  high: '高画質',
+  standard: '標準'
+};
+
+const viewportEl = document.getElementById('viewport');
+const hudRootEl = document.getElementById('hud-root');
+
+if (!viewportEl || !hudRootEl) {
   throw new Error('Missing #viewport or #hud-root container in index.html');
 }
 
-const sim = createGameSimulation();
-const renderer = createWorldRenderer(viewport);
-const sound = createSoundEngine();
-sound.setVolume(sim.getSettings().masterVolume);
+const viewport: HTMLElement = viewportEl;
+const hudRoot: HTMLElement = hudRootEl;
+
+let sim: IGameSimulation;
+let renderer: IWorldRenderer;
+let sound: ISoundEngine;
+let hud: IHudController;
 
 const heldKeys = new Set<string>();
 let mouseLeftHeld = false;
@@ -48,9 +85,29 @@ let pendingReloadPressed = false;
 let pendingFirstPersonTogglePressed = false;
 let pendingWeaponSlotPressed: 1 | 2 | 3 | 4 | null = null;
 let suppressPointerLockPause = false;
-let prevPhase: GamePhase = sim.getPhase();
+let prevPhase: GamePhase = 'title';
 let rafId = 0;
 let lastTime = performance.now();
+let isLoading = false;
+let tipIndex = 0;
+
+function nextTip(): string {
+  const tip = LOADING_TIPS[tipIndex % LOADING_TIPS.length];
+  tipIndex = (tipIndex + 1) % LOADING_TIPS.length;
+  return tip;
+}
+
+function nextFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = Math.max(1, count);
+    const stepFrame = () => {
+      remaining -= 1;
+      if (remaining <= 0) resolve();
+      else window.requestAnimationFrame(stepFrame);
+    };
+    window.requestAnimationFrame(stepFrame);
+  });
+}
 
 function clearHeldInputs(): void {
   heldKeys.clear();
@@ -75,7 +132,7 @@ function clearHeldInputs(): void {
 function requestLock(): void {
   if (document.pointerLockElement === viewport) return;
   try {
-    const maybePromise = viewport!.requestPointerLock?.() as unknown as Promise<void> | undefined;
+    const maybePromise = viewport.requestPointerLock?.() as unknown as Promise<void> | undefined;
     if (maybePromise && typeof maybePromise.catch === 'function') {
       maybePromise.catch(() => {
         // Pointer lock may be unavailable or denied in sandboxed/automated browsers.
@@ -93,6 +150,69 @@ function releaseLockWithoutPause(): void {
     document.exitPointerLock?.();
   } catch {
     suppressPointerLockPause = false;
+  }
+}
+
+function isFallbackFree(code: string, kb: KeybindMap): boolean {
+  for (const bound of Object.values(kb)) {
+    if (bound === code) return false;
+  }
+  return true;
+}
+
+function matchesBind(code: string, action: KeyAction, kb: KeybindMap): boolean {
+  if (code === kb[action]) return true;
+  if (action === 'sprint' && kb.sprint === 'ShiftLeft' && code === 'ShiftRight' && isFallbackFree('ShiftRight', kb)) {
+    return true;
+  }
+  if (action === 'crouch' && kb.crouch === 'KeyC' && code === 'ControlLeft' && isFallbackFree('ControlLeft', kb)) {
+    return true;
+  }
+  if (action === 'firstPerson' && kb.firstPerson === 'KeyV' && code === 'KeyB' && isFallbackFree('KeyB', kb)) {
+    return true;
+  }
+  if (action === 'inventory' && kb.inventory === 'Tab' && code === 'KeyI' && isFallbackFree('KeyI', kb)) {
+    return true;
+  }
+  return false;
+}
+
+function isActionHeld(action: KeyAction, kb: KeybindMap): boolean {
+  for (const code of heldKeys) {
+    if (matchesBind(code, action, kb)) return true;
+  }
+  return false;
+}
+
+async function runWithLoading(
+  title: string,
+  detail: string,
+  work: () => void,
+  pendingEvents: GameEvent[] = [],
+  reacquireLock = false
+): Promise<void> {
+  if (isLoading) return;
+  isLoading = true;
+  const tip = nextTip();
+  clearHeldInputs();
+  hud.setLoading?.({ visible: true, title, detail, progress: 32, tip });
+  try {
+    await nextFrames(2);
+    work();
+    const snap = sim.getSnapshot();
+    prevPhase = snap.phase;
+    renderer.prepareView?.(snap);
+    hud.update(snap, pendingEvents, sound.isMuted());
+    sound.update(snap, pendingEvents, 0);
+    hud.setLoading?.({ visible: true, title, detail: '準備完了', progress: 100, tip });
+    await nextFrames(1);
+  } finally {
+    hud.setLoading?.({ visible: false });
+    lastTime = performance.now();
+    isLoading = false;
+  }
+  if (reacquireLock && sim.getPhase() === 'playing') {
+    requestLock();
   }
 }
 
@@ -124,46 +244,39 @@ function makeEmptyInput(): InputState {
   };
 }
 
+function consumePendingPresses(): void {
+  pendingLookDeltaYaw = 0;
+  pendingLookDeltaPitch = 0;
+  pendingInteractPressed = false;
+  pendingVehicleTogglePressed = false;
+  pendingMaskTogglePressed = false;
+  pendingShoutPressed = false;
+  pendingSubduePressed = false;
+  pendingSuppressorTogglePressed = false;
+  pendingSmokePressed = false;
+  pendingMedkitPressed = false;
+  pendingFirePressed = false;
+  pendingReloadPressed = false;
+  pendingFirstPersonTogglePressed = false;
+  pendingWeaponSlotPressed = null;
+}
+
 function buildInput(dt: number, phase: GamePhase): InputState {
+  const kb = sim.getSettings().keybinds;
+
   if (phase === 'looting') {
-    const forward = (heldKeys.has('KeyW') ? 1 : 0) - (heldKeys.has('KeyS') ? 1 : 0);
-    const right = (heldKeys.has('KeyD') ? 1 : 0) - (heldKeys.has('KeyA') ? 1 : 0);
+    const forward = (isActionHeld('moveForward', kb) ? 1 : 0) - (isActionHeld('moveBack', kb) ? 1 : 0);
+    const right = (isActionHeld('moveRight', kb) ? 1 : 0) - (isActionHeld('moveLeft', kb) ? 1 : 0);
     const input = makeEmptyInput();
     input.forward = forward;
     input.right = right;
     input.medkitPressed = pendingMedkitPressed;
-    pendingLookDeltaYaw = 0;
-    pendingLookDeltaPitch = 0;
-    pendingInteractPressed = false;
-    pendingVehicleTogglePressed = false;
-    pendingMaskTogglePressed = false;
-    pendingShoutPressed = false;
-    pendingSubduePressed = false;
-    pendingSuppressorTogglePressed = false;
-    pendingSmokePressed = false;
-    pendingMedkitPressed = false;
-    pendingFirePressed = false;
-    pendingReloadPressed = false;
-    pendingFirstPersonTogglePressed = false;
-    pendingWeaponSlotPressed = null;
+    consumePendingPresses();
     return input;
   }
 
   if (phase !== 'playing') {
-    pendingLookDeltaYaw = 0;
-    pendingLookDeltaPitch = 0;
-    pendingInteractPressed = false;
-    pendingVehicleTogglePressed = false;
-    pendingMaskTogglePressed = false;
-    pendingShoutPressed = false;
-    pendingSubduePressed = false;
-    pendingSuppressorTogglePressed = false;
-    pendingSmokePressed = false;
-    pendingMedkitPressed = false;
-    pendingFirePressed = false;
-    pendingReloadPressed = false;
-    pendingFirstPersonTogglePressed = false;
-    pendingWeaponSlotPressed = null;
+    consumePendingPresses();
     return makeEmptyInput();
   }
 
@@ -175,16 +288,16 @@ function buildInput(dt: number, phase: GamePhase): InputState {
   if (heldKeys.has('ArrowUp')) lookDeltaPitch += ARROW_PITCH_SPEED * arrowScale * dt;
   if (heldKeys.has('ArrowDown')) lookDeltaPitch -= ARROW_PITCH_SPEED * arrowScale * dt;
 
-  const forward = (heldKeys.has('KeyW') ? 1 : 0) - (heldKeys.has('KeyS') ? 1 : 0);
-  const right = (heldKeys.has('KeyD') ? 1 : 0) - (heldKeys.has('KeyA') ? 1 : 0);
+  const forward = (isActionHeld('moveForward', kb) ? 1 : 0) - (isActionHeld('moveBack', kb) ? 1 : 0);
+  const right = (isActionHeld('moveRight', kb) ? 1 : 0) - (isActionHeld('moveLeft', kb) ? 1 : 0);
   const input: InputState = {
     forward,
     right,
-    sprint: heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight'),
-    crouch: heldKeys.has('KeyC') || heldKeys.has('ControlLeft'),
-    jump: heldKeys.has('Space'),
-    handbrake: heldKeys.has('Space'),
-    interactHeld: heldKeys.has('KeyE'),
+    sprint: isActionHeld('sprint', kb),
+    crouch: isActionHeld('crouch', kb),
+    jump: isActionHeld('jump', kb),
+    handbrake: isActionHeld('jump', kb),
+    interactHeld: isActionHeld('interact', kb),
     interactPressed: pendingInteractPressed,
     vehicleTogglePressed: pendingVehicleTogglePressed,
     maskTogglePressed: pendingMaskTogglePressed,
@@ -203,21 +316,7 @@ function buildInput(dt: number, phase: GamePhase): InputState {
     lookDeltaPitch
   };
 
-  pendingLookDeltaYaw = 0;
-  pendingLookDeltaPitch = 0;
-  pendingInteractPressed = false;
-  pendingVehicleTogglePressed = false;
-  pendingMaskTogglePressed = false;
-  pendingShoutPressed = false;
-  pendingSubduePressed = false;
-  pendingSuppressorTogglePressed = false;
-  pendingSmokePressed = false;
-  pendingMedkitPressed = false;
-  pendingFirePressed = false;
-  pendingReloadPressed = false;
-  pendingFirstPersonTogglePressed = false;
-  pendingWeaponSlotPressed = null;
-
+  consumePendingPresses();
   return input;
 }
 
@@ -225,14 +324,22 @@ const callbacks: HudCallbacks = {
   onStartNewGame: () => {
     sound.unlock();
     clearHeldInputs();
+    if (sim.getSnapshot().currentMap !== 'home') {
+      void runWithLoading('おうちへ移動中…', '新規ゲームの隠れ家を準備しています', () => {
+        sim.startNewGame();
+      }, [], true);
+      return;
+    }
     sim.startNewGame();
     requestLock();
   },
   onContinueGame: () => {
     sound.unlock();
     clearHeldInputs();
-    sim.continueGame();
-    requestLock();
+    if (!sim.hasSaveData()) return;
+    void runWithLoading('セーブデータを読み込み中…', 'マップとシェーダーを復元しています', () => {
+      sim.continueGame();
+    }, [], true);
   },
   onResume: () => {
     sound.unlock();
@@ -261,6 +368,12 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     clearHeldInputs();
     releaseLockWithoutPause();
+    if (sim.getSnapshot().currentMap !== 'home') {
+      void runWithLoading('タイトルへ戻っています…', 'シーンを切り替えています', () => {
+        sim.returnToTitle();
+      }, [], false);
+      return;
+    }
     sim.returnToTitle();
   },
   onCloseShop: () => {
@@ -355,6 +468,26 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     sim.playSlots(bet);
   },
+  onJugglerBet: (medals) => {
+    sound.unlock();
+    sim.jugglerBet(medals);
+  },
+  onJugglerLever: () => {
+    sound.unlock();
+    sim.jugglerLever();
+  },
+  onJugglerStop: (reelIndex) => {
+    sound.unlock();
+    sim.jugglerStop(reelIndex);
+  },
+  onJugglerSetCoinValue: (value) => {
+    sound.unlock();
+    sim.jugglerSetCoinValue(value);
+  },
+  onJugglerSetMode: (mode) => {
+    sound.unlock();
+    sim.jugglerSetMode(mode);
+  },
   onPlayRoulette: (bet, betType) => {
     sound.unlock();
     sim.playRoulette(bet, betType);
@@ -383,6 +516,25 @@ const callbacks: HudCallbacks = {
   },
   onUpdateSettings: (patch) => {
     sound.unlock();
+    if (
+      patch.graphicsQuality !== undefined &&
+      patch.graphicsQuality !== sim.getSettings().graphicsQuality
+    ) {
+      const nextQuality = patch.graphicsQuality;
+      void runWithLoading(
+        'グラフィック品質を変更中…',
+        `${QUALITY_LABEL[nextQuality]} のシェーダーを再構築しています`,
+        () => {
+          sim.updateSettings(patch);
+          if (typeof patch.masterVolume === 'number') {
+            sound.setVolume(patch.masterVolume);
+          }
+        },
+        [],
+        false
+      );
+      return;
+    }
     sim.updateSettings(patch);
     if (typeof patch.masterVolume === 'number') {
       sound.setVolume(patch.masterVolume);
@@ -398,19 +550,28 @@ const callbacks: HudCallbacks = {
   }
 };
 
-const hud = createHudController(hudRoot, callbacks);
-
 function onKeyDown(e: KeyboardEvent): void {
   sound.unlock();
-  if (PREVENT_DEFAULT_CODES.has(e.code)) e.preventDefault();
+  if (isLoading || hud.isCapturingKeybind?.()) return;
 
+  const kb = sim.getSettings().keybinds;
   const phase = sim.getPhase();
-  if (!e.repeat && e.code === 'KeyU') {
+
+  if (
+    PREVENT_DEFAULT_CODES.has(e.code) ||
+    matchesBind(e.code, 'inventory', kb) ||
+    matchesBind(e.code, 'jump', kb) ||
+    (phase === 'casino' && matchesBind(e.code, 'jugglerLever', kb))
+  ) {
+    e.preventDefault();
+  }
+
+  if (!e.repeat && matchesBind(e.code, 'mute', kb)) {
     sound.toggleMute();
     return;
   }
 
-  if (!e.repeat && (e.code === 'Tab' || e.code === 'KeyI')) {
+  if (!e.repeat && matchesBind(e.code, 'inventory', kb)) {
     if (phase === 'playing') {
       e.preventDefault();
       clearHeldInputs();
@@ -427,7 +588,7 @@ function onKeyDown(e: KeyboardEvent): void {
     }
   }
 
-  if (!e.repeat && (e.code === 'Escape' || e.code === 'KeyP')) {
+  if (!e.repeat && (e.code === 'Escape' || (e.code === 'KeyP' && isFallbackFree('KeyP', kb)))) {
     if (phase === 'shop') {
       e.preventDefault();
       clearHeldInputs();
@@ -463,8 +624,42 @@ function onKeyDown(e: KeyboardEvent): void {
     }
   }
 
+  if (phase === 'casino' && sim.getSnapshot().casino.activeGame === 'juggler') {
+    if (!e.repeat) {
+      if (matchesBind(e.code, 'jugglerLever', kb)) {
+        e.preventDefault();
+        callbacks.onJugglerLever();
+        return;
+      }
+      if (matchesBind(e.code, 'jugglerStop1', kb)) {
+        e.preventDefault();
+        callbacks.onJugglerStop(0);
+        return;
+      }
+      if (matchesBind(e.code, 'jugglerStop2', kb)) {
+        e.preventDefault();
+        callbacks.onJugglerStop(1);
+        return;
+      }
+      if (matchesBind(e.code, 'jugglerStop3', kb)) {
+        e.preventDefault();
+        callbacks.onJugglerStop(2);
+        return;
+      }
+      if (e.code === 'Digit1') {
+        callbacks.onJugglerBet(1);
+        return;
+      }
+      if (e.code === 'Digit3') {
+        callbacks.onJugglerBet(3);
+        return;
+      }
+    }
+    return;
+  }
+
   if (phase === 'looting') {
-    if (!e.repeat && (e.code === 'KeyE' || e.code === 'Space')) {
+    if (!e.repeat && (matchesBind(e.code, 'interact', kb) || e.code === 'Space')) {
       sim.takeAllRevealed();
       if (sim.getPhase() === 'playing') {
         clearHeldInputs();
@@ -472,11 +667,16 @@ function onKeyDown(e: KeyboardEvent): void {
       }
       return;
     }
-    if (!e.repeat && e.code === 'KeyH') {
+    if (!e.repeat && matchesBind(e.code, 'medkit', kb)) {
       pendingMedkitPressed = true;
       return;
     }
-    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') {
+    if (
+      matchesBind(e.code, 'moveForward', kb) ||
+      matchesBind(e.code, 'moveBack', kb) ||
+      matchesBind(e.code, 'moveLeft', kb) ||
+      matchesBind(e.code, 'moveRight', kb)
+    ) {
       heldKeys.add(e.code);
     }
     return;
@@ -485,20 +685,20 @@ function onKeyDown(e: KeyboardEvent): void {
   if (phase !== 'playing') return;
 
   if (!e.repeat) {
-    if (e.code === 'KeyE') pendingInteractPressed = true;
-    else if (e.code === 'KeyF') pendingVehicleTogglePressed = true;
-    else if (e.code === 'KeyM') pendingMaskTogglePressed = true;
-    else if (e.code === 'KeyQ') pendingShoutPressed = true;
-    else if (e.code === 'KeyT') pendingSubduePressed = true;
-    else if (e.code === 'KeyX') pendingSuppressorTogglePressed = true;
-    else if (e.code === 'KeyG') pendingSmokePressed = true;
-    else if (e.code === 'KeyH') pendingMedkitPressed = true;
-    else if (e.code === 'KeyR') pendingReloadPressed = true;
-    else if (e.code === 'KeyV' || e.code === 'KeyB') pendingFirstPersonTogglePressed = true;
-    else if (e.code === 'Digit1') pendingWeaponSlotPressed = 1;
-    else if (e.code === 'Digit2') pendingWeaponSlotPressed = 2;
-    else if (e.code === 'Digit3') pendingWeaponSlotPressed = 3;
-    else if (e.code === 'Digit4') pendingWeaponSlotPressed = 4;
+    if (matchesBind(e.code, 'interact', kb)) pendingInteractPressed = true;
+    else if (matchesBind(e.code, 'vehicle', kb)) pendingVehicleTogglePressed = true;
+    else if (matchesBind(e.code, 'mask', kb)) pendingMaskTogglePressed = true;
+    else if (matchesBind(e.code, 'shout', kb)) pendingShoutPressed = true;
+    else if (matchesBind(e.code, 'subdue', kb)) pendingSubduePressed = true;
+    else if (matchesBind(e.code, 'suppressor', kb)) pendingSuppressorTogglePressed = true;
+    else if (matchesBind(e.code, 'smoke', kb)) pendingSmokePressed = true;
+    else if (matchesBind(e.code, 'medkit', kb)) pendingMedkitPressed = true;
+    else if (matchesBind(e.code, 'reload', kb)) pendingReloadPressed = true;
+    else if (matchesBind(e.code, 'firstPerson', kb)) pendingFirstPersonTogglePressed = true;
+    else if (matchesBind(e.code, 'weapon1', kb)) pendingWeaponSlotPressed = 1;
+    else if (matchesBind(e.code, 'weapon2', kb)) pendingWeaponSlotPressed = 2;
+    else if (matchesBind(e.code, 'weapon3', kb)) pendingWeaponSlotPressed = 3;
+    else if (matchesBind(e.code, 'weapon4', kb)) pendingWeaponSlotPressed = 4;
   }
 
   heldKeys.add(e.code);
@@ -509,7 +709,7 @@ function onKeyUp(e: KeyboardEvent): void {
 }
 
 function onMouseMove(e: MouseEvent): void {
-  if (sim.getPhase() !== 'playing') return;
+  if (isLoading || sim.getPhase() !== 'playing') return;
   if (document.pointerLockElement !== viewport) return;
   const userSens = sim.getSettings().mouseSensitivity;
   const sens = (mouseRightHeld ? BASE_AIM_MOUSE_SENSITIVITY : BASE_MOUSE_SENSITIVITY) * userSens;
@@ -519,7 +719,7 @@ function onMouseMove(e: MouseEvent): void {
 
 function onMouseDown(e: MouseEvent): void {
   sound.unlock();
-  if (sim.getPhase() !== 'playing') return;
+  if (isLoading || sim.getPhase() !== 'playing') return;
 
   if (document.pointerLockElement !== viewport) {
     requestLock();
@@ -547,7 +747,7 @@ function onPointerLockChange(): void {
   const locked = document.pointerLockElement === viewport;
   if (!locked) {
     clearHeldInputs();
-    if (!suppressPointerLockPause && sim.getPhase() === 'playing') {
+    if (!suppressPointerLockPause && !isLoading && sim.getPhase() === 'playing') {
       sim.setPaused(true);
     }
     suppressPointerLockPause = false;
@@ -559,20 +759,15 @@ function onWindowBlur(): void {
 }
 
 function onResize(): void {
-  renderer.resize(window.innerWidth, window.innerHeight);
+  renderer?.resize(window.innerWidth, window.innerHeight);
 }
 
-viewport.addEventListener('mousedown', onMouseDown);
-viewport.addEventListener('contextmenu', onContextMenu);
-window.addEventListener('keydown', onKeyDown);
-window.addEventListener('keyup', onKeyUp);
-window.addEventListener('mousemove', onMouseMove);
-window.addEventListener('mouseup', onMouseUp);
-window.addEventListener('blur', onWindowBlur);
-window.addEventListener('resize', onResize);
-document.addEventListener('pointerlockchange', onPointerLockChange);
-
 function tick(now: number): void {
+  if (isLoading) {
+    rafId = window.requestAnimationFrame(tick);
+    return;
+  }
+
   const rawDt = (now - lastTime) / 1000;
   lastTime = now;
   const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 0;
@@ -589,6 +784,16 @@ function tick(now: number): void {
   }
   prevPhase = snapshot.phase;
 
+  const mapChanged = events.find(
+    (e): e is Extract<GameEvent, { type: 'map_changed' }> => e.type === 'map_changed'
+  );
+  if (mapChanged) {
+    const [title, detail] = MAP_LOAD_LABEL[mapChanged.map];
+    void runWithLoading(title, detail, () => undefined, events, snapshot.phase === 'playing');
+    rafId = window.requestAnimationFrame(tick);
+    return;
+  }
+
   renderer.update(snapshot, events, dt);
   hud.update(snapshot, events, sound.isMuted());
   sound.update(snapshot, events, dt);
@@ -596,16 +801,10 @@ function tick(now: number): void {
   rafId = window.requestAnimationFrame(tick);
 }
 
-const initialSnapshot = sim.getSnapshot();
-renderer.update(initialSnapshot, [], 0);
-hud.update(initialSnapshot, [], sound.isMuted());
-sound.update(initialSnapshot, [], 0);
-rafId = window.requestAnimationFrame(tick);
-
 function dispose(): void {
   window.cancelAnimationFrame(rafId);
-  viewport!.removeEventListener('mousedown', onMouseDown);
-  viewport!.removeEventListener('contextmenu', onContextMenu);
+  viewport.removeEventListener('mousedown', onMouseDown);
+  viewport.removeEventListener('contextmenu', onContextMenu);
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('keyup', onKeyUp);
   window.removeEventListener('mousemove', onMouseMove);
@@ -613,9 +812,59 @@ function dispose(): void {
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('resize', onResize);
   document.removeEventListener('pointerlockchange', onPointerLockChange);
-  hud.dispose();
-  renderer.dispose();
-  sound.dispose();
+  hud?.dispose();
+  renderer?.dispose();
+  sound?.dispose();
 }
 
-window.addEventListener('beforeunload', dispose);
+async function boot(): Promise<void> {
+  const bootLoader = document.getElementById('boot-loader');
+  const bootBar = document.getElementById('boot-loader-bar');
+  const bootText = document.getElementById('boot-loader-text');
+  const setBoot = (progress: number, text: string): void => {
+    if (bootBar) bootBar.style.width = `${progress}%`;
+    if (bootText) bootText.textContent = text;
+  };
+
+  setBoot(18, 'ゲームエンジンを初期化しています…');
+  await nextFrames(1);
+
+  sim = createGameSimulation();
+  sound = createSoundEngine();
+  sound.setVolume(sim.getSettings().masterVolume);
+  hud = createHudController(hudRoot, callbacks);
+  renderer = createWorldRenderer(viewport);
+
+  setBoot(68, 'シェーダーとマップをコンパイル中…');
+  await nextFrames(1);
+
+  const initialSnapshot = sim.getSnapshot();
+  prevPhase = initialSnapshot.phase;
+  renderer.prepareView?.(initialSnapshot);
+  hud.update(initialSnapshot, [], sound.isMuted());
+  sound.update(initialSnapshot, [], 0);
+
+  setBoot(100, '準備完了');
+  await nextFrames(1);
+
+  viewport.addEventListener('mousedown', onMouseDown);
+  viewport.addEventListener('contextmenu', onContextMenu);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('resize', onResize);
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+  window.addEventListener('beforeunload', dispose);
+
+  if (bootLoader) {
+    bootLoader.classList.add('is-done');
+    window.setTimeout(() => bootLoader.remove(), 460);
+  }
+
+  lastTime = performance.now();
+  rafId = window.requestAnimationFrame(tick);
+}
+
+void boot();

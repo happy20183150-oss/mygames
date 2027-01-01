@@ -1,5 +1,5 @@
 import { CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS, type CasinoState,
-  DEFAULT_SETTINGS, SHOP_CATALOG, type GameSettings, type MapId, type GameEvent, type GameSnapshot, type IGameSimulation,
+  DEFAULT_KEYBINDS, DEFAULT_SETTINGS, SHOP_CATALOG, type KeybindMap, type JugglerFlag, type JugglerSettingMode, type GameSettings, type MapId, type GameEvent, type GameSnapshot, type IGameSimulation,
   type CasinoGameKind, type RouletteBetType, type PlayingCard, type WeaponId, type BusinessId, type InputState, type PlayerState, type ShopItemSpec, type Vec3, type WeaponRuntimeState } from '../types/contracts';
 import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../world/cityLayout';
 import { clamp, direction, distance, elevated, forward, hasClearPath, hasLineOfSight, inCone, moveCircleSubstepped, NPC_RADIUS, offset, PLAYER_RADIUS,
@@ -8,6 +8,7 @@ import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCi
 import { casinoCeilings, homeCeilings, cityCeilings, eye, updateCamera } from '../engine/cameraRig';
 import { updateRaiders, recoverHaul, damagePlayer, makeNpc, PoliceAI } from './policeAI';
 import { enterCasinoStation, HeistSystems, makeNode, newCasino, updateRank, readSave, saveGame, toast, weighBag, type RaidRuntime, type SaveData } from './heistSystems';
+import { betJuggler, pullJuggler, settleJugglerForExit, stopJuggler, updateJuggler } from './jugglerEngine';
 
 const homeBoxes = buildStaticColliders('home'), cityBoxes = buildStaticColliders('city');
 const casinoBoxes = buildStaticColliders('casino');
@@ -15,8 +16,15 @@ const playerHomeBoxes = homeBoxes.filter(b => b.tag !== 'barricade');
 const cameraBoxes = { casino: [...casinoBoxes, ...casinoCeilings], home: [...homeBoxes, ...homeCeilings], city: [...cityBoxes, ...cityCeilings] };
 const settingsKey = 'rob-run.settings.v2';
 
-function settingsPatch(base: GameSettings, patch: Partial<GameSettings>): GameSettings {
-  const settings = { ...base };
+type SettingsPatch = Partial<Omit<GameSettings, 'keybinds'>> & { keybinds?: Partial<KeybindMap> };
+
+function settingsPatch(base: GameSettings, patch: SettingsPatch): GameSettings {
+  const settings = { ...base, keybinds: { ...DEFAULT_KEYBINDS, ...base.keybinds } };
+  for (const action of Object.keys(DEFAULT_KEYBINDS) as (keyof KeybindMap)[]) {
+    const value = patch.keybinds?.[action];
+    if (typeof value === 'string' && value !== 'Escape' && value !== 'Unidentified' && /^[A-Za-z0-9]{1,20}$/.test(value))
+      settings.keybinds[action] = value;
+  }
   for (const [key, min, max] of [['mouseSensitivity', 0.2, 2.5], ['masterVolume', 0, 1], ['fov', 55, 80]] as const) {
     const value = patch[key];
     if (typeof value === 'number' && Number.isFinite(value)) settings[key] = clamp(value, min, max);
@@ -34,7 +42,7 @@ function loadSettings() {
     if (typeof localStorage !== 'undefined')
       return settingsPatch(DEFAULT_SETTINGS, JSON.parse(localStorage.getItem(settingsKey) ?? '{}'));
   } catch { /* Storage can be unavailable or contain invalid data. */ }
-  return { ...DEFAULT_SETTINGS };
+  return settingsPatch(DEFAULT_SETTINGS, {});
 }
 
 const vehicleId = 'getaway_car';
@@ -162,6 +170,7 @@ export class GameSimulation implements IGameSimulation {
   private reels: { target: number; speed: number }[] = [];
   private dealQueue: CardRecipient[] = [];
   private dealDelay = 0;
+  private jugglerFlag: JugglerFlag = 'miss';
 
   constructor(world?: GameSnapshot) {
     this.s = world ?? createInitialWorld();
@@ -217,6 +226,7 @@ export class GameSimulation implements IGameSimulation {
   private save() {
     this.saveDelay = 3;
     const ok = saveGame({ world: this.s, weapons: this.weapons, containers: [...this.heist.containers],
+      jugglerFlag: this.s.casino.juggler.phase === 'spinning' ? this.jugglerFlag : undefined,
       raidRuntime: this.raidRuntime, bjDealDelay: this.s.casino.bjActive ? this.dealDelay : undefined });
     if (ok) this.s.hasSaveData = true;
     return ok;
@@ -250,9 +260,9 @@ export class GameSimulation implements IGameSimulation {
     this.s.camera = updateCamera(this.s, 0, cameraBoxes[this.s.currentMap], this.open, 0, true);
   }
 
-  getSettings() { return { ...this.s.settings }; }
+  getSettings() { return { ...this.s.settings, keybinds: { ...this.s.settings.keybinds } }; }
 
-  updateSettings(patch: Partial<GameSettings>) {
+  updateSettings(patch: SettingsPatch) {
     this.s.settings = settingsPatch(this.s.settings, patch);
     if (!this.s.settings.cameraShake) this.s.camera.shake = 0;
     this.s.camera = updateCamera(this.s, 0, cameraBoxes[this.s.currentMap], this.open, 0, true);
@@ -283,7 +293,9 @@ export class GameSimulation implements IGameSimulation {
     data.world.settings = this.getSettings();
     this.s = data.world;
     this.s.hasSaveData = true;
-    this.s.phase = this.s.casino.busy || this.s.casino.bjActive ? 'casino' : 'playing';
+    this.jugglerFlag = data.jugglerFlag ?? 'miss';
+    this.s.phase = this.s.casino.busy || this.s.casino.bjActive || this.s.casino.juggler.phase === 'ready'
+      ? 'casino' : 'playing';
     this.clearModals();
     this.raidRuntime = data.raidRuntime;
     this.weapons = data.weapons;
@@ -466,6 +478,10 @@ export class GameSimulation implements IGameSimulation {
   selectCasinoGame(game: CasinoGameKind) {
     const c = this.s.casino;
     if (this.s.phase !== 'casino' || c.busy || c.bjActive || c.activeGame === game) return;
+    if (c.activeGame === 'juggler' && c.juggler.phase === 'ready') {
+      settleJugglerForExit(this.s, this.jugglerFlag, this.events);
+      this.save();
+    }
     enterCasinoStation(this.s, game);
     this.casinoAction('idle', 0);
     c.lastMessage = '';
@@ -504,6 +520,49 @@ export class GameSimulation implements IGameSimulation {
     c.lastDelta = delta;
     c.lastMessage = label + '  ' + (delta >= 0 ? '+' : '−') + '$' + Math.abs(delta).toLocaleString('en-US');
     this.events.push({ type: 'casino_result', game: c.activeGame, delta, jackpot });
+    this.save();
+  }
+
+  private atJuggler() {
+    return this.s.phase === 'casino' && this.s.currentMap === 'casino' && this.s.casino.activeGame === 'juggler';
+  }
+
+  jugglerBet(medals: 1 | 3) {
+    if (!this.atJuggler() || this.s.casino.juggler.phase !== 'idle') return;
+    betJuggler(this.s, medals, this.events);
+    if (this.s.casino.juggler.betMedals) this.save();
+  }
+
+  jugglerLever() {
+    if (!this.atJuggler()) return;
+    const flag = pullJuggler(this.s, this.events);
+    if (flag) {
+      this.jugglerFlag = flag;
+      this.casinoAction('pull_lever', 0.35);
+      this.save();
+    }
+  }
+
+  jugglerStop(reelIndex: 0 | 1 | 2) {
+    if (!this.atJuggler() || !this.s.casino.juggler.reelSpinning[reelIndex]) return;
+    stopJuggler(this.s, this.jugglerFlag, reelIndex, this.events);
+    this.save();
+  }
+
+  private canConfigureJuggler() {
+    const j = this.s.casino.juggler;
+    return this.atJuggler() && j.phase === 'idle' && !j.activeBonus && !j.pendingBonus && !j.isReplayBet;
+  }
+
+  jugglerSetCoinValue(value: number) {
+    if (!this.canConfigureJuggler() || ![20, 100, 500].includes(value)) return;
+    this.s.casino.juggler.coinValue = value;
+    this.save();
+  }
+
+  jugglerSetMode(mode: JugglerSettingMode) {
+    if (!this.canConfigureJuggler() || (mode !== 'vip' && mode !== 'real6')) return;
+    this.s.casino.juggler.mode = mode;
     this.save();
   }
 
@@ -789,6 +848,7 @@ export class GameSimulation implements IGameSimulation {
 
   private finishCasinoRound() {
     const c = this.s.casino;
+    settleJugglerForExit(this.s, this.jugglerFlag, this.events);
     if (c.slotsPhase === 'pulling' || c.slotsPhase === 'spinning') this.updateSlots(2.55);
     if (c.roulettePhase === 'spinning' || c.roulettePhase === 'dropping') this.updateRoulette(4.2);
     if (c.bjActive) {
@@ -805,6 +865,7 @@ export class GameSimulation implements IGameSimulation {
 
   private updateCasino(dt: number) {
     const c = this.s.casino;
+    updateJuggler(c.juggler, dt);
     c.playerActionTimer = Math.max(0, c.playerActionTimer - dt);
     if (c.playerActionTimer <= 1e-8) this.casinoAction('idle', 0);
     c.slotsWinGlow = Math.max(0, c.slotsWinGlow - dt / 2.5);
@@ -825,6 +886,7 @@ export class GameSimulation implements IGameSimulation {
     }
     if (!driving && p.inVehicleId) setDriver(this.getaway(), null, this.events);
     const fresh = createInitialWorld(map, settings);
+    fresh.casino.juggler = this.s.casino.juggler;
     Object.assign(fresh.player, {
       cash: bust ? 0 : p.cash, vaultCash: p.vaultCash, homeStash: p.homeStash, hasHomeSafe: p.hasHomeSafe,
       hasHomeSafeMk2: p.hasHomeSafeMk2, houseTier: p.houseTier, ownedBusinesses: p.ownedBusinesses,
@@ -837,6 +899,7 @@ export class GameSimulation implements IGameSimulation {
     weighBag(fresh.player);
     if (map === 'city' && this.s.currentMap === 'casino') {
       const spawn = CITY_LAYOUT.casinoPlazaReturn;
+      Object.assign(fresh.vehicles[0], { pos: { x: -12, y: 0, z: 115.5 }, yaw: -Math.PI / 2 });
       Object.assign(fresh.player, { pos: { ...spawn.pos }, yaw: spawn.yaw });
     }
     for (const w of Object.values(this.weapons)) {

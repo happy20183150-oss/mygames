@@ -1,8 +1,11 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT } from '../world/cityLayout';
 import {
   EUROPEAN_ROULETTE_WHEEL,
+  JUGGLER_REEL_STOPS,
   SLOT_DRUM_STOPS,
+  type JugglerState,
   type BackDoorSpec,
   type CasinoState,
   type DecorativeBuildingSpec,
@@ -26,13 +29,16 @@ import {
 import {
   BJ_FELT,
   ContactShade,
+  DRINK,
   GeometryBatch,
   MaterialLibrary,
   PartBuilder,
   RED_NUMBERS,
+  REEL_NAMES,
   ROTOR,
   ROULETTE_FELT,
   ROULETTE_ZONES,
+  SHEET,
   buildPistol,
   buildRifle,
   buildShotgun,
@@ -43,7 +49,9 @@ import {
   damp,
   disposeObject,
   rouletteCell,
+  surfaceGeometry,
   type Rng,
+  type GoodsSheet,
   type SignStyle,
   type SurfaceKind
 } from './materials';
@@ -787,7 +795,716 @@ const LIGHT_ANCHORS: Record<MapId, LightAnchor[]> = {
 
 const WASHER_PITCH = 1.24;
 const SHOP_PALETTE = [0xe4573d, 0xf3b63a, 0x2f9e78, 0x3b82c4, 0xf4ede0, 0xd9478a, 0x7bb342];
-const MEDICAL_PALETTE = [0xf7fbff, 0x5cc4e8, 0x9bd8b8, 0xf2a7b5, 0x3e8fd0, 0xffffff, 0xe8dff5];
+
+/* ------------------------------------------------------------------ */
+/* Small goods: cans, bottles, cartons, tills                          */
+/* ------------------------------------------------------------------ */
+
+type Outline = ReadonlyArray<readonly [radius: number, y: number]>;
+
+/** Turned shape from bottom to top; U runs once round, starting in front (+Z). */
+function lathe(points: Outline, seg: number, arc = TAU, start = 0): THREE.BufferGeometry {
+  return new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), seg, start, arc);
+}
+
+/** Squeezes 0..1 UVs into one cell of a label sheet, optionally into a part of it. */
+function sheetUv(geo: THREE.BufferGeometry, cell: number, u0 = 0, u1 = 1): THREE.BufferGeometry {
+  const uv = geo.getAttribute('uv');
+  const col = cell % SHEET.cols;
+  const row = Math.floor(cell / SHEET.cols);
+  for (let i = 0; i < uv.count; i++) {
+    const u = 0.002 + (u0 + uv.getX(i) * (u1 - u0)) * 0.996;
+    uv.setXY(i, (col + u) / SHEET.cols, (SHEET.rows - 1 - row + 0.002 + uv.getY(i) * 0.996) / SHEET.rows);
+  }
+  return geo;
+}
+
+const DRINK_CELLS = Object.keys(DRINK).length;
+const LIQUIDS: Record<number, number> = {
+  [DRINK.cola]: 0x3a1408, [DRINK.volt]: 0xb4e02a, [DRINK.orange]: 0xff7a14, [DRINK.coffee]: 0x3b1e10,
+  [DRINK.tea]: 0x9aa02c, [DRINK.sport]: 0xc4dce6, [DRINK.lemon]: 0xf2dc4a, [DRINK.peach]: 0xe89a5a
+};
+
+/** 350 ml aluminium can. `front` models only the half that shows, for packed shelves. `k` scales it. */
+function drinkCan(lib: MaterialLibrary, batch: GeometryBatch, x: number, y: number, z: number, cell: number, o: { k?: number; yaw?: number; front?: boolean; seg?: number } = {}): void {
+  const k = o.k ?? 1;
+  const r = 0.033 * k;
+  const h = 0.122 * k;
+  const seg = o.seg ?? 20;
+  const arc = o.front ? Math.PI : TAU;
+  const start = o.front ? -Math.PI / 2 : 0;
+  // Logos sit a quarter and three quarters round the print
+  const yaw = (o.yaw ?? 0) - (o.front ? 0 : Math.PI / 2);
+  const wrap = sheetUv(lathe([[r, h * 0.075], [r, h * 0.885]], seg, arc, start), cell, 0, o.front ? 0.5 : 1);
+  batch.add(lib.goods('drinks'), wrap, x, y, z, { ry: yaw, keepUv: true, cast: !o.front });
+  const alu = lib.plate(0xdfe4e8, 0.24);
+  const cap: Outline = [[r, h * 0.885], [r * 0.85, h * 0.962], [r * 0.87, h * 0.985], [r * 0.86, h], [r * 0.81, h], [r * 0.79, h * 0.972], [0, h * 0.972]];
+  batch.add(alu, lathe(cap, seg, arc, start), x, y, z, { ry: yaw, cast: false });
+  if (o.front) return;
+  batch.add(alu, lathe([[r * 0.7, h * 0.02], [r * 0.78, 0], [r * 0.86, 0], [r, h * 0.075]], seg), x, y, z, { cast: false });
+  // Ring pull, rivet and the scored mouth
+  batch.at(x, y, z, yaw, () => {
+    batch.add(alu, new THREE.TorusGeometry(r * 0.22, r * 0.05, 5, 14), 0, h * 0.985, r * 0.24, { rx: Math.PI / 2, cast: false });
+    batch.box(alu, 0, h * 0.984, r * -0.02, r * 0.3, h * 0.008, r * 0.34, { cast: false });
+    batch.cyl(alu, 0, h * 0.987, 0, r * 0.07, r * 0.07, h * 0.012, 8, { cast: false });
+    batch.add(lib.flat(0x8f979d, 0.5, 0.5), new THREE.CircleGeometry(r * 0.3, 14).scale(0.85, 1, 1), 0, h * 0.975, -r * 0.4, { rx: -Math.PI / 2, cast: false });
+  });
+}
+
+/** PET bottle (500 ml) or, with `glass`, a long-necked glass one. */
+function drinkBottle(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, cell: number, o: { k?: number; yaw?: number; front?: boolean; glass?: boolean; cap?: number; tint?: number; seg?: number; label?: THREE.Material } = {}): void {
+  const k = o.k ?? 1;
+  const r = (o.glass ? 0.034 : 0.033) * k;
+  const h = (o.glass ? 0.255 : 0.212) * k;
+  const seg = o.seg ?? 20;
+  const arc = o.front ? Math.PI : TAU;
+  const start = o.front ? -Math.PI / 2 : 0;
+  const yaw = (o.yaw ?? 0) - (o.front ? 0 : Math.PI / 2);
+  const body: Outline = o.glass
+    ? [[r * 0.8, 0], [r, h * 0.02], [r, h * 0.5], [r * 0.92, h * 0.57], [r * 0.46, h * 0.69], [r * 0.36, h * 0.76], [r * 0.34, h * 0.92]]
+    : [[r * 0.62, h * 0.015], [r * 0.86, 0], [r, h * 0.05], [r, h * 0.13], [r * 0.94, h * 0.155], [r, h * 0.18], [r * 0.985, h * 0.62], [r, h * 0.66], [r * 0.9, h * 0.745], [r * 0.6, h * 0.835], [r * 0.42, h * 0.875], [r * 0.4, h * 0.91]];
+  const tint = o.tint ?? LIQUIDS[cell];
+  batch.add(lib.liquid(tint, o.glass ? 0.93 : cell === DRINK.sport ? 0.62 : 0.94), lathe(body, seg, arc, start), x, y, z, { ry: yaw, cast: !o.front });
+  const [lo, hi] = o.glass ? [0.12, 0.44] : [0.25, 0.6];
+  const band = lathe([[r * 1.012, h * lo], [r * 1.012, h * hi]], seg, arc, start);
+  batch.add(o.label ?? lib.bottleLabel(), o.label ? band : sheetUv(band, cell, 0, o.front ? 0.5 : 1), x, y, z, { ry: yaw, keepUv: true, cast: false });
+  const cap = o.cap ?? [0xd8141f, 0x1c1f22, 0xff8a1c, 0xe8d9b8, 0xffffff, 0x1a86f0, 0x2f8a3e, 0xf0747c][cell];
+  const cy = h * (o.glass ? 0.945 : 0.945);
+  parts.cyl(cap, x, y + cy, z, r * 0.43, r * 0.44, h * 0.07, o.front ? 8 : 16);
+  if (!o.front) parts.cyl(cap, x, y + h * 0.9, z, r * 0.49, r * 0.49, h * 0.012, 16);
+}
+
+/** Printed carton: the front fills the sheet cell, the other faces take its plain margin. Local +Z is the front. */
+function carton(lib: MaterialLibrary, batch: GeometryBatch, sheet: GoodsSheet, cell: number, x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0): void {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) {
+    const face = Math.floor(i / 4);
+    if (face >= 4) uv.setX(i, 0.125 + uv.getX(i) * 0.875);
+    else uv.setXY(i, 0.02 + uv.getX(i) * 0.08, 0.3 + uv.getY(i) * 0.1);
+  }
+  batch.add(lib.goods(sheet), sheetUv(geo, cell), x, y + h / 2, z, { ry: yaw, keepUv: true, cast: false });
+}
+
+/** Film bag: pillowed front, crimped top and bottom. */
+function pouch(lib: MaterialLibrary, batch: GeometryBatch, cell: number, x: number, y: number, z: number, w: number, h: number, d: number, yaw = 0): void {
+  const skin = (side: number): THREE.BufferGeometry => surfaceGeometry(8, 8, (u, v, out) => {
+    const belly = (Math.sin(u * Math.PI) * Math.sin(Math.min(1, Math.max(0, (v - 0.07) / 0.86)) * Math.PI)) ** 0.5;
+    const crimp = v < 0.08 || v > 0.92 ? Math.sin(u * 60) * 0.0015 : 0;
+    out.set(side * (u - 0.5) * w * (1 - belly * 0.07), (v - 0.5) * h, side * ((d / 2) * belly + crimp + 0.001));
+  });
+  const front = skin(1);
+  const uv = front.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setX(i, 0.125 + uv.getX(i) * 0.875);
+  const back = skin(-1);
+  const buv = back.getAttribute('uv');
+  for (let i = 0; i < buv.count; i++) buv.setXY(i, 0.05, 0.35);
+  for (const geo of [front, back]) batch.add(lib.goods('snacks'), sheetUv(geo, cell), x, y + h / 2, z, { ry: yaw, rx: -0.06, keepUv: true, cast: false });
+}
+
+/** Shelf-edge tags along local X, facing local +Z. */
+function priceRail(lib: MaterialLibrary, batch: GeometryBatch, x: number, y: number, z: number, w: number, h = 0.065, shift = 0): void {
+  const geo = new THREE.PlaneGeometry(w, h);
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * (w / 2) + shift);
+  batch.add(lib.priceRail(), geo, x, y, z, { rx: -0.12, keepUv: true, cast: false });
+}
+
+/** One face of a gondola: blocks of identical facings, the way a shop fills a shelf. */
+function stockShelf(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, medical: boolean, level: number, width: number, y: number, z: number, room: number, rnd: Rng): void {
+  let x = -width / 2 + 0.06;
+  let block = Math.floor(rnd() * 8);
+  while (x < width / 2 - 0.2) {
+    block = (block + 1 + Math.floor(rnd() * 3)) % 8;
+    const facings = 2 + Math.floor(rnd() * 3);
+    const drinks = !medical && level === 0;
+    const kind = medical ? (block % 4 === 2 ? 'jar' : 'box') : drinks ? (block % 2 ? 'bottle' : 'can') : [0, 5, 6, 7].includes(block) ? 'pouch' : 'box';
+    const w = drinks ? 0.105 : kind === 'pouch' ? 0.2 : kind === 'jar' ? 0.1 : medical ? 0.19 : 0.17;
+    for (let i = 0; i < facings && x + w < width / 2 - 0.04; i++) {
+      const cx = x + w / 2;
+      const turn = (rnd() - 0.5) * 0.12;
+      // A gap here and there where something has been sold
+      if (rnd() > 0.06) {
+        if (kind === 'can') for (let s = 0; s < 2; s++) drinkCan(lib, batch, cx, y + s * 0.166, z, block, { k: 1.36, yaw: turn, front: true, seg: 10 });
+        else if (kind === 'bottle') drinkBottle(lib, batch, parts, cx, y, z, block, { k: 1.4, yaw: turn, front: true, seg: 10 });
+        else if (kind === 'pouch') pouch(lib, batch, block, cx, y, z + 0.02, 0.19, Math.min(room - 0.05, 0.27), 0.085, turn);
+        else if (kind === 'jar') {
+          parts.cyl(block === 2 ? 0xf08a2c : 0xf7fbff, cx, y + 0.075, z, 0.04, 0.04, 0.15, 14);
+          parts.cyl(0xffffff, cx, y + 0.165, z, 0.042, 0.042, 0.034, 14);
+          batch.add(lib.goods('medicine'), sheetUv(lathe([[0.0408, 0.03], [0.0408, 0.125]], 12, Math.PI, -Math.PI / 2), block, 0.125, 1), cx, y, z, { keepUv: true, cast: false });
+        } else {
+          const h = medical ? 0.115 : 0.2 + (block % 3) * 0.025;
+          const stack = medical ? 2 + (block % 2) : 1;
+          for (let s = 0; s < stack; s++) carton(lib, batch, medical ? 'medicine' : 'snacks', block, cx, y + s * (h + 0.002), z, w * 0.93, h, medical ? 0.09 : 0.075, turn * (1 + s * 0.4));
+        }
+      }
+      x += w;
+    }
+    x += 0.025;
+  }
+}
+
+/** Checkout: local +Z is the clerk's side, the card reader and price display face the shopper. */
+function posTerminal(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, yaw: number): void {
+  const shell = 0x24282e;
+  const rounded = (c: number, px: number, py: number, pz: number, w: number, h: number, d: number, o = {}): void => void parts.add(new RoundedBoxGeometry(w, h, d, 2, Math.min(w, h, d) * 0.22), c, px, py, pz, o);
+  const screen = lib.canvas('pos-screen', 512, 360, (ctx, w, h) => {
+    ctx.fillStyle = '#eef3f6';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#0f7a4c';
+    ctx.fillRect(0, 0, w, 44);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 24px "Hiragino Sans", sans-serif';
+    ctx.fillText('レジ 01   お会計', 16, 31);
+    ctx.fillStyle = '#1b2126';
+    ctx.font = '600 20px "Hiragino Sans", sans-serif';
+    [['BAY COLA 350ml', '1.28'], ['PALM CHIPS', '2.48'], ['緑茶 500ml', '1.68'], ['CHOCO WAVE', '2.10']].forEach(([n, p], i) => {
+      if (i % 2) {
+        ctx.fillStyle = '#dde6ea';
+        ctx.fillRect(8, 60 + i * 34, 280, 32);
+      }
+      ctx.fillStyle = '#1b2126';
+      ctx.fillText(n, 16, 84 + i * 34);
+      ctx.fillText(p, 234, 84 + i * 34);
+    });
+    ctx.fillStyle = '#c8141f';
+    ctx.font = '900 46px "Arial Black", sans-serif';
+    ctx.fillText('$7.54', 110, 300);
+    for (let i = 0; i < 16; i++) {
+      ctx.fillStyle = ['#3b82c4', '#f0a93a', '#2f9e78', '#d9478a'][(i * 5) % 4];
+      ctx.fillRect(304 + (i % 4) * 50, 60 + Math.floor(i / 4) * 54, 44, 48);
+    }
+    ctx.fillStyle = '#0f7a4c';
+    ctx.fillRect(304, 284, 194, 60);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 30px "Hiragino Sans", sans-serif';
+    ctx.fillText('会計', 370, 326);
+  }, 0.8);
+  fixture(batch, parts, x, y, z, yaw, () => {
+    // Cash drawer
+    rounded(shell, 0, 0.055, 0, 0.44, 0.11, 0.42);
+    parts.box(0x3a4047, 0, 0.055, 0.212, 0.41, 0.082, 0.006);
+    parts.box(0x0e1012, 0, 0.055, 0.2155, 0.13, 0.014, 0.004);
+    parts.cyl(0xc4cbd1, 0.16, 0.055, 0.216, 0.01, 0.01, 0.006, 12, { rx: Math.PI / 2 });
+    // Keyboard deck, every key a cap of its own
+    rounded(0x2e333a, -0.02, 0.135, 0.09, 0.36, 0.05, 0.2, { rx: 0.16 });
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 9; c++) {
+      const tone = c > 7 ? (r === 3 ? 0x2f9e58 : r === 0 ? 0xc8352a : 0xe8b53a) : c > 4 ? 0x5a8fc4 : 0xe9edf0;
+      parts.box(tone, -0.165 + c * 0.036, 0.166 - r * 0.0065 + 0.012, 0.022 + r * 0.041, 0.029, 0.014, 0.032, { rx: 0.16 });
+    }
+    // Screen on its arm
+    parts.cyl(shell, 0, 0.19, -0.08, 0.022, 0.03, 0.2, 14);
+    rounded(0x15181c, 0, 0.37, -0.05, 0.37, 0.27, 0.032, { rx: -0.3 });
+    batch.add(screen, new THREE.PlaneGeometry(0.34, 0.24), 0, 0.3752, -0.0338, { rx: -0.3, keepUv: true, cast: false });
+    // Shopper's display
+    rounded(shell, -0.05, 0.3, -0.13, 0.22, 0.075, 0.03);
+    const total = lib.canvas('pos-total', 256, 72, (ctx, w, h) => {
+      ctx.fillStyle = '#021410';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#4dffc0';
+      ctx.font = '700 44px Menlo, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText('$  7.54', w - 14, 52);
+    }, 1.1);
+    batch.add(total, new THREE.PlaneGeometry(0.2, 0.056), -0.05, 0.3, -0.1465, { ry: Math.PI, keepUv: true, cast: false });
+    // Receipt printer and a curl of paper
+    rounded(0x1b1e22, 0.33, 0.07, 0.02, 0.15, 0.14, 0.2);
+    parts.box(0x0a0b0c, 0.33, 0.1415, 0.03, 0.1, 0.004, 0.012);
+    const receipt = lib.canvas('receipt', 128, 320, (ctx, w, h) => {
+      ctx.fillStyle = '#fbfbf7';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#2b2b2b';
+      ctx.textAlign = 'center';
+      ctx.font = '700 16px "Hiragino Sans", sans-serif';
+      ctx.fillText('領収書', w / 2, 28);
+      for (let i = 0; i < 13; i++) {
+        ctx.fillRect(12, 48 + i * 18, 40 + ((i * 17) % 30), 5);
+        ctx.fillRect(92, 48 + i * 18, 24, 5);
+      }
+      for (let i = 0; i < 26; i++) if (i % 3) ctx.fillRect(18 + i * 3.6, 286, 2, 24);
+    });
+    receipt.side = THREE.DoubleSide;
+    batch.add(receipt, surfaceGeometry(1, 12, (u, v, out) => {
+      const a = v * 2.1;
+      out.set((u - 0.5) * 0.085, 0.14 + Math.sin(a) * 0.1, 0.03 + (1 - Math.cos(a)) * 0.065);
+    }), 0.33, 0, 0, { keepUv: true });
+    // Card reader, tilted up to the shopper
+    rounded(0x1d2126, -0.34, 0.06, -0.12, 0.095, 0.03, 0.17, { rx: 0.5 });
+    parts.cyl(shell, -0.34, 0.02, -0.1, 0.035, 0.045, 0.04, 16);
+    batch.add(lib.emissive(0x9fe0ff, 0.7), new THREE.PlaneGeometry(0.066, 0.046), -0.34, 0.1, -0.1535, { rx: -Math.PI / 2 + 0.5, cast: false });
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) parts.box(r === 3 ? [0xc8352a, 0xe8b53a, 0x2f9e58][c] : 0xdfe4e8, -0.362 + c * 0.022, 0.0775 - (r - 1) * 0.0098, -0.122 + r * 0.018, 0.016, 0.008, 0.012, { rx: 0.5 });
+    // Barcode scanner in its cradle
+    parts.cyl(shell, -0.33, 0.012, 0.13, 0.05, 0.055, 0.024, 18);
+    parts.cyl(0x3a4047, -0.33, 0.1, 0.13, 0.012, 0.014, 0.18, 10);
+    rounded(0xe9edf0, -0.33, 0.215, 0.115, 0.062, 0.05, 0.12, { rx: 0.35 });
+    rounded(0x24282e, -0.33, 0.145, 0.155, 0.032, 0.13, 0.036, { rx: -0.25 });
+    batch.box(lib.emissive(0xff1f1f, 2), -0.33, 0.1965, 0.057, 0.046, 0.022, 0.004, { rx: 0.35, cast: false });
+  });
+}
+
+/** Bean-to-cup machine; local +Z faces the customer. */
+function coffeeMachine(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, yaw: number): void {
+  const steel = lib.plate(0xc9d0d6, 0.3);
+  const front = lib.canvas('coffee-front', 320, 200, (ctx, w, h) => {
+    ctx.fillStyle = '#1c0f08';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f3d9a2';
+    ctx.textAlign = 'center';
+    ctx.font = '900 34px "Arial Black", sans-serif';
+    ctx.fillText('PALM COFFEE', w / 2, 44);
+    ['ブレンド', 'ラテ', 'アイス'].forEach((t, i) => {
+      ctx.fillStyle = ['#d9a441', '#e8cfa6', '#7fc4e8'][i];
+      ctx.beginPath();
+      ctx.arc(62 + i * 98, 112, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1c0f08';
+      ctx.font = '800 17px "Hiragino Sans", sans-serif';
+      ctx.fillText(t, 62 + i * 98, 118);
+    });
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 20px "Hiragino Sans", sans-serif';
+    ctx.fillText('挽きたて  $1.50', w / 2, 182);
+  }, 0.7);
+  fixture(batch, parts, x, y, z, yaw, () => {
+    const box = (m: THREE.Material, px: number, py: number, pz: number, w: number, h: number, d: number): void => void batch.add(m, new RoundedBoxGeometry(w, h, d, 2, 0.012), px, py, pz);
+    const black = lib.flat(0x17191c, 0.35, 0.2);
+    box(steel, 0, 0.03, 0.02, 0.38, 0.06, 0.46);
+    box(black, 0, 0.3, -0.11, 0.38, 0.5, 0.2);
+    box(steel, 0, 0.46, 0.05, 0.38, 0.2, 0.34);
+    batch.add(front, new THREE.PlaneGeometry(0.3, 0.1875), 0, 0.458, 0.2215, { keepUv: true, cast: false });
+    for (let i = 0; i < 9; i++) parts.box(0x0c0d0e, -0.14 + i * 0.035, 0.0625, 0.14, 0.02, 0.004, 0.16);
+    // Spouts over a cup, and the bean hopper on top
+    for (const s of [-1, 1]) batch.cyl(steel, s * 0.022, 0.33, 0.13, 0.009, 0.007, 0.06, 12);
+    batch.add(lib.glass(0xcfd8dc, 0.35), new THREE.CylinderGeometry(0.13, 0.085, 0.16, 24, 1, true), 0, 0.64, -0.02, { cast: false });
+    batch.cyl(lib.flat(0x3a1f10, 0.55), 0, 0.615, -0.02, 0.112, 0.085, 0.1, 24);
+    batch.cyl(black, 0, 0.73, -0.02, 0.135, 0.135, 0.018, 24);
+    parts.add(lathe([[0.024, 0], [0.027, 0.002], [0.036, 0.09], [0.0375, 0.092]], 20), 0xf7f3ea, 0, 0.065, 0.13);
+    batch.cyl(lib.flat(0x2a1208, 0.2), 0, 0.145, 0.13, 0.034, 0.034, 0.002, 20, { cast: false });
+    // Spare cups and lids alongside
+    for (let i = 0; i < 7; i++) parts.cyl(i % 7 ? 0xf7f3ea : 0xc8742c, 0.25, 0.05 + i * 0.026, 0.06, 0.039, 0.033, 0.03, 18);
+    for (let i = 0; i < 5; i++) parts.cyl(0x20242a, 0.25, 0.012 + i * 0.012, -0.06, 0.04, 0.04, 0.009, 18);
+  });
+}
+
+/** Reach-in cooler. Local +Z faces the aisle. */
+function drinkCooler(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, z: number, index: number): void {
+  fixture(batch, parts, x, 0, z, 0, () => {
+    const steel = lib.plate(0xc3cbd1, 0.3);
+    for (const s of [-1, 1]) parts.box(0xdfe5e8, s * 0.985, 1.25, 0.1, 0.07, 2.5, 0.7);
+    parts.box(0xdfe5e8, 0, 0.13, 0.1, 1.92, 0.26, 0.7);
+    parts.box(0xdfe5e8, 0, 2.42, 0.1, 1.92, 0.16, 0.7);
+    parts.box(0xf4f8fa, 0, 1.25, -0.2, 1.92, 2.5, 0.08);
+    for (let i = 0; i < 12; i++) parts.box(0x3a4148, -0.8 + i * 0.145, 0.12, 0.452, 0.1, 0.1, 0.008);
+    batch.box(lib.emissive(0xb4d4e4, 0.22), 0, 1.3, -0.15, 1.84, 2.1, 0.02, { cast: false });
+    for (const s of [-1, 1]) batch.box(lib.emissive(0xf2fbff, 1), s * 0.93, 1.3, 0.34, 0.025, 2.08, 0.03, { cast: false });
+    const shelves = 5;
+    const pitch = 0.415;
+    for (let l = 0; l < shelves; l++) {
+      const y = 0.285 + l * pitch;
+      parts.box(0xb8c2c8, 0, y - 0.012, 0.1, 1.84, 0.018, 0.46);
+      priceRail(lib, batch, 0, y - 0.01, 0.342, 1.84, 0.05, ((index * 3 + l) % 10) / 10);
+      const pet = (l + index) % 2 === 0;
+      for (let k = 0; k < 14; k++) {
+        const cx = -0.84 + k * 0.1292;
+        // Facings of three or four, then the next brand
+        const cell = (Math.floor(k / 3.5) * 3 + l * 2 + index * 5) % DRINK_CELLS;
+        if (pet) drinkBottle(lib, batch, parts, cx, y, 0.24, cell, { k: 1.5, front: true, seg: 10 });
+        else for (let n = 0; n < 2; n++) drinkCan(lib, batch, cx, y + n * 0.183, 0.24, cell, { k: 1.5, front: true, seg: 10 });
+      }
+    }
+    // Two glass doors with gaskets and tube handles
+    batch.box(lib.glass(0xbfe4ee, 0.06, 0.4), 0, 1.3, 0.425, 1.86, 2.12, 0.016, { cast: false });
+    for (const px of [-0.935, -0.022, 0.022, 0.935]) batch.box(steel, px, 1.3, 0.43, 0.04, 2.16, 0.045);
+    for (const py of [0.24, 2.36]) batch.box(steel, 0, py, 0.43, 1.9, 0.045, 0.045);
+    for (const s of [-1, 1]) {
+      batch.cyl(steel, s * 0.085, 1.3, 0.5, 0.013, 0.013, 0.66, 14);
+      for (const py of [1.0, 1.6]) batch.cyl(steel, s * 0.085, py, 0.475, 0.009, 0.009, 0.06, 10, { rx: Math.PI / 2 });
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Soft furnishings and table-top things                               */
+/* ------------------------------------------------------------------ */
+
+const step = (lo: number, hi: number, v: number): number => {
+  const k = clamp01((v - lo) / (hi - lo));
+  return k * k * (3 - 2 * k);
+};
+
+interface DrapeShape {
+  /** Width of the flat top along X, and how far the cloth hangs down each side. */
+  top: number;
+  drop: number;
+  /** Extent along Z. */
+  z0: number;
+  z1: number;
+  y: number;
+  /** Radius the cloth takes over the edge. */
+  edge: number;
+  /** Height of the soft filling between folds, and depth of the hanging folds. */
+  loft: number;
+  fold: number;
+  phase: number;
+  /** Lets the far end sink by this much (tucked in at the foot). */
+  tuck?: number;
+  tile?: number;
+}
+
+/** Cloth laid over a long block: puffed and creased on top, hanging in folds down both sides. */
+function drape(d: DrapeShape, cols = 72, rows = 44): THREE.BufferGeometry {
+  const half = d.top / 2;
+  const quarter = (d.edge * Math.PI) / 2;
+  const tile = d.tile ?? 1;
+  return surfaceGeometry(cols, rows, (u, v, out) => {
+    const s = (u - 0.5) * (d.top + 2 * d.drop);
+    const side = Math.sign(s);
+    const z = d.z1 + (d.z0 - d.z1) * v;
+    const over = Math.max(0, Math.abs(s) - half);
+    const hang = step(0, d.drop, over);
+    const a = Math.min(over, quarter) / d.edge;
+    const below = Math.max(0, over - quarter);
+    // Long diagonal creases, a few short ones, and the puff of the filling
+    const q = s * 1.7 + z * 2.6 + d.phase;
+    const crease = Math.abs(Math.sin(q * 1.9 + Math.sin(z * 3.1 + d.phase) * 0.9)) ** 0.6 * 0.5
+      + Math.abs(Math.sin(s * 4.3 - z * 3.4 + d.phase * 2)) ** 0.7 * 0.3 + Math.sin(s * 9 + z * 7 + d.phase) * 0.08;
+    const rim = step(0, 0.1, v) * step(1, 0.9, v);
+    const lift = d.loft * (0.35 + 0.65 * crease) * (0.25 + 0.75 * rim) * (1 - hang * 0.7);
+    const wave = Math.sin(z * 11 + d.phase) * 0.6 + Math.sin(z * 23 + d.phase * 3 + side) * 0.4;
+    const out2 = d.edge * Math.sin(a) + lift * Math.sin(a) + hang * d.fold * (0.9 + wave);
+    const y = d.y + lift * Math.cos(a) - d.edge * (1 - Math.cos(a)) - below * (1 + 0.07 * Math.sin(z * 5 + d.phase)) - (d.tuck ?? 0) * step(0.04, 0, v);
+    out.set(side * (Math.min(Math.abs(s), half) + out2), y, z);
+  }, false, [(d.top + 2 * d.drop) * tile, Math.abs(d.z1 - d.z0) * tile]);
+}
+
+/** Stuffed cushion lying flat, pinched at the corners; `dent` is where a head has been. */
+function cushionGeometry(w: number, d: number, h: number, dent = 0, tile: [number, number] = [1, 1]): THREE.BufferGeometry[] {
+  const face = (up: number): THREE.BufferGeometry => surfaceGeometry(26, 20, (u, v, out) => {
+    const s = (u - 0.5) * 2;
+    const t = (v - 0.5) * 2;
+    const swell = ((1 - s ** 4) * (1 - t ** 4)) ** 0.42;
+    const ears = 1 - 0.075 * (1 - Math.abs(s) ** 3) * Math.abs(t) ** 6;
+    const waist = 1 - 0.075 * (1 - Math.abs(t) ** 3) * Math.abs(s) ** 6;
+    const pull = 0.035 * Math.sin(Math.atan2(t, s) * 12) * Math.max(Math.abs(s), Math.abs(t)) ** 3;
+    const hollow = up > 0 ? dent * Math.exp(-((s * 1.5) ** 2) - ((t + 0.1) * 1.7) ** 2) : 0;
+    out.set((s * w * waist) / 2, up * (h / 2) * (swell * (1 + pull) - hollow), (-up * t * d * ears) / 2);
+  }, false, tile);
+  return [face(1), face(-1)];
+}
+
+/** Cord along a closed rounded rectangle in the XZ plane. */
+function piping(w: number, d: number, corner: number, r: number): THREE.BufferGeometry {
+  const pts: THREE.Vector3[] = [];
+  for (const [sx, sz, a0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]] as const) for (let i = 0; i <= 4; i++) {
+    const a = (a0 + i / 4) * (Math.PI / 2);
+    pts.push(new THREE.Vector3(sx * (w / 2 - corner) + Math.cos(a) * corner, 0, sz * (d / 2 - corner) + Math.sin(a) * corner));
+  }
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.15), 80, r, 6, true);
+}
+
+function mug(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, color: number, yaw: number, k = 1.2): void {
+  parts.at(x, y, z, yaw, () => {
+    const r = 0.04 * k;
+    const h = 0.095 * k;
+    parts.add(lathe([[0, 0.002], [r * 0.82, 0], [r * 0.94, h * 0.05], [r, h * 0.2], [r, h * 0.96], [r * 0.97, h], [r * 0.9, h * 0.97], [r * 0.88, h * 0.3]], 26), color, 0, 0, 0);
+    const handle = new THREE.TorusGeometry(h * 0.3, r * 0.14, 8, 18, Math.PI * 1.1);
+    handle.rotateZ(-Math.PI * 0.55);
+    parts.add(handle, color, r * 0.98, h * 0.52, 0);
+  });
+  batch.cyl(lib.flat(0x2b1408, 0.12), x, y + 0.095 * k * 0.84, z, 0.04 * k * 0.885, 0.04 * k * 0.885, 0.002, 24, { cast: false });
+}
+
+/** Sheet of paper with lifted corners; centred on the origin, top of the print at -Z. */
+function paperSheet(w: number, d: number, curl: number): THREE.BufferGeometry {
+  return surfaceGeometry(14, 14, (u, v, out) => {
+    const s = (u - 0.5) * 2;
+    const t = (v - 0.5) * 2;
+    out.set((s * w) / 2, 0.002 + curl * (Math.abs(s * t) ** 5) + 0.0016 * Math.abs(Math.sin(t * 4.7)), (-t * d) / 2);
+  });
+}
+
+/** Delivery box, lid up, two slices gone and a third on its way. Hinge at local -Z. */
+function pizzaBox(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, yaw: number, size = 0.46): void {
+  const card = 0xc99a62;
+  const inner = 0xdcb98a;
+  fixture(batch, parts, x, y, z, yaw, () => {
+    parts.box(inner, 0, 0.004, 0, size, 0.008, size);
+    for (const s of [-1, 1]) {
+      parts.box(card, s * (size / 2), 0.02, 0, 0.005, 0.04, size);
+      parts.box(card, 0, 0.02, s * (size / 2), size, 0.04, 0.005);
+    }
+    // Lid leaning back past vertical
+    const lid = lib.canvas('pizza-lid', 256, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#dcb98a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(140,86,34,0.22)';
+      for (let i = 0; i < 9; i++) {
+        ctx.beginPath();
+        ctx.arc(60 + ((i * 53) % 140), 50 + ((i * 37) % 160), 9 + (i % 4) * 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#b3261a';
+      ctx.textAlign = 'center';
+      ctx.font = 'italic 900 34px "Arial Black", sans-serif';
+      ctx.fillText('SLICE', w / 2, 116);
+      ctx.fillText('OF PALM', w / 2, 154);
+    });
+    const tilt = 0.28;
+    const hinge = -size / 2;
+    const ly = 0.04 + (Math.cos(tilt) * size) / 2;
+    const lz = hinge - (Math.sin(tilt) * size) / 2;
+    parts.box(card, 0, ly, lz - 0.004, size, size, 0.005, { rx: -tilt });
+    batch.add(lid, new THREE.PlaneGeometry(size * 0.985, size * 0.985), 0, ly, lz, { rx: -tilt, keepUv: true, cast: false });
+    for (const s of [-1, 1]) parts.box(card, s * (size / 2), ly + 0.005, lz + 0.018, 0.005, size, 0.04, { rx: -tilt });
+    const r = size * 0.44;
+    for (let i = 0; i < 8; i++) {
+      if (i === 5 || i === 6) continue;
+      const a0 = (i * Math.PI) / 4 + 0.012;
+      const mid = a0 + Math.PI / 8;
+      const pulled = i === 7 ? 0.045 : 0.004;
+      const ox = Math.cos(mid) * pulled;
+      const oz = -Math.sin(mid) * pulled;
+      const top = new THREE.CircleGeometry(r, 8, a0, Math.PI / 4 - 0.024);
+      batch.add(lib.pizza(), top, ox, 0.0235, oz, { rx: -Math.PI / 2, keepUv: true, cast: false });
+      const crust = new THREE.TorusGeometry(r * 0.965, r * 0.062, 7, 9, Math.PI / 4 - 0.024);
+      crust.rotateZ(a0);
+      parts.add(crust, 0xc78a48, ox, 0.0225, oz, { rx: -Math.PI / 2 });
+      for (const e of [a0, a0 + Math.PI / 4 - 0.024]) parts.box(0xe6c486, ox + Math.cos(e) * r * 0.5, 0.0155, oz - Math.sin(e) * r * 0.5, r, 0.014, 0.002, { ry: e });
+    }
+  });
+}
+
+function pushpin(parts: PartBuilder, x: number, y: number, z: number, color: number): void {
+  parts.cyl(0xd4dadf, x, y + 0.006, z, 0.0012, 0.0006, 0.012, 6);
+  parts.cyl(color, x, y + 0.014, z, 0.009, 0.011, 0.004, 12);
+  parts.cyl(color, x, y + 0.023, z, 0.006, 0.005, 0.016, 12);
+  parts.cyl(color, x, y + 0.033, z, 0.009, 0.007, 0.005, 12);
+}
+
+function notebook(parts: PartBuilder, x: number, y: number, z: number, yaw: number, cover: number): void {
+  parts.at(x, y, z, yaw, () => {
+    parts.box(cover, 0, 0.0015, 0, 0.16, 0.003, 0.22);
+    parts.box(0xf6f2e6, 0.002, 0.009, 0, 0.152, 0.012, 0.212);
+    parts.box(cover, 0, 0.0165, 0, 0.16, 0.003, 0.22);
+    parts.box(0x16181b, 0.062, 0.0185, 0, 0.007, 0.001, 0.22);
+    parts.box(0xf0e6cc, -0.01, 0.0185, -0.04, 0.08, 0.001, 0.045);
+    for (let i = 0; i < 14; i++) parts.add(new THREE.TorusGeometry(0.0085, 0.0011, 5, 12), 0xc4cbd1, -0.08, 0.009, -0.098 + i * 0.0151);
+    parts.cyl(0x1f4fa0, 0.03, 0.022, 0.03, 0.004, 0.004, 0.13, 10, { rx: Math.PI / 2, rz: 0.5 });
+    parts.cyl(0xd4dadf, 0.0605, 0.022, 0.0875, 0.0012, 0.0038, 0.014, 8, { rx: -Math.PI / 2, rz: 0.5 });
+  });
+}
+
+/** Hardwood double bed, made up and slept in. Local -Z is the head. */
+function buildBed(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, sx: number, sz: number): void {
+  const wood = lib.surface('wood', 0x7a4a2c, 0.5);
+  const dark = lib.surface('wood', 0x5a3320, 0.5);
+  const sheet = lib.textile('sheet');
+  const plank = (m: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number, r = 0.014): void => void batch.add(m, new RoundedBoxGeometry(w, h, d, 2, r), x, y, z);
+  const head = -sz / 2;
+  const foot = sz / 2;
+
+  // Headboard: posts with turned finials, three raised panels in a bevelled frame, moulded top rail
+  for (const s of [-1, 1]) {
+    plank(wood, s * (sx / 2 + 0.02), 0.72, head - 0.04, 0.13, 1.44, 0.13, 0.02);
+    batch.add(dark, lathe([[0.05, 0], [0.066, 0.02], [0.04, 0.04], [0.03, 0.055], [0.058, 0.1], [0.05, 0.145], [0.018, 0.17], [0, 0.175]], 22), s * (sx / 2 + 0.02), 1.44, head - 0.04);
+    plank(wood, s * (sx / 2 + 0.02), 0.31, foot - 0.02, 0.12, 0.62, 0.12, 0.02);
+    batch.add(dark, lathe([[0.046, 0], [0.06, 0.016], [0.036, 0.034], [0.05, 0.07], [0, 0.105]], 20), s * (sx / 2 + 0.02), 0.62, foot - 0.02);
+    plank(wood, s * (sx / 2 - 0.09), 0.27, 0, 0.06, 0.22, sz - 0.1);
+  }
+  plank(wood, 0, 0.82, head - 0.05, sx - 0.02, 0.98, 0.05);
+  plank(wood, 0, 1.34, head - 0.04, sx + 0.02, 0.12, 0.09, 0.02);
+  batch.add(dark, new RoundedBoxGeometry(sx + 0.1, 0.045, 0.14, 3, 0.02), 0, 1.415, head - 0.04);
+  for (let i = -1; i <= 1; i++) {
+    const w = (sx - 0.28) / 3 - 0.06;
+    plank(dark, i * ((sx - 0.2) / 3), 0.98, head - 0.022, w + 0.07, 0.56, 0.016, 0.007);
+    batch.add(wood, new RoundedBoxGeometry(w, 0.48, 0.05, 4, 0.022), i * ((sx - 0.2) / 3), 0.98, head - 0.01);
+  }
+  plank(wood, 0, 0.34, foot - 0.02, sx - 0.06, 0.42, 0.05);
+  batch.add(dark, new RoundedBoxGeometry(sx - 0.02, 0.05, 0.1, 3, 0.02), 0, 0.565, foot - 0.02);
+
+  // Mattress with a tufted border and corded edges
+  const mw = sx - 0.14;
+  const ml = sz - 0.16;
+  batch.add(sheet, new RoundedBoxGeometry(mw, 0.28, ml, 4, 0.07), 0, 0.44, 0);
+  for (const y of [0.345, 0.545]) parts.add(piping(mw + 0.008, ml + 0.008, 0.08, 0.0095), 0xdfe4ea, 0, y, 0);
+  for (const s of [-1, 1]) for (let i = 0; i < 9; i++) parts.sphere(0xd3dae2, s * (mw / 2 + 0.002), 0.445, head + 0.35 + i * 0.36, 0.014, 0.5, 1, 1, 8);
+
+  // Pillows lean on the headboard, their cases open towards the outside
+  const pillow = (x: number, yaw: number, rx: number): void => {
+    batch.at(x, 0.7, head + 0.42, yaw, () => {
+      for (const geo of cushionGeometry(1.02, 0.66, 0.27, 0.34, [1, 0.7])) batch.add(sheet, geo, 0, 0, 0, { rx, keepUv: true });
+    });
+    parts.at(x, 0.7, head + 0.42, yaw, () => {
+      parts.add(piping(0.965, 0.605, 0.05, 0.0065), 0xe2e6ec, 0, 0, 0, { rx });
+      const out = Math.sign(x);
+      for (const o of [0.4, 0.412]) {
+        const pts = Array.from({ length: 13 }, (_, i) => {
+          const t = (i / 6 - 1) * 0.94;
+          const sAt = (o * 2) / 1.02;
+          return new THREE.Vector3(out * o, 0.135 * ((1 - sAt ** 4) * (1 - t ** 4)) ** 0.42 + 0.0025, t * 0.32);
+        });
+        parts.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 26, 0.0022, 5), 0xb9c2cf, 0, 0, 0, { rx });
+      }
+    });
+  };
+  pillow(-sx * 0.235, 0.07, 0.42);
+  pillow(sx * 0.235, -0.1, 0.36);
+
+  // Duvet, turned down at the chest to show its lining, and the knitted throw across the foot
+  const over = { top: mw - 0.08, y: 0.585, edge: 0.1, fold: 0.03, phase: 0.6 };
+  batch.add(lib.textile('duvet'), drape({ ...over, drop: 0.38, z0: head + 1.02, z1: foot - 0.045, loft: 0.1, tuck: 0.12, tile: 0.9 }, 96, 72), 0, 0, 0, { keepUv: true });
+  const cuff = drape({ ...over, drop: 0.36, z0: head + 0.93, z1: head + 1.36, loft: 0.07, y: 0.64, edge: 0.125 }, 84, 14);
+  batch.add(lib.textile('sheet'), cuff, 0, 0, 0, { keepUv: true });
+  parts.add(new THREE.CapsuleGeometry(0.035, mw - 0.14, 6, 14), 0xf2f3f4, 0, 0.662, head + 0.95, { rz: Math.PI / 2 });
+  const wrap = { ...over, drop: 0.44, z0: foot - 1.16, z1: foot - 0.42, loft: 0.095, y: 0.612, edge: 0.135, fold: 0.032, tile: 1.35 };
+  batch.add(lib.textile('throw'), drape(wrap, 84, 26), 0, 0, 0, { keepUv: true });
+  for (const s of [-1, 1]) for (let i = 0; i < 26; i++) {
+    const z = wrap.z0 + 0.012 + (i / 25) * (wrap.z1 - wrap.z0 - 0.024);
+    const wave = Math.sin(z * 11 + wrap.phase) * 0.6 + Math.sin(z * 23 + wrap.phase * 3 + s) * 0.4;
+    parts.cyl(0xf0e0bc, s * (mw / 2 - 0.04 + 0.135 + 0.032 * (0.9 + wave)), 0.195 - 0.022 * Math.sin(z * 5 + wrap.phase), z, 0.004, 0.0065, 0.075, 5, { rz: Math.sin(i * 5) * 0.16 });
+  }
+}
+
+/** Night table: clock, water, a paperback and a lamp with a linen shade. Local +Z faces the room. */
+function buildNightstand(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number, yaw: number): void {
+  const wood = lib.surface('wood', 0x7a4a2c, 0.5);
+  const dark = lib.surface('wood', 0x5a3320, 0.5);
+  fixture(batch, parts, x, y, z, yaw, () => {
+    for (const a of [-1, 1]) for (const b of [-1, 1]) batch.cyl(dark, a * 0.25, 0.08, b * 0.2, 0.026, 0.017, 0.16, 12);
+    batch.add(wood, new RoundedBoxGeometry(0.6, 0.42, 0.5, 2, 0.014), 0, 0.37, 0);
+    batch.add(dark, new RoundedBoxGeometry(0.68, 0.04, 0.58, 3, 0.016), 0, 0.6, 0);
+    for (const dy of [0.265, 0.465]) {
+      batch.add(wood, new RoundedBoxGeometry(0.53, 0.175, 0.03, 3, 0.011), 0, dy, 0.252);
+      parts.sphere(0xc9a04c, 0, dy, 0.283, 0.019, 1, 1, 0.8, 14);
+      parts.cyl(0xc9a04c, 0, dy, 0.27, 0.012, 0.016, 0.012, 12, { rx: Math.PI / 2 });
+    }
+    const top = 0.62;
+    // Alarm clock
+    parts.add(new RoundedBoxGeometry(0.21, 0.088, 0.085, 3, 0.016), 0x17191c, 0.02, top + 0.044, 0.15, { ry: -0.2 });
+    const led = lib.ledReadout('alarm-clock', 320, 112);
+    led.show([['02', 0.08], ['47', 0.56]]);
+    batch.at(0.02, top + 0.045, 0.15, -0.2, () => {
+      batch.add(led.mat, new THREE.PlaneGeometry(0.17, 0.0595), 0, 0, 0.0432, { keepUv: true, cast: false });
+      for (const k of [-1, 1]) batch.box(lib.emissive(0xff2a1c, 1.5), 0.0015, k * 0.0105, 0.0436, 0.004, 0.005, 0.001, { cast: false });
+    });
+    // Water glass
+    const gx = 0.245;
+    batch.add(lib.glass(0xe6f6fb, 0.3), lathe([[0, 0.004], [0.029, 0.002], [0.031, 0.01], [0.037, 0.125], [0.0355, 0.125], [0.03, 0.014], [0, 0.012]], 26), gx, top, 0.12, { cast: false });
+    batch.add(lib.liquid(0xcfeaf2, 0.45), lathe([[0, 0.013], [0.0295, 0.014], [0.0335, 0.085], [0, 0.085]], 24), gx, top, 0.12, { cast: false });
+    // Paperback, face down on its pages
+    parts.at(-0.19, top, 0.13, 0.35, () => {
+      parts.box(0xf3ead2, 0, 0.018, 0, 0.128, 0.03, 0.19);
+      for (const dy of [0.0015, 0.0345]) parts.box(0x9b2c2c, -0.001, dy, 0, 0.136, 0.003, 0.196);
+      parts.box(0x9b2c2c, -0.0685, 0.018, 0, 0.003, 0.036, 0.196);
+      parts.box(0xf0c860, 0.006, 0.0365, -0.04, 0.09, 0.001, 0.03);
+      parts.box(0xf0c860, 0.006, 0.0365, 0.05, 0.06, 0.001, 0.008);
+      parts.box(0xd8453a, 0.03, 0.017, 0.1, 0.012, 0.001, 0.05);
+    });
+    // Lamp
+    const lx = -0.06;
+    const lz = -0.1;
+    batch.add(lib.lacquer(0x2f6f78), lathe([[0, 0], [0.07, 0], [0.074, 0.012], [0.05, 0.03], [0.07, 0.075], [0.078, 0.12], [0.06, 0.17], [0.026, 0.205], [0.018, 0.23]], 30), lx, top, lz);
+    parts.cyl(0xc9a04c, lx, top + 0.255, lz, 0.008, 0.008, 0.06, 10);
+    const linen = lib.canvas('lamp-linen', 512, 192, (ctx, w, h, rnd) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#f0c98c');
+      g.addColorStop(0.55, '#ffe6b4');
+      g.addColorStop(1, '#eec07c');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < w; i += 3) {
+        ctx.fillStyle = `rgba(112,66,24,${0.05 + rnd() * 0.12})`;
+        ctx.fillRect(i, 0, 1, h);
+        if (i < h) ctx.fillRect(0, i, w, 1);
+      }
+    }, 1.05);
+    linen.side = THREE.DoubleSide;
+    batch.add(linen, new THREE.CylinderGeometry(0.115, 0.185, 0.22, 36, 1, true), lx, top + 0.39, lz, { keepUv: true, cast: false });
+    for (const [r, dy] of [[0.1155, 0.5], [0.1855, 0.28]]) parts.add(new THREE.TorusGeometry(r, 0.0035, 6, 36), 0xe8d2a6, lx, top + dy, lz, { rx: Math.PI / 2 });
+  });
+}
+
+/** Three-seater in woven wool. Local +Z is the seat front. */
+function buildSofa(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, w: number, d: number): void {
+  const wool = lib.textile('sofa');
+  const cord = 0x39445a;
+  const pad = (x: number, y: number, z: number, sx: number, sy: number, sz: number, r: number, o = {}): void => void batch.add(wool, new RoundedBoxGeometry(sx, sy, sz, 4, r), x, y, z, o);
+  const arm = 0.26;
+  for (const s of [-1, 1]) for (const k of [-1, 1]) {
+    batch.cyl(lib.surface('wood', 0x8a5a36, 0.5), s * (w / 2 - 0.17), 0.065, k * (d / 2 - 0.15), 0.034, 0.018, 0.13, 14, { rz: s * 0.14, rx: -k * 0.14 });
+  }
+  pad(0, 0.215, 0.02, w - 0.04, 0.19, d - 0.06, 0.035);
+  pad(0, 0.52, -d / 2 + 0.14, w - 0.06, 0.62, 0.25, 0.09, { rx: -0.07 });
+  for (const s of [-1, 1]) {
+    pad(s * (w / 2 - arm / 2), 0.41, 0.01, arm, 0.44, d - 0.03, 0.085);
+    parts.add(piping(arm - 0.03, d - 0.09, 0.09, 0.0075), cord, s * (w / 2 - arm / 2), 0.585, 0.01);
+  }
+  const seats = 3;
+  const inner = w - arm * 2 - 0.02;
+  const each = inner / seats;
+  for (let i = 0; i < seats; i++) {
+    const x = (i - 1) * each;
+    pad(x, 0.395, 0.13, each - 0.012, 0.19, d - 0.36, 0.06);
+    for (const y of [0.345, 0.452]) parts.add(piping(each - 0.02, d - 0.368, 0.06, 0.0075), cord, x, y, 0.13);
+    pad(x, 0.67, -0.19 + (i % 2) * 0.008, each - 0.016, 0.42, 0.2, 0.085, { rx: -0.2, rz: (i - 1) * -0.012 });
+    parts.add(piping(each - 0.03, 0.4, 0.09, 0.0075).rotateX(Math.PI / 2 - 0.2), cord, x, 0.685, -0.094 + (i % 2) * 0.008);
+    for (const sx of [-1, 1]) parts.sphere(cord, x + sx * each * 0.2, 0.685, -0.092 + (i % 2) * 0.008, 0.016, 1, 1, 0.55, 10);
+  }
+  // Accent cushions, one print and one plain, tipped into the corners
+  const accent = (x: number, y: number, z: number, rx: number, rz: number, mat: THREE.Material, trim: number, size: number): void => {
+    for (const geo of cushionGeometry(size, size, 0.2, 0.1)) batch.add(mat, geo, x, y, z, { rx, rz, keepUv: true });
+    parts.add(piping(size * 0.955, size * 0.955, 0.04, 0.008), trim, x, y, z, { rx, rz });
+  };
+  accent(-w / 2 + arm + 0.25, 0.7, 0.03, 1.12, 0.3, lib.textile('cushion'), 0x1f6f78, 0.46);
+  accent(w / 2 - arm - 0.27, 0.69, 0.0, 1.16, -0.24, lib.textile('throw'), 0xf0e0bc, 0.42);
+  accent(w / 2 - arm - 0.6, 0.675, 0.07, 1.0, 0.1, lib.textile('cushion'), 0xc8553d, 0.38);
+  // Throw over the left armrest
+  const shawl = { top: arm - 0.1, drop: 0.36, z0: -0.16, z1: 0.36, y: 0.642, edge: 0.055, loft: 0.016, fold: 0.016, phase: 1.3, tile: 1.4 };
+  batch.add(lib.textile('throw'), drape(shawl, 60, 22), -(w / 2 - arm / 2), 0, 0, { keepUv: true });
+  for (const s of [-1, 1]) for (let i = 0; i < 18; i++) parts.cyl(0xf0e0bc, -(w / 2 - arm / 2) + s * 0.155, 0.285, shawl.z0 + 0.01 + i * 0.0295, 0.0035, 0.0055, 0.06, 5, { rz: Math.sin(i * 7) * 0.15 });
+}
+
+/** Everything left on the coffee table; origin on its top, local axes as the world's. */
+function dressCoffeeTable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number): void {
+  fixture(batch, parts, x, y, z, 0, () => {
+    const yaw = 0.16;
+    batch.add(lib.blueprint(), paperSheet(0.6, 0.8, 0.05), -0.16, 0, -0.38, { ry: yaw, keepUv: true });
+    const pin = (px: number, pz: number, c: number): void => pushpin(parts, -0.16 + px * Math.cos(yaw) + pz * Math.sin(yaw), 0.002, -0.38 - px * Math.sin(yaw) + pz * Math.cos(yaw), c);
+    pin(-0.02, -0.18, 0xe0301e);
+    pin(0.19, 0.2, 0xf2b62c);
+    pin(-0.17, -0.17, 0x2f6fd0);
+    pin(0.02, 0.1, 0xe0301e);
+    mug(lib, batch, parts, 0.34, 0, -0.52, 0xf4ede0, -0.5);
+    mug(lib, batch, parts, -0.42, 0, 0.16, 0x2f6f86, 2.4);
+    pizzaBox(lib, batch, parts, 0.1, 0, 0.5, Math.PI / 2 + 0.22, 0.5);
+    drinkCan(lib, batch, 0.42, 0, -0.14, DRINK.cola, { k: 1.25, yaw: -1.9, seg: 28 });
+    drinkCan(lib, batch, 0.3, 0.0415, 0.02, DRINK.volt, { k: 1.25, yaw: 0.4, seg: 28 });
+    notebook(parts, -0.44, 0, 0.5, 0.35, 0x23272e);
+  });
+}
+
+/** Working side of the desk around the laptop; origin on the desk top, local +Z towards the chair. */
+function dressDesk(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number): void {
+  fixture(batch, parts, x, y, z, 0, () => {
+    batch.add(lib.blueprint(), paperSheet(0.48, 0.64, 0.035), -0.92, 0, 0.16, { ry: 0.24, keepUv: true });
+    pushpin(parts, -0.98, 0.002, 0.02, 0xe0301e);
+    pushpin(parts, -0.8, 0.002, 0.3, 0xf2b62c);
+    mug(lib, batch, parts, -0.55, 0, -0.34, 0xd7563f, -2.4);
+    notebook(parts, 1.06, 0, 0.3, -0.22, 0x7a2f2a);
+    drinkCan(lib, batch, 0.86, 0, -0.26, DRINK.volt, { k: 1.25, yaw: 0.2, seg: 28 });
+    drinkBottle(lib, batch, parts, 1.06, 0, -0.38, DRINK.tea, { k: 1.25, yaw: -0.3, seg: 24 });
+    // Mouse on its pad, cable back to the laptop
+    parts.add(new RoundedBoxGeometry(0.26, 0.006, 0.22, 2, 0.0028), 0x1c2733, 0.66, 0.003, 0.2);
+    parts.box(0x36c6ff, 0.66, 0.0064, 0.302, 0.25, 0.0008, 0.003);
+    const shell = new THREE.SphereGeometry(0.036, 24, 14, 0, TAU, 0, Math.PI / 2);
+    shell.scale(0.86, 0.92, 1.5);
+    parts.add(shell, 0x2b3138, 0.66, 0.0065, 0.2, { ry: 0.12 });
+    parts.box(0x0c0e10, 0.6566, 0.036, 0.168, 0.0012, 0.006, 0.05, { ry: 0.12 });
+    parts.add(new THREE.TorusGeometry(0.0085, 0.0045, 7, 16), 0x59c8ff, 0.6548, 0.0335, 0.166, { ry: Math.PI / 2 + 0.12 });
+    const cable = new THREE.CatmullRomCurve3([new THREE.Vector3(0.652, 0.016, 0.148), new THREE.Vector3(0.64, 0.006, 0.05), new THREE.Vector3(0.54, 0.005, -0.06), new THREE.Vector3(0.42, 0.014, -0.02)]);
+    parts.add(new THREE.TubeGeometry(cable, 26, 0.0028, 6), 0x15181b, 0, 0, 0);
+  });
+}
 
 function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec, p: InteriorPropSpec, rnd: Rng): void {
   const { x, y, z } = p.pos;
@@ -810,23 +1527,21 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
       break;
     }
     case 'shelf': {
-      const palette = b.id === 'pharmacy' ? MEDICAL_PALETTE : SHOP_PALETTE;
-      parts.box(p.color, x, y, z, sx, sy, 0.08);
-      for (const e of [-1, 1]) parts.box(0x4a5560, x + e * (sx / 2 - 0.04), y, z, 0.08, sy, sz);
+      const medical = b.id === 'pharmacy';
+      parts.box(p.color, x, y, z, sx - 0.06, sy, 0.08);
+      for (const e of [-1, 1]) parts.box(medical ? 0xe3eaf0 : 0x5a6570, x + e * (sx / 2 - 0.02), y, z, 0.04, sy, sz);
+      parts.box(0x3a434c, x, bottom + 0.05, z, sx - 0.06, 0.1, sz - 0.1);
+      parts.box(p.color, x, top, z, sx - 0.06, 0.05, 0.3);
+      const pitch = (sy - 0.14) / 4;
       for (let l = 0; l < 4; l++) {
-        const ly = bottom + 0.12 + l * (sy - 0.18) * 0.27;
-        parts.box(0xc5ccd3, x, ly, z, sx - 0.1, 0.05, sz - 0.06);
-        for (const side of [-1, 1]) {
-          let cx = x - sx / 2 + 0.2;
-          while (cx < x + sx / 2 - 0.25) {
-            const w = 0.14 + rnd() * 0.16;
-            const h = 0.16 + rnd() * 0.18;
-            const color = palette[Math.floor(rnd() * palette.length)];
-            if (rnd() > 0.55) parts.cyl(color, cx + w / 2, ly + 0.03 + h / 2, z + side * 0.27, w * 0.42, w * 0.42, h, 8);
-            else parts.box(color, cx + w / 2, ly + 0.03 + h / 2, z + side * 0.27, w, h, 0.26);
-            cx += w + 0.05;
-          }
-        }
+        const ly = bottom + 0.11 + l * pitch;
+        // Upper shelves step back so every level can be read
+        const reach = sz / 2 - 0.03 - l * 0.035;
+        parts.box(0xc5ccd3, x, ly, z, sx - 0.08, 0.03, reach * 2);
+        for (const side of [-1, 1]) fixture(batch, parts, x, ly, z, side > 0 ? 0 : Math.PI, () => {
+          stockShelf(lib, batch, parts, medical, l, sx - 0.1, 0.016, reach - 0.1, pitch - 0.03, rnd);
+          priceRail(lib, batch, 0, 0, reach + 0.006, sx - 0.08, 0.062, rnd());
+        });
       }
       break;
     }
@@ -855,9 +1570,8 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
           batch.box(lib.emissive(0x10b981, 1.6), 0, 0.2, -deep / 2 + 0.06, along - 0.3, 0.05, 0.04, { cast: false });
           return;
         }
-        parts.cyl(0xd7563f, along * 0.36, sy + 0.07, -0.2, 0.05, 0.045, 0.14);
-        parts.box(0xefe6d2, -along * 0.33, sy + 0.015, 0.1, 0.3, 0.02, 0.4, { ry: 0.3 });
       });
+      if (!executive) dressDesk(lib, batch, parts, x, top, z);
       break;
     }
     case 'display_pedestal': {
@@ -900,39 +1614,17 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
       }
       break;
     }
+    case 'juggler_bank':
+      buildJugglerBank(lib, batch, parts);
+      break;
     case 'bed': {
-      const wood = lib.surface('wood', 0x7a4e32, 0.7);
       // Headboard against the south wall
-      fixture(batch, parts, x, bottom, z, Math.PI, () => {
-        batch.box(wood, 0, 0.16, 0, sx, 0.32, sz);
-        parts.box(0xf5efe2, 0, 0.44, 0, sx - 0.1, 0.3, sz - 0.1);
-        parts.box(p.color, 0, 0.5, sz * 0.16, sx - 0.04, 0.3, sz * 0.64);
-        parts.box(0xe9a23b, 0, 0.53, -sz * 0.13, sx - 0.02, 0.28, 0.26);
-        for (const s of [-1, 1]) parts.capsule(0xffffff, s * sx * 0.23, sy + 0.03, -sz * 0.36, 0.17, 0.5, { rz: Math.PI / 2 });
-        batch.box(wood, 0, 0.75, -sz / 2 - 0.05, sx + 0.1, 1.5, 0.12);
-      });
+      fixture(batch, parts, x, bottom, z, Math.PI, () => buildBed(lib, batch, parts, sx, sz));
       break;
     }
     case 'sofa': {
       // Local +Z is the seat front; the living-room sofa faces the coffee table to the west
-      fixture(batch, parts, x, bottom, z, -Math.PI / 2, () => {
-        const w = sz;
-        const d = sx;
-        const fabric = p.color;
-        parts.box(fabric, 0, 0.24, 0.04, w, 0.3, d - 0.08);
-        parts.box(fabric, 0, 0.55, -d / 2 + 0.16, w, 0.62, 0.3, { rx: -0.1 });
-        for (const s of [-1, 1]) {
-          parts.box(fabric, s * (w / 2 - 0.14), 0.4, 0.02, 0.28, 0.5, d - 0.04);
-          parts.cyl(fabric, s * (w / 2 - 0.14), 0.65, 0.02, 0.15, 0.15, d - 0.04, 12, { rx: Math.PI / 2 });
-          for (const k of [-1, 1]) parts.cyl(0x5a3b26, s * (w / 2 - 0.18), 0.05, k * (d / 2 - 0.16), 0.035, 0.025, 0.1, 8);
-        }
-        for (const s of [-1, 1]) {
-          parts.box(0x5a6880, s * 0.62, 0.44, 0.12, 1.18, 0.16, d - 0.42);
-          parts.box(0x5a6880, s * 0.62, 0.68, -0.18, 1.16, 0.4, 0.16, { rx: -0.16 });
-        }
-        parts.box(0xe39a3b, -0.92, 0.68, 0.0, 0.42, 0.4, 0.14, { rx: -0.35, rz: 0.12 });
-        parts.box(0xc8553d, 0.94, 0.68, 0.02, 0.4, 0.38, 0.14, { rx: -0.35, rz: -0.16 });
-      });
+      fixture(batch, parts, x, bottom, z, -Math.PI / 2, () => buildSofa(lib, batch, parts, sz, sx));
       break;
     }
     case 'table': {
@@ -948,12 +1640,7 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
         break;
       }
       batch.box(wood, x, bottom + 0.16, z, sx - 0.24, 0.04, sz - 0.24);
-      // Coffee-table clutter: map, mugs and an empty pizza box
-      parts.box(0xf3e9d0, x, top + 0.006, z - 0.2, 0.8, 0.012, 0.9, { ry: 0.12 });
-      parts.box(0xc8553d, x + 0.02, top + 0.014, z - 0.24, 0.5, 0.006, 0.05, { ry: 0.5 });
-      parts.cyl(0xf4ede0, x - 0.36, top + 0.06, z + 0.4, 0.05, 0.045, 0.11, 12);
-      parts.cyl(0x3b82c4, x + 0.32, top + 0.06, z + 0.22, 0.05, 0.045, 0.11, 12);
-      parts.box(0xd9b98a, x + 0.12, top + 0.03, z + 0.62, 0.46, 0.05, 0.42, { ry: -0.3 });
+      dressCoffeeTable(lib, batch, parts, x, top, z);
       break;
     }
     case 'workbench': {
@@ -1416,6 +2103,26 @@ const FELT = { x: 12.35, y: 1.012, z: -0.55 } as const;
 /** What the HUD is about to stake while nothing is spinning; the chips on the felt follow it. */
 export const rouletteStake: { zone: RouletteBetType; bet: number } = { zone: 'red', bet: 100 };
 
+/** Pachislot frame, same handedness as `SLOT`: +Z looks at the player, -X is the player's left. */
+const JUGGLER = { x: -13.5, z: 7.2, yaw: Math.PI / 2, pitch: 1.2 } as const;
+/** Reel cells are printed 2.56 : 1, so width, radius and the three-row window follow from one another. */
+const JUGGLER_DRUM = { r: 0.366, w: 0.28, pitch: 0.292, y: 1.42, z: 0.352, window: 0.159 } as const;
+const JUGGLER_LEVER = { x: -0.36, y: 0.85, z: 0.915, len: 0.15, rest: -0.16, swing: 0.95 } as const;
+const JUGGLER_STOP = { pitch: 0.15, y: 0.85, z: 0.925, travel: 0.018 } as const;
+const JUGGLER_LAMP = { x: -0.355, y: 1.128, size: 0.236, z: 0.784 } as const;
+
+/** World position of the start lever's ball for a pull of 0..1. */
+export function jugglerLeverKnob(pull: number, out: THREE.Vector3): THREE.Vector3 {
+  const a = JUGGLER_LEVER.rest + pull * JUGGLER_LEVER.swing;
+  const z = JUGGLER_LEVER.z + Math.cos(a) * JUGGLER_LEVER.len;
+  return out.set(JUGGLER.x + z, JUGGLER_LEVER.y - Math.sin(a) * JUGGLER_LEVER.len, JUGGLER.z - JUGGLER_LEVER.x);
+}
+
+/** World position of stop button `i` (0 left, 1 centre, 2 right); `press` is its depth 0..1. */
+export function jugglerStopButton(i: number, press: number, out: THREE.Vector3): THREE.Vector3 {
+  return out.set(JUGGLER.x + JUGGLER_STOP.z + 0.03 - press * JUGGLER_STOP.travel, JUGGLER_STOP.y, JUGGLER.z - (i - 1) * JUGGLER_STOP.pitch);
+}
+
 /** World position of the lever's knob, for the hand that pulls it. */
 export function slotLeverKnob(pull: number, out: THREE.Vector3): THREE.Vector3 {
   const a = LEVER.rest + pull * LEVER.swing;
@@ -1506,12 +2213,13 @@ class ChipPile {
 
 /**
  * Open drum around local X. A surface point at drum angle `f` faces the player (+Z) exactly when
- * rotation.x === f, because rotating by t moves it to angle f - t. Stop k is centred on f = k * 2PI/10
- * and samples v = (f + half a stop) / 2PI, which is the k-th cell of `slotReel()` from the bottom.
+ * rotation.x === f, because rotating by t moves it to angle f - t. Stop k is centred on f = k * 2PI/stops
+ * and samples v = (f + half a stop) / 2PI, which is the k-th cell of the strip from the bottom. Hence at
+ * rotation k the middle row shows k, the row above it k + 1 and the row below k - 1.
  */
-function drumGeometry(): THREE.BufferGeometry {
-  const seg = SLOT_DRUM_STOPS * 8;
-  const half = Math.PI / SLOT_DRUM_STOPS;
+function drumGeometry(stops: number = SLOT_DRUM_STOPS, radius: number = DRUM.r, width: number = DRUM.w, detail = 8): THREE.BufferGeometry {
+  const seg = stops * detail;
+  const half = Math.PI / stops;
   const pos: number[] = [];
   const nor: number[] = [];
   const uv: number[] = [];
@@ -1519,7 +2227,7 @@ function drumGeometry(): THREE.BufferGeometry {
   for (let i = 0; i <= seg; i++) {
     const f = (i / seg) * TAU - half;
     for (const s of [-1, 1]) {
-      pos.push((s * DRUM.w) / 2, Math.sin(f) * DRUM.r, Math.cos(f) * DRUM.r);
+      pos.push((s * width) / 2, Math.sin(f) * radius, Math.cos(f) * radius);
       nor.push(0, Math.sin(f), Math.cos(f));
       uv.push((s + 1) / 2, i / seg);
     }
@@ -1701,6 +2409,261 @@ class SlotRig {
     });
     this.marquee.emissiveIntensity = 0.5 + win * (0.5 + 0.4 * Math.sin(t * 22));
     this.payline.emissiveIntensity = win > 0 ? 2.4 + 1.8 * Math.sin(t * 20) : 1.8;
+  }
+}
+
+/** Silhouette in (depth, height) extruded across the cabinet and centred on local X = `x`. */
+function sideProfile(points: ReadonlyArray<readonly [number, number]>, x: number, width: number, bevel = 0.006): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  points.forEach(([z, y], i) => (i ? s.lineTo(z, y) : s.moveTo(z, y)));
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: width - bevel * 2, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 1 });
+  // Shape X becomes depth (+Z); the extrusion runs towards -X
+  geo.rotateY(-Math.PI / 2);
+  geo.translate(x + width / 2 - bevel, 0, 0);
+  return geo;
+}
+
+/** Flat-printed caption strip on the cabinet face. */
+function cabinetLabel(lib: MaterialLibrary, batch: GeometryBatch, text: string, x: number, y: number, z: number, w: number, h: number, tone: string, rx = 0): void {
+  const mat = lib.canvas(`cabinet-label:${text}:${tone}`, Math.round((w / h) * 64), 64, (ctx, cw, ch) => {
+    ctx.fillStyle = '#0b0608';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.fillStyle = tone;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 46px "Arial Black", "Hiragino Sans", sans-serif';
+    text.split('|').forEach((t, i, all) => ctx.fillText(t, (cw * (i + 0.5)) / all.length, ch / 2 + 3, (cw / all.length) * 0.94));
+  }, 0.7);
+  batch.add(mat, new THREE.PlaneGeometry(w, h), x, y, z, { rx, keepUv: true, cast: false });
+}
+
+/** Everything on a pachislot that never moves, in its own frame. The live cabinet adds reels, lever, buttons and lamps. */
+function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch, tone: number, molding: THREE.Material): void {
+  const red = lib.lacquer(tone);
+  const black = lib.flat(0x0c0809, 0.28, 0.2);
+  const chrome = lib.plate();
+  const gold = lib.plate(0xf0bf58, 0.2);
+  const D = JUGGLER_DRUM;
+  const lo = D.y - D.window;
+  const hi = D.y + D.window;
+
+  // Carcass, leaving the reel bay open
+  batch.box(black, 0, 0.07, -0.02, 1.08, 0.14, 1.52);
+  batch.box(red, 0, 1.05, -0.42, 1.08, 1.98, 0.74);
+  batch.box(black, 0, (0.14 + lo) / 2, 0.35, 1.02, lo - 0.14, 0.8);
+  batch.box(black, 0, (hi + 2.04) / 2, 0.35, 1.02, 2.04 - hi, 0.8);
+  for (const s of [-1, 1]) batch.box(black, s * 0.478, D.y, 0.36, 0.07, D.window * 2, 0.78);
+  // Curved cheeks with the light moulding running up their noses
+  const nose: Array<[number, number]> = [
+    [-0.79, 0.02], [0.8, 0.02], [0.83, 0.1], [0.99, 0.14], [1.01, 0.18], [0.99, 0.26], [0.84, 0.32], [0.81, 0.38], [0.81, 0.68], [0.84, 0.75], [0.93, 0.79],
+    [0.945, 0.83], [0.945, 0.9], [0.92, 0.945], [0.84, 1.0], [0.815, 1.05], [0.815, 1.56], [0.84, 1.62], [0.86, 1.72], [0.86, 1.96], [0.82, 2.06], [0.7, 2.1], [-0.79, 2.1]
+  ];
+  for (const s of [-1, 1]) {
+    batch.add(red, sideProfile(nose, s * 0.535, 0.07), 0, 0, 0);
+    for (const [y0, y1, z] of [[0.4, 0.66, 0.818], [1.06, 1.55, 0.823], [1.73, 1.95, 0.868]] as const) {
+      batch.box(gold, s * 0.535, (y0 + y1) / 2, z, 0.046, y1 - y0 + 0.02, 0.01);
+      batch.box(molding, s * 0.535, (y0 + y1) / 2, z + 0.006, 0.03, y1 - y0, 0.014, { cast: false });
+    }
+  }
+  batch.add(red, sideProfile([[-0.79, 2.03], [0.8, 2.03], [0.79, 2.08], [0.7, 2.1], [-0.79, 2.1]], 0, 1.01), 0, 0, 0);
+  batch.box(chrome, 0, 2.035, 0.79, 1.01, 0.02, 0.05);
+
+  // Marquee
+  batch.add(lib.jugglerPanel('upper-panel'), new THREE.PlaneGeometry(0.86, 0.43), 0, 1.812, 0.79, { keepUv: true, cast: false });
+  for (const s of [-1, 1]) {
+    batch.box(gold, s * 0.445, 1.812, 0.79, 0.024, 0.45, 0.05);
+    batch.box(gold, 0, 1.812 + s * 0.222, 0.79, 0.91, 0.02, 0.05);
+    batch.box(red, s * 0.478, 1.812, 0.775, 0.045, 0.45, 0.05);
+  }
+
+  // Reel window: bezel, back light and the line lamps
+  for (const s of [-1, 1]) {
+    batch.box(chrome, s * 0.448, D.y, 0.785, 0.022, D.window * 2 + 0.03, 0.05);
+    batch.box(chrome, 0, D.y + s * (D.window + 0.008), 0.785, 0.9, 0.018, 0.05);
+    batch.box(black, s * D.pitch * 0.5, D.y, 0.735, 0.011, D.window * 2, 0.02);
+    batch.box(lib.emissive(0xfff3da, 1.3), 0, D.y + s * (D.window - 0.004), 0.745, 0.88, 0.006, 0.03, { cast: false });
+    for (const [k, c] of [[-1, 0x3fa7ff], [0, 0xff3048], [1, 0x3fa7ff]] as const) batch.box(lib.emissive(c, 1.3), s * 0.478, D.y - k * 0.105, 0.782, 0.026, 0.013, 0.01, { cast: false });
+  }
+  const line = (c: number, o: number): THREE.Material => lib.material(`juggler-line:${c}`, () => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false }));
+  batch.box(line(0xff2038, 0.5), 0, D.y, 0.762, 0.88, 0.004, 0.001, { cast: false, receive: false });
+  for (const k of [-1, 1]) batch.box(line(0x2c6fc4, 0.3), 0, D.y + k * 0.105, 0.762, 0.88, 0.003, 0.001, { cast: false, receive: false });
+  const glass = lib.material('slot-glass', () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, roughness: 0.03, metalness: 0.2, depthWrite: false }));
+  batch.add(glass, new THREE.PlaneGeometry(0.88, D.window * 2), 0, D.y, 0.772, { keepUv: true, cast: false, receive: false });
+
+  // Lamp bay and readout under the reels
+  const L = JUGGLER_LAMP;
+  for (const s of [-1, 1]) {
+    batch.box(chrome, L.x + s * (L.size / 2 + 0.008), L.y, 0.785, 0.014, L.size + 0.03, 0.045);
+    batch.box(chrome, L.x, L.y + s * (L.size / 2 + 0.008), 0.785, L.size + 0.03, 0.014, 0.045);
+    batch.box(chrome, 0.13, 1.108 + s * 0.05, 0.776, 0.64, 0.01, 0.03);
+    batch.box(chrome, 0.13 + s * 0.32, 1.108, 0.776, 0.01, 0.11, 0.03);
+  }
+  cabinetLabel(lib, batch, 'CREDIT|BONUS COUNT|PAYOUT', 0.13, 1.184, 0.7525, 0.62, 0.032, '#ffd98a');
+  cabinetLabel(lib, batch, 'GOLDEN JUGGLER EX', 0.13, 1.026, 0.7525, 0.5, 0.034, '#ff6a7c');
+  cabinetLabel(lib, batch, '1/2/3  MEDALS  5 LINES', 0.13, 1.228, 0.7525, 0.4, 0.024, '#9fd0ff');
+
+  // Control deck: sloped top, flat front
+  batch.add(red, sideProfile([[0.7, 0.75], [0.89, 0.77], [0.912, 0.79], [0.912, 0.905], [0.895, 0.925], [0.785, 0.992], [0.7, 0.992]], 0, 1.0), 0, 0, 0);
+  batch.box(chrome, 0, 0.772, 0.9, 1.0, 0.012, 0.03);
+  batch.box(black, 0, JUGGLER_STOP.y, 0.914, 0.5, 0.108, 0.012);
+  for (let i = 0; i < 3; i++) batch.add(chrome, new THREE.TorusGeometry(0.049, 0.007, 10, 30), (i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, 0.922);
+  batch.cyl(chrome, JUGGLER_LEVER.x, JUGGLER_LEVER.y, 0.916, 0.044, 0.05, 0.02, 24, { rx: Math.PI / 2 });
+  batch.box(black, JUGGLER_LEVER.x, JUGGLER_LEVER.y - 0.006, 0.9265, 0.02, 0.05, 0.004);
+  cabinetLabel(lib, batch, 'START', JUGGLER_LEVER.x, 0.794, 0.9195, 0.075, 0.017, '#ffffff');
+  cabinetLabel(lib, batch, 'RETURN', 0.36, 0.794, 0.9195, 0.075, 0.017, '#ffffff');
+  batch.cyl(chrome, 0.36, JUGGLER_STOP.y, 0.92, 0.02, 0.022, 0.03, 20, { rx: Math.PI / 2 });
+  // Bet buttons and medal chute sit square on the slope
+  const tilt = 0.547;
+  const deck = (x: number, lift: number): [number, number, number] => [x, 0.9585 + lift * Math.cos(tilt), 0.84 + lift * Math.sin(tilt)];
+  batch.cyl(chrome, ...deck(-0.36, 0.004), 0.05, 0.053, 0.014, 28, { rx: tilt });
+  batch.cyl(lib.emissive(0xff3a22, 0.6), ...deck(-0.36, 0.014), 0.04, 0.042, 0.016, 28, { rx: tilt, cast: false });
+  batch.cyl(chrome, ...deck(-0.24, 0.004), 0.03, 0.033, 0.014, 24, { rx: tilt });
+  batch.cyl(lib.emissive(0xffb82a, 0.5), ...deck(-0.24, 0.014), 0.022, 0.024, 0.014, 24, { rx: tilt, cast: false });
+  cabinetLabel(lib, batch, 'MAX BET', ...deck(-0.445, 0.0075), 0.06, 0.018, '#ffffff', tilt - Math.PI / 2);
+  cabinetLabel(lib, batch, '1 BET', ...deck(-0.175, 0.0075), 0.05, 0.018, '#ffffff', tilt - Math.PI / 2);
+  batch.box(chrome, ...deck(0.34, 0.01), 0.17, 0.024, 0.085, { rx: tilt });
+  batch.box(black, ...deck(0.34, 0.0225), 0.1, 0.003, 0.012, { rx: tilt });
+  for (const s of [-1, 1]) batch.box(gold, ...deck(0.34 + s * 0.062, 0.03), 0.012, 0.024, 0.06, { rx: tilt });
+
+  // Waist glass with the pay table, then the medal tray
+  batch.add(lib.jugglerPanel('waist-panel'), new THREE.PlaneGeometry(0.76, 0.38), 0, 0.53, 0.772, { keepUv: true, cast: false });
+  for (const s of [-1, 1]) {
+    batch.box(chrome, s * 0.392, 0.53, 0.772, 0.02, 0.4, 0.04);
+    batch.box(chrome, 0, 0.53 + s * 0.197, 0.772, 0.8, 0.018, 0.04);
+    batch.box(red, s * 0.452, 0.53, 0.765, 0.1, 0.4, 0.05);
+    batch.cyl(black, s * 0.452, 0.53, 0.791, 0.036, 0.036, 0.004, 24, { rx: Math.PI / 2 });
+    for (let k = 0; k < 7; k++) batch.cyl(chrome, s * 0.452 + (k ? Math.cos(k * 1.047) * 0.02 : 0), 0.53 + (k ? Math.sin(k * 1.047) * 0.02 : 0), 0.7935, 0.005, 0.005, 0.003, 8, { rx: Math.PI / 2 });
+  }
+  batch.box(black, 0, 0.245, 0.753, 0.98, 0.15, 0.01);
+  batch.box(chrome, 0, 0.292, 0.79, 0.3, 0.08, 0.08);
+  batch.box(black, 0, 0.285, 0.832, 0.24, 0.045, 0.004);
+  batch.add(chrome, sideProfile([[0.74, 0.13], [0.975, 0.13], [1.0, 0.16], [1.0, 0.24], [0.985, 0.25], [0.975, 0.24], [0.965, 0.17], [0.74, 0.155]], 0, 0.98, 0.003), 0, 0, 0);
+  const medal = lib.plate(0xdfe3e6, 0.25);
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.399;
+    const r = Math.sqrt(i / 26);
+    batch.cyl(medal, Math.cos(a) * r * 0.2, 0.172 + (1 - r) * 0.035, 0.87 + Math.sin(a) * r * 0.07, 0.0125, 0.0125, 0.0035, 14, { rx: Math.sin(i * 5) * 0.4, rz: Math.cos(i * 3) * 0.4 });
+  }
+}
+
+/** The two cabinets beside the live one: same machine, switched on, nobody playing. */
+function buildJugglerBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder): void {
+  for (const side of [-1, 1]) fixture(batch, parts, JUGGLER.x, 0, JUGGLER.z - side * JUGGLER.pitch, JUGGLER.yaw, () => {
+    pachislotShell(lib, batch, side < 0 ? 0x86101f : 0x7a0c2c, lib.neon(side < 0 ? 0xffa42a : 0xff3f7a, 1, 1));
+    REEL_NAMES.forEach((reel, i) => batch.add(lib.jugglerReel(reel), drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 4), (i - 1) * JUGGLER_DRUM.pitch, JUGGLER_DRUM.y, JUGGLER_DRUM.z, { rx: ((i * 5 + (side < 0 ? 2 : 9)) * TAU) / JUGGLER_REEL_STOPS, keepUv: true, cast: false }));
+    batch.add(lib.gogoLamp('idle'), new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.014, { keepUv: true, cast: false });
+    const led = lib.ledReadout('juggler-led:idle', 768, 112);
+    led.show([['50', 0.05], ['---', 0.39], [' 0', 0.78]]);
+    batch.add(led.mat, new THREE.PlaneGeometry(0.62, 0.0904), 0.13, 1.108, 0.765, { keepUv: true, cast: false });
+    for (let i = 0; i < 3; i++) batch.cyl(lib.flat(0x8a1422, 0.25), (i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, JUGGLER_STOP.z + 0.012, 0.041, 0.043, 0.03, 28, { rx: Math.PI / 2 });
+    const a = JUGGLER_LEVER.rest;
+    batch.cyl(lib.plate(), JUGGLER_LEVER.x, JUGGLER_LEVER.y - (Math.sin(a) * JUGGLER_LEVER.len) / 2, JUGGLER_LEVER.z + (Math.cos(a) * JUGGLER_LEVER.len) / 2, 0.008, 0.009, JUGGLER_LEVER.len, 12, { rx: Math.PI / 2 + a });
+    batch.add(lib.flat(0x14101a, 0.15), new THREE.SphereGeometry(0.027, 20, 14), JUGGLER_LEVER.x, JUGGLER_LEVER.y - Math.sin(a) * JUGGLER_LEVER.len, JUGGLER_LEVER.z + Math.cos(a) * JUGGLER_LEVER.len);
+    stool(parts, 0, 1.42, 0x8a1422);
+  });
+  // Corner sign on two posts above the row
+  fixture(batch, parts, JUGGLER.x, 0, JUGGLER.z, JUGGLER.yaw, () => {
+    const gold = lib.gold();
+    for (const s of [-1, 1]) batch.cyl(gold, s * 1.5, 2.24, 0.2, 0.025, 0.025, 0.32, 12);
+    batch.box(lib.flat(0x1a070c, 0.4), 0, 2.56, 0.2, 3.44, 0.46, 0.14);
+    const style: SignStyle = { width: 3.3, height: 0.38, background: '#2a0610', color: '#ffe9b0', glow: '#ff2f6a', border: '#ffd06a', emissive: 0.5 };
+    for (const s of [-1, 1]) batch.add(lib.sign('ジャグラー コーナー', style), new THREE.PlaneGeometry(3.3, 0.38), 0, 2.56, 0.2 + s * 0.074, { ry: s > 0 ? 0 : Math.PI, keepUv: true, cast: false });
+  });
+}
+
+/** The pachislot the player sits at: three free-running reels, start lever, stop buttons, GOGO! lamp and counters. */
+class JugglerRig {
+  readonly group = new THREE.Group();
+  private readonly drums: THREE.Mesh[] = [];
+  private readonly lever = new THREE.Group();
+  private readonly buttons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
+  private readonly lamp: THREE.MeshStandardMaterial;
+  private readonly halo: THREE.MeshBasicMaterial;
+  private readonly molding: THREE.MeshStandardMaterial;
+  private readonly led: ReturnType<MaterialLibrary['ledReadout']>;
+  private glow = 0;
+
+  constructor(lib: MaterialLibrary) {
+    this.group.name = 'juggler';
+    this.group.position.set(JUGGLER.x, 0, JUGGLER.z);
+    this.group.rotation.y = JUGGLER.yaw;
+    this.molding = lib.material('juggler-molding', () => new THREE.MeshStandardMaterial({ color: 0x8a6428, emissive: 0xffa42a, emissiveIntensity: 1.1, roughness: 0.4 }));
+    const batch = new GeometryBatch();
+    pachislotShell(lib, batch, 0x9c0f20, this.molding);
+
+    REEL_NAMES.forEach((reel, i) => {
+      const drum = new THREE.Mesh(drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 6), lib.jugglerReel(reel));
+      drum.name = `juggler-reel-${reel}`;
+      drum.position.set((i - 1) * JUGGLER_DRUM.pitch, JUGGLER_DRUM.y, JUGGLER_DRUM.z);
+      drum.receiveShadow = true;
+      this.drums.push(drum);
+      this.group.add(drum);
+    });
+
+    this.lamp = lib.gogoLamp('live');
+    batch.add(this.lamp, new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.014, { keepUv: true, cast: false });
+    this.led = lib.ledReadout('juggler-led', 768, 112);
+    batch.add(this.led.mat, new THREE.PlaneGeometry(0.62, 0.0904), 0.13, 1.108, 0.765, { keepUv: true, cast: false });
+    batch.build(this.group);
+    const seat = new PartBuilder();
+    stool(seat, 0.2, 1.42, 0x8a1422);
+    this.group.add(seat.mesh(lib.painted(0.55, 0.12)));
+
+    this.halo = lib.material('juggler-halo', () => new THREE.MeshBasicMaterial({ color: 0xff3fae, map: lib.softGlow(), transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), this.halo);
+    halo.position.set(JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.05);
+    halo.renderOrder = 4;
+    this.group.add(halo);
+
+    const cap = new THREE.CylinderGeometry(0.041, 0.043, 0.034, 32);
+    cap.rotateX(Math.PI / 2);
+    for (let i = 0; i < 3; i++) {
+      const mat = lib.material(`juggler-stop:${i}`, () => new THREE.MeshStandardMaterial({ color: 0x7c1626, emissive: 0x1464ff, emissiveIntensity: 0, roughness: 0.22 }));
+      const mesh = new THREE.Mesh(cap, mat);
+      mesh.castShadow = true;
+      mesh.position.set((i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, JUGGLER_STOP.z + 0.013);
+      this.buttons.push({ mesh, mat });
+      this.group.add(mesh);
+    }
+
+    // Rod along +Z; positive rotation.x drops the ball
+    const rod = new THREE.CylinderGeometry(0.008, 0.01, JUGGLER_LEVER.len, 14);
+    rod.rotateX(Math.PI / 2);
+    rod.translate(0, 0, JUGGLER_LEVER.len / 2);
+    const arm = new THREE.Mesh(rod, lib.plate());
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.03, 28, 20), lib.lacquer(0x17121c));
+    ball.position.z = JUGGLER_LEVER.len;
+    arm.castShadow = ball.castShadow = true;
+    this.lever.add(arm, ball);
+    this.lever.position.set(JUGGLER_LEVER.x, JUGGLER_LEVER.y, JUGGLER_LEVER.z);
+    this.group.add(this.lever);
+  }
+
+  /** 0..1 strength of the lamp, for the light it throws into the hall. */
+  get lampGlow(): number {
+    return this.glow;
+  }
+
+  update(j: JugglerState, cash: number, t: number, dt: number): void {
+    this.drums.forEach((d, i) => (d.rotation.x = j.reelAngles[i] % TAU));
+    this.lever.rotation.x = JUGGLER_LEVER.rest + clamp01(j.leverPull) * JUGGLER_LEVER.swing;
+    this.buttons.forEach(({ mesh, mat }, i) => {
+      mesh.position.z = JUGGLER_STOP.z + 0.013 - clamp01(j.buttonPress[i]) * JUGGLER_STOP.travel;
+      mat.emissiveIntensity = damp(mat.emissiveIntensity, j.reelSpinning[i] ? 1.1 : 0.03, 24, dt);
+    });
+    // The lamp snaps on with the relay and lets go softly
+    this.glow = j.gogoLit ? 1 : damp(this.glow, 0, 9, dt);
+    const beat = 0.88 + 0.12 * Math.sin(t * 9);
+    this.lamp.emissiveIntensity = this.glow * 0.95 * beat;
+    this.halo.opacity = this.glow * 0.13 * beat;
+    const bonus = j.activeBonus !== null;
+    if (bonus) this.molding.emissive.setHSL((t * 0.35) % 1, 1, 0.55);
+    else this.molding.emissive.setHex(j.gogoLit ? 0xff3fae : 0xffa42a);
+    this.molding.emissiveIntensity = bonus ? 1.7 + Math.sin(t * 16) * 0.8 : j.gogoLit ? 1.5 : 1.05 + Math.sin(t * 2) * 0.2;
+    const pad = (v: number, n: number): string => String(Math.max(0, Math.floor(v))).slice(-n).padStart(n, ' ');
+    const credit = Math.min(50, cash / Math.max(1, j.coinValue));
+    this.led.show([[pad(credit, 2), 0.05], [bonus ? pad(j.bonusMedalsRemaining, 3) : j.pendingBonus ? '777' : pad(j.gamesSinceBonus, 3), 0.39], [pad(j.lastPayoutMedals, 2), 0.78]]);
   }
 }
 
@@ -2262,6 +3225,59 @@ function wallSign(lib: MaterialLibrary, batch: GeometryBatch, text: string, styl
   batch.add(lib.sign(text, style), new THREE.PlaneGeometry(style.width, style.height), x, y, z, { ry: yaw, keepUv: true, cast: false });
 }
 
+/** Traded-in gadgets on the pawnbroker's counter; the clerk reads them from -Z, buyers from +Z. */
+function pawnSmalls(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number): void {
+  fixture(batch, parts, x, y, z, 0, () => {
+    // Phones on wedge stands
+    for (let i = 0; i < 3; i++) {
+      const px = -0.5 + i * 0.16;
+      parts.add(new RoundedBoxGeometry(0.078, 0.158, 0.009, 3, 0.004), [0x15181c, 0xd8c8b0, 0x2f4a6a][i], px, 0.1, 0.3, { rx: -0.35 });
+      batch.add(lib.emissive([0x2b7fd0, 0xd0506b, 0x2fae8d][i], 0.7), new THREE.PlaneGeometry(0.07, 0.146), px, 0.1016, 0.3046, { rx: -0.35, cast: false });
+      parts.box(0x3a4047, px, 0.03, 0.27, 0.06, 0.06, 0.05);
+    }
+    // Film camera
+    parts.add(new RoundedBoxGeometry(0.15, 0.085, 0.045, 3, 0.01), 0x1b1d20, 0.06, 0.043, 0.3);
+    parts.box(0xbfc6cc, 0.06, 0.091, 0.3, 0.148, 0.014, 0.043);
+    parts.box(0xbfc6cc, 0.06, 0.106, 0.3, 0.05, 0.022, 0.04);
+    for (const [r, l, c] of [[0.036, 0.03, 0x24272b], [0.032, 0.05, 0x3a3e43]]) parts.cyl(c, 0.06, 0.046, 0.32 + l / 2, r, r, l, 26, { rx: Math.PI / 2 });
+    batch.cyl(lib.glass(0x6a4ac0, 0.7), 0.06, 0.046, 0.3708, 0.026, 0.026, 0.002, 24, { rx: Math.PI / 2, cast: false });
+    // Headphones
+    const band = new THREE.TorusGeometry(0.085, 0.009, 8, 28, Math.PI);
+    parts.add(band, 0x22252a, 0.3, 0.085, 0.28);
+    for (const s of [-1, 1]) {
+      parts.cyl(0x2f343a, 0.3 + s * 0.085, 0.07, 0.28, 0.04, 0.04, 0.028, 22, { rz: Math.PI / 2 });
+      parts.cyl(0x0f1113, 0.3 + s * 0.068, 0.07, 0.28, 0.037, 0.032, 0.014, 22, { rz: Math.PI / 2 });
+    }
+    // Watches on a velvet roll
+    parts.cyl(0x5e1428, 0.02, 0.06, 0.02, 0.05, 0.05, 0.62, 20, { rz: Math.PI / 2 });
+    for (let i = 0; i < 5; i++) {
+      const wx = -0.22 + i * 0.12;
+      const metal = i % 2 ? 0xe0b04a : 0xc9d0d6;
+      parts.add(new THREE.TorusGeometry(0.053, 0.008, 6, 26), i === 2 ? 0x4a2c1a : metal, wx, 0.06, 0.02, { ry: Math.PI / 2 });
+      parts.cyl(metal, wx, 0.108, 0.05, 0.02, 0.02, 0.008, 22, { rx: 0.55 });
+      parts.cyl(i % 2 ? 0x16324a : 0xf4f1ea, wx, 0.1118, 0.0524, 0.0165, 0.0165, 0.002, 20, { rx: 0.55 });
+    }
+    cabinetLabel(lib, batch, '$480|$620|$350|$1,280|$240', -0.1, 0.02, 0.42, 1.0, 0.038, '#ffd257', -0.3);
+  });
+}
+
+/** Velvet pad of rings with a price card, at the end of a showcase. */
+function ringTray(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, y: number, z: number): void {
+  fixture(batch, parts, x, y, z, 0, () => {
+    parts.add(new RoundedBoxGeometry(0.22, 0.035, 0.62, 3, 0.01), 0x1d2230, 0, 0.018, 0);
+    parts.box(0x3a1424, 0, 0.037, 0, 0.19, 0.006, 0.58);
+    const gems = [0xe8f6ff, 0x3fd08a, 0xff4a6a, 0x5a8cff];
+    for (let r = 0; r < 7; r++) for (let k = 0; k < 2; k++) {
+      const px = -0.045 + k * 0.09;
+      const pz = -0.24 + r * 0.08;
+      parts.cyl(0x57203a, px, 0.043, pz, 0.014, 0.014, 0.008, 12);
+      batch.add((r + k) % 3 ? lib.gold() : lib.plate(), new THREE.TorusGeometry(0.0125, 0.0022, 7, 20), px, 0.056, pz, { cast: false });
+      batch.add(lib.glass(gems[(r * 2 + k) % 4], 0.85, 1.6), new THREE.OctahedronGeometry(0.0078), px, 0.0735, pz, { cast: false });
+    }
+    cabinetLabel(lib, batch, '$12,800', 0, 0.02, 0.316, 0.14, 0.028, '#f8d98a', -0.2);
+  });
+}
+
 function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec, rnd: Rng): void {
   switch (b.id) {
     case 'home_house':
@@ -2271,25 +3287,25 @@ function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
       // Wall of illuminated drink fridges along the north wall
       // (split around the service door at x = -102)
       for (const [i, x] of [-107.7, -105.6, -99.3, -97.2, -95.1].entries()) {
-        const z = b.bounds.minZ + 0.5;
-        parts.box(0xdfe5e8, x, 1.25, z, 2.04, 2.5, 0.5);
-        batch.box(lib.emissive(0xdff4ff, 0.65), x, 1.25, z + 0.22, 1.8, 2.1, 0.08, { cast: false });
-        const colors = [0xe33d3d, 0x3d8fe3, 0x3dbb6a, 0xf0a93a, 0x8d53cf];
-        for (let s = 0; s < 4; s++) {
-          for (let k = 0; k < 9; k++) parts.cyl(colors[(s + i + (k % 3)) % 5], x - 0.76 + k * 0.19, 0.46 + s * 0.52, z + 0.32, 0.055, 0.06, 0.26, 7);
-          parts.box(0xb8c2c8, x, 0.31 + s * 0.52, z + 0.32, 1.8, 0.03, 0.16);
-        }
-        batch.box(lib.glass(0xa9dbe6, 0.3), x, 1.25, z + 0.45, 1.84, 2.14, 0.03, { cast: false });
+        drinkCooler(lib, batch, parts, x, b.bounds.minZ + 0.5, i);
       }
       wallSign(lib, batch, 'ICE COLD DRINKS', { width: 6, height: 0.6, background: '#1465a3', color: '#ffffff', emissive: 0.8 }, -97.2, 2.95, b.bounds.minZ + 0.28, 0);
       // Cigarette / lottery wall behind the clerk
       parts.box(0x2f5d4c, -90.45, 1.0, 52.5, 0.3, 1.9, 4.4);
       parts.box(0x2f5d4c, -90.45, 3.3, 52.5, 0.3, 0.5, 4.4);
       for (let r = 0; r < 4; r++) for (let k = 0; k < 16; k++) parts.box([0xe8e1d1, 0xd64c3c, 0x3f74b8, 0xe7b63d][Math.floor(rnd() * 4)], -90.64, 0.5 + r * 0.4, 50.55 + k * 0.26, 0.1, 0.28, 0.18);
-      // Till, sweets and a mop bucket so the counter reads as a shop
-      parts.box(0x2b3138, -95.5, 1.2, 52.4, 0.5, 0.2, 0.56);
-      parts.box(0x20252b, -95.3, 1.42, 52.4, 0.08, 0.24, 0.42, { rz: 0.2 });
-      for (let i = 0; i < 6; i++) parts.box(SHOP_PALETTE[i], -96.0, 1.18, 53.05 + i * 0.13, 0.22, 0.14, 0.11);
+      // Checkout, coffee corner and impulse buys
+      posTerminal(lib, batch, parts, -95.42, 1.1, 52.35, Math.PI / 2);
+      coffeeMachine(lib, batch, parts, -95.5, 1.1, 55.68, -Math.PI / 2);
+      fixture(batch, parts, -96.0, 1.1, 53.3, -Math.PI / 2, () => {
+        for (let l = 0; l < 2; l++) {
+          parts.box(0xd8dee2, 0, 0.012 + l * 0.13, -l * 0.07, 0.62, 0.02, 0.14);
+          priceRail(lib, batch, 0, 0.012 + l * 0.13, 0.072 - l * 0.07, 0.62, 0.032, l * 0.3);
+          for (let k = 0; k < 7; k++) carton(lib, batch, 'snacks', (k * 3 + l * 2) % 8, -0.26 + k * 0.087, 0.024 + l * 0.13, -l * 0.07, 0.075, 0.095, 0.04, (k % 3 - 1) * 0.05);
+        }
+      });
+      // Today's canned special by the door
+      for (let r = 0; r < 4; r++) for (let k = 0; k < 4 - r; k++) for (let m = 0; m < 3; m++) drinkCan(lib, batch, -96.02 + m * 0.11 + 0, 1.1 + r * 0.167, 51.36 + (k - (3 - r) / 2) * 0.095, r % 2 ? DRINK.orange : DRINK.cola, { k: 1.36, yaw: -Math.PI / 2, seg: 14 });
       batch.ground(lib.overlay(lib.flat(0x2c4a3e, 1), 3), -102.6, -99.4, 59.4, 61.6, WALK_Y + 0.018);
       break;
     }
@@ -2313,6 +3329,13 @@ function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
         parts.box(0x8fa3b0, cx, 0.26, -36.3, 0.06, 0.4, 0.42);
       }
       batch.ground(lib.overlay(lib.flat(0xc3e6f2, 0.5), 3), -101.7, -98.3, -36.7, -26.4, WALK_Y + 0.018);
+      posTerminal(lib, batch, parts, -98.1, 1.1, -41.45, Math.PI);
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 5; k++) carton(lib, batch, 'medicine', (k + r * 3) % 8, -102.9 + k * 0.2, 1.1 + r * 0.117, -41.2 - r * 0.03, 0.18, 0.115, 0.09, (k % 3 - 1) * 0.06);
+      // Hand gel by the till
+      parts.cyl(0xe9f7fb, -97.2, 1.18, -41.1, 0.045, 0.048, 0.16, 20);
+      parts.cyl(0x0a6fae, -97.2, 1.275, -41.1, 0.02, 0.03, 0.03, 14);
+      parts.cyl(0xffffff, -97.2, 1.31, -41.1, 0.007, 0.007, 0.05, 8);
+      parts.box(0xffffff, -97.2, 1.335, -41.075, 0.018, 0.012, 0.06);
       pottedPlant(parts, -110.8, -27.4, 1, 0xf4f9fb);
       break;
     }
@@ -2343,6 +3366,10 @@ function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
         parts.box(0x5b6570, -9.3, 0.4 + l * 0.62, 44.62, 6, 0.06, 0.6);
         for (let k = 0; k < 7; k++) parts.box([0x23272e, 0x8b949e, 0xb0623c, 0x3b5f8a, 0xd9cfbd][(k + l * 3) % 5], -11.8 + k * 0.82, 0.62 + l * 0.62, 44.62, 0.5, 0.2 + rnd() * 0.24, 0.42);
       }
+      posTerminal(lib, batch, parts, -25.75, 1.1, 47.5, Math.PI);
+      cabinetLabel(lib, batch, '$380|$520|$290|$740|$460', -25, 1.16, wallZ + 0.09, 8, 0.15, '#ffd257');
+      cabinetLabel(lib, batch, '$890|$1,150|$640', -11.4, 0.82, wallZ + 0.09, 7.8, 0.15, '#8fe4ff');
+      pawnSmalls(lib, batch, parts, -22.95, 1.1, 47.55);
       batch.ground(lib.overlay(lib.flat(0x3a3f47, 1), 3), -20, -16, 58, 63.6, WALK_Y + 0.018);
       break;
     }
@@ -2360,6 +3387,7 @@ function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
         }
         batch.box(lib.emissive(0xffe6b0, 1.8), x, 3.2, 50.86, 6.2, 0.03, 0.08, { cast: false });
       }
+      for (const [px, pz, half] of [[83, 57.2, 1.2], [89, 55.2, 1.4], [95, 57.2, 1.2]] as const) for (const e of [-1, 1]) ringTray(lib, batch, parts, px + e * (half - 0.17), 1.0, pz);
       // Chandelier over the centre case
       batch.cyl(lib.gold(), 89, 4.75, 57.6, 0.03, 0.03, 0.9, 6);
       batch.add(lib.gold(), new THREE.TorusGeometry(0.75, 0.035, 8, 30), 89, 4.3, 57.6, { rx: Math.PI / 2 });
@@ -2560,9 +3588,7 @@ function dressHome(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
   parts.cyl(0x3a2c22, -0.2, G + 0.03, 1.9, 0.2, 0.22, 0.06, 16);
   parts.cyl(0x3a2c22, -0.2, G + 0.85, 1.9, 0.022, 0.022, 1.6, 8);
   batch.cyl(lib.emissive(0xffcf8a, 1.5), -0.2, G + 1.78, 1.9, 0.18, 0.32, 0.4, 18, { cast: false });
-  parts.box(0x6b4630, -9.4, G + 0.3, 2.9, 0.7, 0.6, 0.7);
-  parts.cyl(0xc99a55, -9.4, G + 0.72, 2.9, 0.05, 0.1, 0.24);
-  batch.cyl(lib.emissive(0xffc977, 1.4), -9.4, G + 0.98, 2.9, 0.14, 0.23, 0.28, 14, { cast: false });
+  buildNightstand(lib, batch, parts, -9.42, G, 2.36, Math.PI);
   fixture(batch, parts, 1.5, G, 2.4, -Math.PI / 2, () => {
     parts.box(0x7a5236, 0, 1.0, -0.1, 2.2, 2.0, 0.06);
     for (const s of [-1, 1]) parts.box(0x7a5236, s * 1.1, 1.0, 0.04, 0.06, 2.0, 0.34);
@@ -2603,7 +3629,7 @@ function dressHome(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
     ctx.font = 'italic 900 44px "Arial Black", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fff6df';
-    ctx.fillText('LOOTY BAY', w / 2, h * 0.9);
+    ctx.fillText('PALM BAY', w / 2, h * 0.9);
   }, 0.12);
   parts.box(0x3a2417, 1.75, 2.35, 0.2, 0.05, 1.5, 2.2);
   batch.add(poster, new THREE.PlaneGeometry(2.04, 1.36), 1.715, 2.35, 0.2, { ry: -Math.PI / 2, keepUv: true, cast: false });
@@ -2643,6 +3669,9 @@ function dressHome(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
 
 const ceilingMaterial = (lib: MaterialLibrary): THREE.MeshStandardMaterial =>
   lib.material('ceiling', () => new THREE.MeshStandardMaterial({ color: 0xd9d2c4, emissive: 0xfff0d8, emissiveIntensity: 0.34, roughness: 1 }));
+
+const harborBeacon = (lib: MaterialLibrary): THREE.MeshStandardMaterial =>
+  lib.material('harbor-beacon', () => new THREE.MeshStandardMaterial({ color: 0x0c5a3e, emissive: 0x14ffa4, emissiveIntensity: 3, roughness: 0.3 }));
 
 function buildEnterable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec, rnd: Rng): THREE.Group {
   const { minX, maxX, minZ, maxZ } = b.bounds;
@@ -2697,10 +3726,62 @@ function buildEnterable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartB
     }
   }
   addRooftopKit(lib, rb, b.bounds, h + 0.32, rnd, b.id === 'bank' ? 4 : 2);
+  if (b.id === 'shell_office') buildHarborSign(lib, rb, b, harborBeacon(lib));
   rb.build(roof);
   return roof;
 }
 
+/** Clear height between the roof and the sign, enough to look over the neighbouring blocks. */
+const HARBOR_LIFT = 5.6;
+
+/** Emerald tower sign over the corporate office, lit day and night, legible from every approach. */
+function buildHarborSign(lib: MaterialLibrary, batch: GeometryBatch, b: EnterableBuildingSpec, beacon: THREE.Material): void {
+  const x = (b.bounds.minX + b.bounds.maxX) / 2;
+  const z = (b.bounds.minZ + b.bounds.maxZ) / 2;
+  const roof = b.height + 0.32;
+  const steel = lib.flat(0x2a323a, 0.45, 0.6);
+  const W = 16;
+  const H = 5;
+  const y = roof + HARBOR_LIFT + H / 2;
+  // Open lattice, then a four-sided light box
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    batch.box(steel, x + sx * 5.2, roof + HARBOR_LIFT / 2, z + sz * 5.2, 0.3, HARBOR_LIFT + 0.4, 0.3);
+    batch.box(steel, x + sx * 5.2, roof + 0.06, z + sz * 5.2, 0.7, 0.12, 0.7);
+  }
+  for (const s of [-1, 1]) for (const k of [-1, 1]) {
+    const rise = HARBOR_LIFT / 2;
+    const brace = Math.hypot(5.2, rise);
+    for (const [j, flip] of [[0, 1], [1, -1]] as const) {
+      const by = roof + rise * (j + 0.5);
+      batch.box(steel, x + k * 2.6, by, z + s * 5.2, brace, 0.12, 0.12, { rz: flip * k * Math.atan2(rise, 5.2) });
+      batch.box(steel, x + s * 5.2, by, z + k * 2.6, 0.12, 0.12, brace, { rx: -flip * k * Math.atan2(rise, 5.2) });
+    }
+  }
+  const back = lib.flat(0x07110e, 0.5, 0.3);
+  const tube = lib.emissive(0x10e39a, 2.2);
+  const style: SignStyle = { width: W, height: H, background: '#04231a', color: '#f2fffa', glow: '#10f0a0', border: '#35ffb8', emissive: 1.15 };
+  const face = lib.sign('HARBOR CORP', style);
+  const jp = lib.sign('ハーバー社', style);
+  for (let i = 0; i < 4; i++) batch.at(x, y, z, (i * Math.PI) / 2, () => {
+    batch.box(back, 0, 0, W / 2 - 0.2, W, H + 0.3, 0.3);
+    // Both names on every side, one over the other
+    const half = (H - 0.1) / 2;
+    for (const [mat, k] of [[face, 1], [jp, -1]] as const) batch.add(mat, new THREE.PlaneGeometry(W - 0.5, half), 0, (k * half) / 2 + k * 0.02, W / 2 - 0.04, { keepUv: true, cast: false });
+    for (const k of [-1, 1]) batch.box(tube, 0, k * (H / 2 + 0.2), W / 2 - 0.02, W + 0.1, 0.1, 0.1, { cast: false });
+  });
+  // Mast and beacon
+  const mast = y + H / 2;
+  batch.cyl(steel, x, mast + 2.4, z, 0.1, 0.24, 5, 12);
+  for (const s of [-1, 1]) {
+    batch.box(steel, x + s * 3.7, mast, z, 7.4, 0.16, 0.16);
+    batch.box(steel, x, mast, z + s * 3.7, 0.16, 0.16, 7.4);
+  }
+  for (const h of [1.5, 3]) batch.box(steel, x, mast + h, z, 1.5 - h * 0.3, 0.07, 0.07);
+  batch.cyl(steel, x, mast + 4.95, z, 0.42, 0.36, 0.14, 20);
+  batch.cyl(beacon, x, mast + 5.3, z, 0.3, 0.34, 0.56, 20, { cast: false });
+  batch.add(beacon, new THREE.SphereGeometry(0.3, 20, 10, 0, TAU, 0, Math.PI / 2), x, mast + 5.58, z, { cast: false });
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) batch.add(beacon, new THREE.SphereGeometry(0.16, 12, 8), x + sx * (W / 2 - 0.2), y + H / 2 + 0.32, z + sz * (W / 2 - 0.2), { cast: false });
+}
 /** Fascia, signage and entrance treatment; everything stays above head height over the doorway. */
 function buildStorefront(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec): void {
   const accent = lib.flat(b.accentColor, 0.6, 0.1);
@@ -3094,7 +4175,7 @@ function buildStreetDetail(lib: MaterialLibrary, batch: GeometryBatch, parts: Pa
       ctx.fillStyle = '#2a2929';
       ctx.fillRect(54, 116, 148, 26);
       ctx.fillStyle = '#8b8783';
-      ctx.fillText('LOOTY BAY', w / 2, 136);
+      ctx.fillText('PALM BAY', w / 2, 136);
     }),
     2
   );
@@ -3548,7 +4629,7 @@ function buildHomeGrounds(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
     batch.add(mat, geo, 0, 0, 0, { cast: false });
   }
 
-  // Looty Bay shimmering in the distance: sea, skyline and the pier wheel
+  // Palm Bay shimmering in the distance: sea, skyline and the pier wheel
   batch.ground(lib.flat(0x2aa3ad, 0.25, 0.2), -900, 900, 262, 1000, VALLEY_Y + 0.9);
   batch.ground(lib.surface('sand', 0xf0d6a6, 1), -900, 900, 246, 264, VALLEY_Y + 1.1);
   const skyline = [lib.roomWindow(0xffbd6a, 1.7), lib.roomWindow(0xff8ad0, 1.5), lib.roomWindow(0x8fc6ff, 1.2)];
@@ -4233,6 +5314,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       const lp = new PartBuilder();
       const glowMat = new THREE.MeshStandardMaterial({ color: 0x3a2c08, emissive: 0xffd257, emissiveIntensity: 1 });
       const strips = new GeometryBatch();
+      const goods = new GeometryBatch();
       if (onShelf && support) {
         // Premium display trays pulled out of both faces of the gondola
         group.position.y = support.pos.y - support.size.y / 2 + 0.98;
@@ -4262,6 +5344,24 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
         // Counter-top crate: whisky in straw, or stacked tobacco cartons
         const crate = new PartBuilder();
         const whisky = spec.id.endsWith('1');
+        const whiskyLabel = lib.canvas('whisky-label', 1024, 256, (ctx, w, h) => {
+          ctx.fillStyle = '#f1e4c4';
+          ctx.fillRect(0, 0, w, h);
+          ctx.textAlign = 'center';
+          for (const at of [0.25, 0.75]) {
+            ctx.strokeStyle = '#9a6a1c';
+            ctx.lineWidth = 5;
+            ctx.strokeRect(w * (at - 0.17), 14, w * 0.34, h - 28);
+            ctx.fillStyle = '#3a1a0c';
+            ctx.font = '700 54px Georgia, serif';
+            ctx.fillText('OLD HARBOR', w * at, 92, w * 0.3);
+            ctx.font = 'italic 30px Georgia, serif';
+            ctx.fillText('Single Malt Whisky', w * at, 138, w * 0.3);
+            ctx.fillStyle = '#9b2c2c';
+            ctx.font = '700 46px Georgia, serif';
+            ctx.fillText('18 年', w * at, 198);
+          }
+        });
         crate.box(0x8a5a34, 0, 0.03, 0, 0.8, 0.06, 1.3);
         for (const s of [-1, 1]) {
           crate.box(0xa9713f, s * 0.4, 0.14, 0, 0.04, 0.24, 1.3);
@@ -4274,10 +5374,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
           for (let i = 0; i < 8; i++) {
             const x = -0.18 + (i % 2) * 0.36;
             const z = -0.45 + Math.floor(i / 2) * 0.3;
-            lp.cyl(i % 3 ? 0xa85a18 : 0x7a3410, x, 0.3, z, 0.075, 0.08, 0.32, 14);
-            lp.cyl(0xa85a18, x, 0.52, z, 0.028, 0.05, 0.12, 10);
-            lp.cyl(0xd9b04c, x, 0.6, z, 0.034, 0.034, 0.06, 10);
-            for (const s of [-1, 1]) lp.box(0xf4ead0, x + s * 0.078, 0.29, z, 0.008, 0.14, 0.09);
+            drinkBottle(lib, goods, lp, x, 0.13, z, DRINK.coffee, { glass: true, k: 1.95, yaw: -Math.PI / 2 + Math.sin(i * 5) * 0.3, tint: i % 3 ? 0xa8540f : 0x6e2a08, cap: 0xd9b04c, label: whiskyLabel, seg: 22 });
           }
         } else for (let i = 0; i < 12; i++) {
           const layer = Math.floor(i / 6);
@@ -4287,6 +5384,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
         visual.markerY = 1.15;
       }
       strips.build(group);
+      goods.build(loot);
       loot.add(lp.mesh(lib.painted(0.35, 0.15)));
       group.add(loot);
       visual.update = (s, t) => {
@@ -4602,7 +5700,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       for (const s of [-1, 1]) pb.box(0x6b7680, 5.7 + s * 1.3, 1.5, 4.2, 0.1, 3.0, 0.1);
       pb.box(0xf4f0e4, 5.7, 2.5, 4.2, 3.5, 1.3, 0.08);
       group.add(pb.mesh(lib.painted(0.6, 0.2)));
-      const face = lib.sign('LOOTY BAY ↓', { width: 3.36, height: 1.16, background: '#0b6b4a', color: '#ffffff', border: '#eafff5', emissive: 0.6 });
+      const face = lib.sign('PALM BAY ↓', { width: 3.36, height: 1.16, background: '#0b6b4a', color: '#ffffff', border: '#eafff5', emissive: 0.6 });
       for (const s of [0, Math.PI]) {
         const board = new THREE.Mesh(new THREE.PlaneGeometry(3.36, 1.16), face);
         board.position.set(5.7, 2.5, 4.2 + (s ? -0.045 : 0.045));
@@ -4724,10 +5822,11 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       break;
     }
     case 'casino_slots':
+    case 'casino_juggler':
     case 'casino_blackjack':
     case 'casino_roulette': {
       group.position.y = WALK_Y;
-      const ring = floorRing(spec.type === 'casino_slots' ? 0xff5ac0 : 0xffc04a, 0.7);
+      const ring = floorRing(spec.type === 'casino_slots' || spec.type === 'casino_juggler' ? 0xff5ac0 : 0xffc04a, 0.7);
       group.add(ring.mesh);
       visual.update = (_s, t) => ring.update(t);
       break;
@@ -4972,25 +6071,75 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
     }
     case 'laptop': {
       const pb = new PartBuilder();
-      pb.box(0x23272e, 0, 0.02, 0.12, 0.78, 0.04, 0.5);
-      pb.box(0x14171c, 0, 0.043, 0.08, 0.66, 0.01, 0.26);
-      pb.box(0x3a4048, 0, 0.043, 0.29, 0.2, 0.01, 0.12);
-      pb.box(0x23272e, 0, 0.31, -0.2, 0.78, 0.54, 0.03, { rx: -0.22 });
-      pb.box(0x4a525c, 0.75, 0.05, 0.1, 0.14, 0.05, 0.2);
-      group.add(pb.mesh(lib.painted(0.4, 0.4)));
-      const screen = lib.canvas('black-market', 512, 336, (ctx, w, h) => {
-        ctx.fillStyle = '#03140c';
-        ctx.fillRect(0, 0, w, h);
+      // Aluminium deck with chiclet keys, glass trackpad and hinge; the lid leans back
+      pb.add(new RoundedBoxGeometry(0.74, 0.026, 0.5, 3, 0.011), 0x8f979f, 0, 0.014, 0.1);
+      pb.box(0x23272c, 0, 0.0268, 0.03, 0.66, 0.0015, 0.25);
+      for (let r = 0; r < 6; r++) {
+        if (r === 5) {
+          for (const [kx, w] of [[-0.302, 0.044], [-0.252, 0.044], [-0.202, 0.044], [-0.145, 0.058], [0.02, 0.26], [0.185, 0.058], [0.242, 0.044], [0.294, 0.048]]) pb.add(new RoundedBoxGeometry(w, 0.007, 0.033, 1, 0.0025), 0x0f1113, kx, 0.031, 0.13);
+        } else for (let k = 0; k < 14; k++) pb.add(new RoundedBoxGeometry(0.04, 0.007, r ? 0.033 : 0.021, 1, 0.0025), r === 0 && k === 13 ? 0xc8352a : 0x15181b, -0.301 + k * 0.0463, 0.031, -0.077 + r * 0.0412);
+      }
+      pb.add(new RoundedBoxGeometry(0.24, 0.0025, 0.14, 2, 0.001), 0x7d858d, 0, 0.0275, 0.25);
+      pb.box(0x5c646b, 0, 0.0289, 0.303, 0.24, 0.0004, 0.0015);
+      for (const sx of [-1, 1]) for (let k = 0; k < 9; k++) pb.box(0x2a2e33, sx * 0.348, 0.0272, -0.07 + k * 0.022, 0.012, 0.0006, 0.008);
+      pb.cyl(0x3a4047, 0, 0.026, -0.148, 0.011, 0.011, 0.62, 14, { rz: Math.PI / 2 });
+      pb.add(new RoundedBoxGeometry(0.74, 0.5, 0.014, 3, 0.006), 0x8f979f, 0, 0.276, -0.205, { rx: -0.22 });
+      pb.box(0x0a0c0e, 0, 0.2775, -0.1972, 0.72, 0.48, 0.001, { rx: -0.22 });
+      pb.cyl(0x2f6fff, 0, 0.5065, -0.2482, 0.0035, 0.0035, 0.002, 10, { rx: Math.PI / 2 - 0.22 });
+      group.add(pb.mesh(lib.painted(0.38, 0.45)));
+      const screen = lib.canvas('black-market', 1024, 672, (ctx, w, h) => {
+        ctx.scale(w / 512, h / 336);
+        ctx.fillStyle = '#071019';
+        ctx.fillRect(0, 0, 512, 336);
+        // Window chrome, side rail, then the listing
+        ctx.fillStyle = '#0f1c2a';
+        ctx.fillRect(0, 0, 512, 30);
+        ['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => {
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(16 + i * 17, 15, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = '#06201a';
+        ctx.fillRect(78, 6, 330, 18);
+        ctx.fillStyle = '#7dffc0';
+        ctx.font = '12px Menlo, monospace';
+        ctx.fillText('lenny://blackmarket/home', 88, 19);
+        ctx.fillStyle = '#0b1722';
+        ctx.fillRect(0, 30, 96, 306);
+        ['武器', '道具', '家', '金庫', '投資'].forEach((t, i) => {
+          ctx.fillStyle = i ? '#7d93a8' : '#071019';
+          if (!i) {
+            ctx.fillStyle = '#46ff9c';
+            ctx.fillRect(8, 42, 80, 30);
+            ctx.fillStyle = '#071019';
+          }
+          ctx.font = '700 15px "Hiragino Sans", sans-serif';
+          ctx.fillText(t, 20, 63 + i * 40);
+        });
         ctx.fillStyle = '#46ff9c';
-        ctx.font = '700 30px Menlo, monospace';
-        ctx.fillText('LENNY://BLACKMARKET', 24, 46);
-        ctx.font = '20px Menlo, monospace';
-        ['> suppressor ....... $1,500', '> lockpick ......... $900', '> mini_drill ....... $2,800', '> rifle ............ ASK', '> auto_turret ...... ASK', '', '[ E ] CONNECT _'].forEach((l, i) => ctx.fillText(l, 24, 96 + i * 32));
-        ctx.fillStyle = 'rgba(0,0,0,0.25)';
-        for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 1);
-      }, 1.3);
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.47), screen);
-      m.position.set(0, 0.315, -0.181);
+        ctx.font = "900 24px 'Arial Black', sans-serif";
+        ctx.fillText('BLACK MARKET', 112, 62);
+        [['サプレッサー', '$1,500'], ['ロックピック', '$900'], ['ミニドリル', '$2,800'], ['ライフル', 'ASK'], ['自動タレット', 'ASK']].forEach(([n, p], i) => {
+          ctx.fillStyle = i % 2 ? '#0d1b28' : '#112334';
+          ctx.fillRect(110, 78 + i * 42, 388, 36);
+          ctx.fillStyle = ['#36c6ff', '#ffb52e', '#ff5a6a', '#9a7aff', '#46ff9c'][i];
+          ctx.fillRect(118, 85 + i * 42, 22, 22);
+          ctx.fillStyle = '#e4eef6';
+          ctx.font = '700 17px "Hiragino Sans", sans-serif';
+          ctx.fillText(n, 152, 102 + i * 42);
+          ctx.fillStyle = '#46ff9c';
+          ctx.font = '700 17px Menlo, monospace';
+          ctx.fillText(p, 410, 102 + i * 42);
+        });
+        ctx.fillStyle = '#46ff9c';
+        ctx.fillRect(110, 294, 388, 30);
+        ctx.fillStyle = '#071019';
+        ctx.font = '900 16px "Hiragino Sans", sans-serif';
+        ctx.fillText('接続する', 270, 315);
+      }, 0.95);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.69, 0.452), screen);
+      m.position.set(0, 0.278, -0.1958);
       m.rotation.x = -0.22;
       group.add(m);
       visual.markerY = 1.15;
@@ -5836,7 +6985,7 @@ function buildYacht(lib: MaterialLibrary): THREE.Group {
   batch.cyl(white, 11, 2.6, 0, 1.3, 1.3, 0.5, 28);
   batch.cyl(lib.neon(0x3fe0ff, 1.8, 0.7), 11, 2.83, 0, 1.12, 1.12, 0.06, 28, { cast: false });
   batch.box(teak, -18.8, 0.7, 0, 2, 0.2, 7);
-  batch.add(lib.sign('LOOTY LADY', { width: 6, height: 0.8, background: '#f7f8fa', color: '#1a2c4e', font: 'script', emissive: 0.4 }), new THREE.PlaneGeometry(6, 0.8), -18.26, 1.7, 0, { ry: -Math.PI / 2, keepUv: true, cast: false });
+  batch.add(lib.sign('PALM LADY', { width: 6, height: 0.8, background: '#f7f8fa', color: '#1a2c4e', font: 'script', emissive: 0.4 }), new THREE.PlaneGeometry(6, 0.8), -18.26, 1.7, 0, { ry: -Math.PI / 2, keepUv: true, cast: false });
   const underglow = new THREE.PlaneGeometry(52, 22);
   underglow.rotateX(-Math.PI / 2);
   batch.add(lib.streetPool(0x2fc8ff, 0.42), underglow, 0, 0.35, 0, { keepUv: true, cast: false, receive: false });
@@ -5876,6 +7025,8 @@ export class CityVisuals {
   private readonly glassPanes = new Map<string, GlassPane>();
   private glassKey = '';
   private readonly policeLights: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  private readonly beacon: THREE.MeshStandardMaterial;
+  private readonly beaconHalo: THREE.Sprite;
   private readonly interiorLights: THREE.PointLight[] = [];
   private readonly markers: Array<{ group: THREE.Group; arrow: THREE.Mesh; ring: THREE.Mesh }> = [];
   private readonly markerMat: THREE.MeshBasicMaterial;
@@ -5885,6 +7036,7 @@ export class CityVisuals {
   private readonly kit: HomeKit;
   private readonly yacht: THREE.Group;
   private readonly slots: SlotRig;
+  private readonly juggler: JugglerRig;
   private readonly blackjack: BlackjackRig;
   private readonly roulette: RouletteRig;
   /** Seconds the slot bank keeps celebrating. */
@@ -5897,7 +7049,7 @@ export class CityVisuals {
   constructor(lib: MaterialLibrary, sunDir: THREE.Vector3) {
     this.root.name = 'world';
     this.homeGroup.name = 'home';
-    this.cityGroup.name = 'looty-bay';
+    this.cityGroup.name = 'palm-bay';
     this.casinoGroup.name = 'golden-palm';
     this.root.add(this.homeGroup, this.cityGroup, this.casinoGroup);
     this.chase = chaseMaterials(lib);
@@ -5908,9 +7060,10 @@ export class CityVisuals {
     this.homeGroup.add(this.homePalms.group, this.kit.group);
     this.buildCasino(lib);
     this.slots = new SlotRig(lib);
+    this.juggler = new JugglerRig(lib);
     this.blackjack = new BlackjackRig(lib);
     this.roulette = new RouletteRig(lib);
-    this.casinoGroup.add(this.slots.group, this.blackjack.group, this.roulette.group);
+    this.casinoGroup.add(this.slots.group, this.juggler.group, this.blackjack.group, this.roulette.group);
 
     const rnd = createRng(1987);
     const batch = new GeometryBatch();
@@ -5965,6 +7118,15 @@ export class CityVisuals {
         this.glassPanes.set(w.glassId, pane);
         group.add(pane.intact, pane.broken);
       }
+    }
+
+    // Harbor Corp's beacon: a halo that reads at any distance
+    this.beacon = harborBeacon(lib);
+    this.beaconHalo = new THREE.Sprite(lib.material('harbor-halo', () => new THREE.SpriteMaterial({ map: lib.softGlow(), color: 0x2affb0, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending })));
+    const office = CITY_LAYOUT.enterableBuildings.find((b) => b.id === 'shell_office');
+    if (office) {
+      this.beaconHalo.position.set((office.bounds.minX + office.bounds.maxX) / 2, office.height + 0.32 + HARBOR_LIFT + 5 + 5.4, (office.bounds.minZ + office.bounds.maxZ) / 2);
+      this.cityGroup.add(this.beaconHalo);
     }
 
     // Police HQ rooftop light bar
@@ -6070,9 +7232,10 @@ export class CityVisuals {
     parts.buildInto(this.casinoGroup, lib.painted(0.55, 0.12));
   }
 
-  /** Poses the three gaming rigs exactly as the simulation describes them. */
-  updateCasino(casino: CasinoState, t: number, dt: number): void {
+  /** Poses the gaming rigs exactly as the simulation describes them. */
+  updateCasino(casino: CasinoState, cash: number, t: number, dt: number): void {
     this.slots.update(casino, t);
+    this.juggler.update(casino.juggler, cash, t, dt);
     this.blackjack.update(casino, dt);
     this.roulette.update(casino, t, dt);
   }
@@ -6130,6 +7293,12 @@ export class CityVisuals {
       const phase = (t * 1.8) % 1;
       this.policeLights[0].emissiveIntensity = phase < 0.5 ? 4 : 0.3;
       this.policeLights[1].emissiveIntensity = phase < 0.5 ? 0.3 : 4;
+      // Double flash every two seconds
+      const beat = (t * 0.5) % 1;
+      const flash = Math.exp(-(((beat - 0.1) / 0.045) ** 2)) + Math.exp(-(((beat - 0.3) / 0.045) ** 2));
+      this.beacon.emissiveIntensity = 0.5 + flash * 6;
+      this.beaconHalo.scale.setScalar(5 + flash * 11);
+      this.beaconHalo.material.opacity = 0.16 + flash * 0.7;
       this.searchlights.forEach((m, i) => {
         m.rotation.set(-0.42 + Math.sin(t * 0.31 + i * 2) * 0.16, 0, (i ? -1 : 1) * (0.3 + Math.sin(t * 0.23 + i) * 0.34));
       });
@@ -6145,6 +7314,14 @@ export class CityVisuals {
       l.color.setHex(hit.a.color);
       if (home) l.color.lerp(this.tint.setHex(home.tint), 0.55);
     });
+    // The lit lamp borrows the farthest hall light, which has nothing to show from this corner
+    const lamp = map === 'casino' ? this.juggler.lampGlow : 0;
+    const spare = this.interiorLights[this.interiorLights.length - 1];
+    if (lamp > 0.01 && Math.hypot(focus.x - JUGGLER.x, focus.z - JUGGLER.z) < 9) {
+      spare.intensity = lamp * 0.6;
+      spare.color.setHex(0xff3fae);
+      spare.position.set(JUGGLER.x + JUGGLER_LAMP.z + 0.3, JUGGLER_LAMP.y, JUGGLER.z - JUGGLER_LAMP.x);
+    }
 
     // Defensive: a camera above a roof while the player is under it would see nothing but tiles.
     for (const { map: owner, spec, group } of this.roofs) {

@@ -13,6 +13,7 @@ export const casinoCeilings = ceilings(CASINO_LAYOUT);
 export const cityCeilings = ceilings(CITY_LAYOUT);
 
 const casinoViews = {
+  juggler: { pos: { x: -9.45, y: 1.96, z: 8.25 }, lookAt: { x: -12.85, y: 1.38, z: 7.2 }, fov: 48 },
   slots: { pos: { x: -9.15, y: 2.02, z: -0.78 }, lookAt: { x: -12.85, y: 1.44, z: -2 }, fov: 54 },
   blackjack: { pos: { x: 1.25, y: 2.38, z: -2.55 }, lookAt: { x: 0, y: 1.04, z: -6.55 }, fov: 54 },
   roulette: { pos: { x: 7.65, y: 2.72, z: -0.55 }, lookAt: { x: 12.35, y: 1.06, z: -2.35 }, fov: 56 }

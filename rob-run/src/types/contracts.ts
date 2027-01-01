@@ -1,5 +1,5 @@
 /**
- * ROB RUN: Looty Bay Heist 3D (v4.0) — Shared Single Source of Truth Contracts
+ * SUNSET SYNDICATE: Palm Bay Heist 3D (v7.0) — Shared Single Source of Truth Contracts
  *
  * COORDINATE & YAW CONVENTION (Three.js right-handed Y-up standard):
  * - +Y is up. Ground level is y = 0.
@@ -74,6 +74,7 @@ export type InteriorPropKind =
   | 'rug'
   | 'corkboard'
   | 'slot_bank'
+  | 'juggler_bank'
   | 'bj_table'
   | 'roulette_table'
   | 'bar_counter';
@@ -224,6 +225,7 @@ export type HeistNodeType =
   | 'exit_casino_city'
   | 'exit_casino_home'
   | 'casino_slots'
+  | 'casino_juggler'
   | 'casino_blackjack'
   | 'casino_roulette'
   | 'fence'
@@ -604,7 +606,7 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     id: 'biz_yacht',
     category: 'business',
     name: 'プライベート豪華ヨット購入',
-    description: 'Looty Bayの海に豪華ヨットが出現＆毎朝 +$20,000！',
+    description: 'Palm Bayの海に豪華ヨットが出現＆毎朝 +$20,000！',
     price: 150000
   }
 ];
@@ -674,12 +676,101 @@ export interface RaidState {
   lastSummary: string | null;
 }
 
-export type CasinoGameKind = 'slots' | 'blackjack' | 'roulette';
+export type CasinoGameKind = 'slots' | 'juggler' | 'blackjack' | 'roulette';
 export type RouletteBetType = 'red' | 'black' | 'even' | 'odd' | 'green' | 'low12' | 'mid12' | 'high12';
 
 export const SLOT_SYMBOLS = ['🍒', '🍋', '🔔', '💎', '7️⃣'] as const;
 /** Each 3D reel drum repeats the 5 symbols twice evenly every 2π / 10 rad. */
 export const SLOT_DRUM_STOPS = 10;
+
+export type JugglerSymbol = 'seven' | 'bar' | 'cherry' | 'grape' | 'replay' | 'bell' | 'pierrot';
+export const JUGGLER_REEL_STOPS = 21;
+export const JUGGLER_SETTING_MODES = ['vip', 'real6'] as const;
+export type JugglerSettingMode = (typeof JUGGLER_SETTING_MODES)[number];
+export type JugglerFlag =
+  | 'miss'
+  | 'replay'
+  | 'grape'
+  | 'cherry'
+  | 'bell'
+  | 'pierrot'
+  | 'big_solo'
+  | 'reg_solo'
+  | 'big_cherry'
+  | 'reg_cherry'
+  | 'bonus_grape';
+
+/**
+ * Authentic S I'm Juggler EX 21-koma reel strips stored in exact spin-arrival order.
+ * At drum angle `k * (2π / 21)`: Middle = k, Upper = (k + 1) % 21, Lower = (k + 20) % 21.
+ * PNG strip cell k is drawn right-side-up at rowFromTop = 20 - k (k = 0 at bottom -> k = 20 at top),
+ * so positive increasing rotation.x scrolls symbols smoothly top-to-bottom.
+ */
+export const JUGGLER_REELS: Record<'left' | 'center' | 'right', readonly JugglerSymbol[]> = {
+  left: [
+    'bar', 'grape', 'pierrot', 'bell', 'replay', 'grape', 'seven',
+    'cherry', 'bell', 'replay', 'grape', 'pierrot', 'bell', 'replay',
+    'grape', 'bar', 'cherry', 'bell', 'grape', 'pierrot', 'replay'
+  ],
+  center: [
+    'grape', 'replay', 'grape', 'pierrot', 'bell', 'replay', 'grape',
+    'pierrot', 'replay', 'grape', 'bell', 'pierrot', 'replay', 'grape',
+    'bar', 'replay', 'grape', 'pierrot', 'cherry', 'seven', 'bell'
+  ],
+  right: [
+    'pierrot', 'replay', 'grape', 'bar', 'cherry', 'bell', 'seven',
+    'replay', 'grape', 'bell', 'pierrot', 'replay', 'grape', 'bar',
+    'cherry', 'bell', 'seven', 'grape', 'bell', 'pierrot', 'replay'
+  ]
+};
+
+export interface JugglerState {
+  phase: 'idle' | 'ready' | 'spinning' | 'payout';
+  mode: JugglerSettingMode;
+  /** Cash per 1 medal ($20 / $100 / $500). */
+  coinValue: number;
+  /** Medals bet on current spin (0, 1, or 3). */
+  betMedals: 0 | 1 | 3;
+  /** True if current bet came from a free Replay. */
+  isReplayBet: boolean;
+  /** Continuous reel angles in radians [left, center, right]; positive increases scroll top-to-bottom. */
+  reelAngles: [number, number, number];
+  /** Stopped center-row stop index (0..20) per reel, or null while spinning. */
+  reelStoppedIndex: [number | null, number | null, number | null];
+  /** Whether each reel is currently spinning. */
+  reelSpinning: [boolean, boolean, boolean];
+  /** Slip frames applied on each reel stop (0..4). */
+  reelSlipFrames: [number, number, number];
+  /** 0..1 lever animation pull. */
+  leverPull: number;
+  /** Button press visual feedback 0..1 for [left, center, right]. */
+  buttonPress: [number, number, number];
+  /** True when the iconic GOGO! CHANCE lamp is lit. */
+  gogoLit: boolean;
+  /** True when this bonus had pre-announced GOGO! on lever-on. */
+  gogoPreAnnounced: boolean;
+  /** Pending established bonus carried over until player aligns 7-7-7 or 7-7-BAR. */
+  pendingBonus: 'big' | 'reg' | null;
+  /** Active bonus digestion state, or null during normal play. */
+  activeBonus: 'big' | 'reg' | null;
+  /** Remaining medals to pay out in the active bonus (BIG = 252 net, REG = 96 net). */
+  bonusMedalsRemaining: number;
+  /** Total net medals won so far in current bonus. */
+  bonusMedalsWon: number;
+  /** Last settled role / win label (NO EMOJI). */
+  lastRoleLabel: string;
+  /** Last spin payout in medals. */
+  lastPayoutMedals: number;
+  /** Last spin cash delta. */
+  lastPayoutCash: number;
+  /** Machine data counter stats. */
+  totalGames: number;
+  gamesSinceBonus: number;
+  bigCount: number;
+  regCount: number;
+  /** Increments each time GOGO! lights up so audio/VFX triggers cleanly. */
+  gogoTriggerId: number;
+}
 
 /** Clockwise/angular pocket ordering of the 37-pocket European Roulette wheel. */
 export const EUROPEAN_ROULETTE_WHEEL = [
@@ -692,6 +783,11 @@ export const CASINO_STATIONS: Record<CasinoGameKind, { playerPos: Vec3; playerYa
     playerPos: { x: -11.45, y: 0, z: -2.0 },
     playerYaw: Math.PI / 2,
     focus: { x: -12.85, y: 1.42, z: -2.0 }
+  },
+  juggler: {
+    playerPos: { x: -11.45, y: 0, z: 7.2 },
+    playerYaw: Math.PI / 2,
+    focus: { x: -12.85, y: 1.40, z: 7.2 }
   },
   blackjack: {
     playerPos: { x: 0, y: 0, z: -4.45 },
@@ -756,9 +852,87 @@ export interface CasinoState {
   bjDealerVisibleTotal: number;
   bjDealerReach: number;
   bjStatus: 'idle' | 'playing' | 'win' | 'blackjack' | 'lose' | 'push';
+  // Authentic 21-koma Juggler pachislot
+  juggler: JugglerState;
 }
 
 export type GraphicsQuality = 'ultra' | 'high' | 'standard';
+
+export type KeyAction =
+  | 'moveForward' | 'moveBack' | 'moveLeft' | 'moveRight'
+  | 'sprint' | 'jump' | 'crouch'
+  | 'interact' | 'vehicle' | 'mask'
+  | 'shout' | 'subdue' | 'suppressor' | 'smoke' | 'medkit'
+  | 'reload' | 'firstPerson' | 'inventory'
+  | 'weapon1' | 'weapon2' | 'weapon3' | 'weapon4'
+  | 'mute'
+  | 'jugglerLever' | 'jugglerStop1' | 'jugglerStop2' | 'jugglerStop3';
+
+export type KeybindMap = Record<KeyAction, string>;
+
+export const DEFAULT_KEYBINDS: KeybindMap = {
+  moveForward: 'KeyW',
+  moveBack: 'KeyS',
+  moveLeft: 'KeyA',
+  moveRight: 'KeyD',
+  sprint: 'ShiftLeft',
+  jump: 'Space',
+  crouch: 'KeyC',
+  interact: 'KeyE',
+  vehicle: 'KeyF',
+  mask: 'KeyM',
+  shout: 'KeyQ',
+  subdue: 'KeyT',
+  suppressor: 'KeyX',
+  smoke: 'KeyG',
+  medkit: 'KeyH',
+  reload: 'KeyR',
+  firstPerson: 'KeyV',
+  inventory: 'Tab',
+  weapon1: 'Digit1',
+  weapon2: 'Digit2',
+  weapon3: 'Digit3',
+  weapon4: 'Digit4',
+  mute: 'KeyU',
+  jugglerLever: 'Space',
+  jugglerStop1: 'KeyA',
+  jugglerStop2: 'KeyS',
+  jugglerStop3: 'KeyD'
+};
+
+export function formatKeyCode(code: string): string {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^Numpad[0-9]$/.test(code)) return `Num${code.slice(6)}`;
+  const special: Record<string, string> = {
+    ShiftLeft: 'Shift',
+    ShiftRight: 'RShift',
+    ControlLeft: 'Ctrl',
+    ControlRight: 'RCtrl',
+    AltLeft: 'Alt',
+    AltRight: 'RAlt',
+    Space: 'Space',
+    Tab: 'Tab',
+    Enter: 'Enter',
+    Backspace: 'BS',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    Minus: '-',
+    Equal: '=',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Backslash: '\\',
+    Backquote: '`'
+  };
+  return special[code] ?? code;
+}
 
 export interface GameSettings {
   mouseSensitivity: number;
@@ -767,6 +941,7 @@ export interface GameSettings {
   cameraShake: boolean;
   reduceMotion: boolean;
   graphicsQuality: GraphicsQuality;
+  keybinds: KeybindMap;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -775,7 +950,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 65,
   cameraShake: true,
   reduceMotion: false,
-  graphicsQuality: 'ultra'
+  graphicsQuality: 'ultra',
+  keybinds: { ...DEFAULT_KEYBINDS }
 };
 
 export interface WeaponRuntimeState {
@@ -1021,7 +1197,15 @@ export type GameEvent =
         | 'card_flip'
         | 'wheel_launch'
         | 'ball_tick'
-        | 'ball_drop';
+        | 'ball_drop'
+        | 'juggler_bet'
+        | 'juggler_lever'
+        | 'juggler_stop'
+        | 'juggler_gako'
+        | 'juggler_payout'
+        | 'juggler_replay'
+        | 'juggler_fanfare_big'
+        | 'juggler_fanfare_reg';
       pos: Vec3;
     }
   | { type: 'medkit_used'; healed: number }
@@ -1119,6 +1303,11 @@ export interface HudCallbacks {
   onCloseCasino: () => void;
   onSelectCasinoGame: (game: CasinoGameKind) => void;
   onPlaySlots: (bet: number) => void;
+  onJugglerBet: (medals: 1 | 3) => void;
+  onJugglerLever: () => void;
+  onJugglerStop: (reelIndex: 0 | 1 | 2) => void;
+  onJugglerSetCoinValue: (value: number) => void;
+  onJugglerSetMode: (mode: JugglerSettingMode) => void;
   onPlayRoulette: (bet: number, betType: RouletteBetType) => void;
   onBjStart: (bet: number) => void;
   onBjHit: () => void;
@@ -1163,6 +1352,11 @@ export interface IGameSimulation {
   closeCasino(): void;
   selectCasinoGame(game: CasinoGameKind): void;
   playSlots(bet: number): void;
+  jugglerBet(medals: 1 | 3): void;
+  jugglerLever(): void;
+  jugglerStop(reelIndex: 0 | 1 | 2): void;
+  jugglerSetCoinValue(value: number): void;
+  jugglerSetMode(mode: JugglerSettingMode): void;
   playRoulette(bet: number, betType: RouletteBetType): void;
   bjStart(bet: number): void;
   bjHit(): void;
@@ -1173,14 +1367,25 @@ export interface IGameSimulation {
   hasSaveData(): boolean;
 }
 
+export interface LoadingOverlayState {
+  visible: boolean;
+  title?: string;
+  detail?: string;
+  progress?: number;
+  tip?: string;
+}
+
 export interface IWorldRenderer {
   update(snapshot: GameSnapshot, events: GameEvent[], dt: number): void;
+  prepareView?(snapshot: GameSnapshot): void;
   resize(width: number, height: number): void;
   dispose(): void;
 }
 
 export interface IHudController {
   update(snapshot: GameSnapshot, events: GameEvent[], isMuted: boolean): void;
+  setLoading?(state: LoadingOverlayState): void;
+  isCapturingKeybind?(): boolean;
   dispose(): void;
 }
 

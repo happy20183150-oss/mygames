@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS,
+import { DEFAULT_KEYBINDS, JUGGLER_REELS, JUGGLER_REEL_STOPS, CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS,
   SHOP_CATALOG, type AABB, type GameEvent, type GameSnapshot, type InputState, type Vec3 } from '../src/types/contracts';
 import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../src/world/cityLayout';
 import { distance, elevated, forward, hasLineOfSight, moveCircleSubstepped, offset, rayIntersectsSmoke, raycastAABB, resolveCircleAABB, yawTo } from '../src/engine/physics';
 import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
 import { eye, updateCamera } from '../src/engine/cameraRig';
 import { createGameSimulation, createInitialWorld, GameSimulation } from '../src/simulation/gameSimulation';
+import { drawJugglerFlag } from '../src/simulation/jugglerEngine';
 import { readSave, updateRank } from '../src/simulation/heistSystems';
 
 const idle: InputState = {
@@ -1321,11 +1322,26 @@ describe('vehicle impacts and officer deployment', () => {
 describe('career and preferences', () => {
   it.each([[0, '新人泥棒', 15000], [14999, '新人泥棒', 15000], [15000, '街の強盗', 60000],
     [60000, 'プロ・ハイスター', 180000], [180000, '伝説の怪盗', 500000],
-    [500000, 'キング・オブ・ルーティベイ', null]] as const)('assigns the lifetime rank at $%i', (amount, title, next) => {
+    [500000, 'キング・オブ・パームベイ', null]] as const)('assigns the lifetime rank at $%i', (amount, title, next) => {
     const s = createInitialWorld();
     s.stats.totalCashEarned = amount;
     updateRank(s.stats);
     expect(s.stats).toMatchObject({ rankTitle: title, nextRankCash: next });
+  });
+
+  it('hydrates legacy settings, merges key changes and keeps snapshots isolated', () => {
+    const store = mockStorage();
+    store.set('rob-run.settings.v2', JSON.stringify({ fov: 63 }));
+    const g = new GameSimulation();
+    expect(g.getSettings().keybinds).toEqual(DEFAULT_KEYBINDS);
+    g.updateSettings({ keybinds: { interact: 'KeyJ', jugglerStop2: 'ArrowDown' } });
+    g.updateSettings({ keybinds: { interact: 'Escape', sprint: '', jump: 'Key?', mask: 'Unidentified', mute: 'X'.repeat(21), reload: 'Digit9' } });
+    const expected = { ...DEFAULT_KEYBINDS, interact: 'KeyJ', jugglerStop2: 'ArrowDown', reload: 'Digit9' };
+    g.getSnapshot().settings.keybinds.jump = 'KeyK';
+    g.getSettings().keybinds.jump = 'KeyL';
+    expect(g.getSettings().keybinds).toEqual(expected);
+    expect(new GameSimulation().getSettings()).toMatchObject({ fov: 63, keybinds: expected });
+    expect(DEFAULT_KEYBINDS.jump).toBe('Space');
   });
 
   it('clamps settings, persists them separately and disables shake immediately', () => {
@@ -1348,7 +1364,7 @@ describe('career and preferences', () => {
     }
     g.updateSettings({ graphicsQuality: 'potato' as never });
     const settings = { mouseSensitivity: 2.5, masterVolume: 0, fov: 80, cameraShake: false, reduceMotion: true,
-      graphicsQuality: 'ultra' };
+      graphicsQuality: 'ultra', keybinds: DEFAULT_KEYBINDS };
     expect(JSON.parse(store.get('rob-run.settings.v2')!)).toEqual(settings);
     expect(g.getCameraState()).toMatchObject({ fov: 80, shake: 0 });
     const another = new GameSimulation();
@@ -1380,6 +1396,12 @@ describe('career and preferences', () => {
 });
 
 it('disperses all twelve foot officers and returns the drivers to road patrol after a pursuit', { timeout: 20000 }, () => {
+  // Reproduce the same traffic and patrol routes for the timed pursuit assertions.
+  let seed = 42;
+  vi.spyOn(Math, 'random').mockImplementation(() => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  });
   const { g, p, s } = scenario(pos(-105, 58), 0, true);
   const foot = s.npcs.filter(n => n.role === 'police' && !n.assignedVehicleId);
   Object.assign(p, { wantedLevel: 4, heatCooldown: 90, heatCooldownMax: 90 });
@@ -1614,7 +1636,7 @@ describe('v4 inventory, cash and persistence', () => {
 });
 
 describe('Golden Palm Casino', () => {
-  function table(game: 'blackjack' | 'slots' | 'roulette') {
+  function table(game: 'blackjack' | 'slots' | 'roulette' | 'juggler') {
     const spec = CASINO_LAYOUT.heistNodes.find(n => n.id === 'casino_' + game)!;
     const setup = scenario(pos(spec.pos.x, spec.pos.z), 0, false, 'casino');
     frame(setup.g, { interactPressed: true });
@@ -1625,6 +1647,348 @@ describe('Golden Palm Casino', () => {
   function sounds(events: GameEvent[]) {
     return events.flatMap(e => e.type === 'casino_sfx' ? [e.kind] : []);
   }
+
+  it.each([14.9, 16.4])('returns to the plaza using interact at z=%s with a clear getaway spawn', z => {
+    const { g } = scenario(pos(-2.6, z), 0, false, 'casino');
+    expect(frame(g, { interactPressed: true })).toContainEqual({ type: 'map_changed', map: 'city' });
+    const { player, vehicles } = g.getSnapshot();
+    expect(player.pos).toEqual(CITY_LAYOUT.casinoPlazaReturn.pos);
+    const [car, ...traffic] = vehicles;
+    expect(car.pos).toEqual(pos(-12, 115.5));
+    expect(traffic.every(v => distance(v.pos, car.pos) > 5)).toBe(true);
+    expect(resolveCircleAABB(car.pos, 2.3, 1.55, boxes, closed)).toEqual(car.pos);
+  });
+
+  it('walks through the front entrance into the city without pressing interact', () => {
+    const { g } = scenario(pos(0, 16.3), Math.PI, false, 'casino');
+    const events = run(g, 0.65, { forward: 1 });
+    expect(events.filter(e => e.type === 'map_changed')).toEqual([{ type: 'map_changed', map: 'city' }]);
+    expect(g.getSnapshot().currentMap).toBe('city');
+  });
+
+  describe('Juggler', () => {
+    const step = Math.PI * 2 / JUGGLER_REEL_STOPS;
+    const orders = [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] as const;
+    const saveKey = 'rob-run.looty-bay.v4';
+    function machine() {
+      const { g, s, p } = table('juggler');
+      p.cash = 10000;
+      const j = s.casino.juggler;
+      function stop(bases: number[], order: readonly (0 | 1 | 2)[] = orders[0]) {
+        bases.forEach((v, i) => j.reelAngles[i] = (v - 0.1) * step);
+        for (const i of order) {
+          g.jugglerStop(i);
+          const slip = j.reelSlipFrames[i];
+          expect(slip).toBeGreaterThanOrEqual(0);
+          expect(slip).toBeLessThanOrEqual(4);
+          expect(j.reelStoppedIndex[i]).toBe((bases[i] + slip + 21) % 21);
+          expect(j.reelAngles[i]).toBeCloseTo(j.reelStoppedIndex[i]! * step);
+        }
+        return frame(g);
+      }
+      return { g, s, p, j, stop };
+    }
+
+    it('frames the cabinet at 48 degrees and clips the arm before the pillar', () => {
+      const { g, s } = machine();
+      const view = updateCamera(s, 0, [], closed, 0, true);
+      expect(view.pos.x).toBeCloseTo(-9.45);
+      expect(view.pos.y).toBeCloseTo(1.96);
+      expect(view.pos.z).toBeCloseTo(8.25);
+      run(g, 2);
+      expect(s.camera.pos.x).toBeLessThan(-9.6);
+      expect(s.camera.fov).toBeCloseTo(48);
+      expect(s.camera.lookAt.x).toBeCloseTo(-12.85);
+      expect(s.camera.lookAt.y).toBeCloseTo(1.38);
+      expect(s.camera.lookAt.z).toBeCloseTo(7.2);
+    });
+
+    it('spins the three 21-stop strips downward and locks each button independently', () => {
+      const { j, g, p } = machine();
+      expect(Object.values(JUGGLER_REELS).map(a => a.length)).toEqual([21, 21, 21]);
+      expect(j).toMatchObject({ mode: 'vip', coinValue: 100, reelStoppedIndex: [6,19,6] });
+      const initial = [...j.reelAngles];
+      vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      g.jugglerBet(1);
+      expect(j.phase).toBe('idle');
+      g.jugglerLever();
+      g.jugglerLever();
+      expect(p.cash).toBe(9700);
+      expect(j).toMatchObject({ phase: 'spinning', reelSpinning: [true,true,true], leverPull: 1, totalGames: 1 });
+      expect(sounds(frame(g))).toEqual(['juggler_bet','juggler_lever']);
+      initial.forEach((angle, i) => expect(j.reelAngles[i]).toBeCloseTo(angle + 0.4));
+      g.jugglerStop(1);
+      const locked = j.reelAngles[1];
+      g.jugglerStop(1);
+      expect(j.buttonPress[1]).toBe(1);
+      expect(sounds(frame(g))).toEqual(['juggler_stop']);
+      expect(j.reelAngles[1]).toBe(locked);
+      expect(j.reelSpinning).toEqual([true,false,true]);
+    });
+
+    it('keeps VIP and real6 lottery intervals distinct and suppresses duplicate bonuses', () => {
+      for (const [mode, denominators] of [
+        ['vip', [76,200,98,245,5.5,7.3,26,240,240]], ['real6', [355,905,364,850,5.8,7.3,35.5,1092,1092]]
+      ] as const) {
+        let start = 0;
+        const roles = ['big_solo','big_cherry','reg_solo','reg_cherry','grape','replay','cherry','bell','pierrot'];
+        denominators.forEach((d, i) => {
+          for (const f of [0.001, 0.999]) {
+            expect(drawJugglerFlag(mode, false, start + f/d)).toBe(roles[i]);
+            expect(drawJugglerFlag(mode, true, start + f/d)).toBe(i < 4 ? 'miss' : roles[i]);
+          }
+          start += 1/d;
+        });
+        expect(drawJugglerFlag(mode, false, start + 0.001)).toBe('miss');
+      }
+    });
+
+    it('locks the mode and denomination at bet time, rejects invalid rates and checks funds', () => {
+      const { j, g, p } = machine();
+      g.jugglerSetCoinValue(500);
+      g.jugglerSetMode('real6');
+      g.jugglerSetCoinValue(-2);
+      g.jugglerSetMode('bad' as never);
+      p.cash = 1499;
+      g.jugglerLever();
+      expect(j.phase).toBe('idle');
+      g.jugglerBet(3);
+      expect(p.cash).toBe(1499);
+      p.cash++;
+      g.jugglerBet(3);
+      g.jugglerSetMode('vip');
+      g.jugglerSetCoinValue(20);
+      expect(p.cash).toBe(0);
+      expect(j).toMatchObject({ mode: 'real6', coinValue: 500, phase: 'ready' });
+      g.selectCasinoGame('slots');
+      expect(p.cash).toBe(1500);
+      g.jugglerLever();
+      expect(j.phase).toBe('idle');
+    });
+
+    it.each([[15,2], [11,2], [0,0]])('handles BAR aim or missed cherries from stop %i', (left, payout) => {
+      const { g, j, stop } = machine();
+      vi.spyOn(Math, 'random').mockReturnValue(0.37);
+      g.jugglerLever();
+      stop([left, 18, 20], orders[3]);
+      expect(j.lastPayoutMedals).toBe(payout);
+      if (payout) expect(j.reelStoppedIndex[0]).toBe(15);
+      if (left === 11) expect(j.reelSlipFrames[0]).toBe(4);
+    });
+
+    it.each([[0.1,1,0,2,5], [0.392,3,4,5,14], [0.396,2,3,0,10]])(
+      'pulls the rolled role on a five-line path for every stop order (roll %s)', (roll, a, b, c, medals) => {
+        vi.spyOn(Math, 'random').mockReturnValue(roll);
+        for (const order of orders) {
+          const { g, j, stop, p } = machine();
+          g.jugglerLever();
+          const events = stop([a,b,c], order);
+          expect(j.lastPayoutMedals).toBe(medals);
+          expect(p.cash).toBe(10000 + (medals - 3) * 100);
+          expect(sounds(events)).toContain('juggler_payout');
+        }
+      });
+
+    it('kicks a forced three-bell line and corner cherries on a miss', () => {
+      const { g, j, stop } = machine();
+      vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      for (const bases of [[3,4,18], [15,20,18], [6,19,6], [1,0,2]]) {
+        g.jugglerLever();
+        stop(bases);
+        const rows = [[0,0,0], [1,1,1], [-1,-1,-1], [1,0,-1], [-1,0,1]].map(line =>
+          Object.values(JUGGLER_REELS).map((reel,i) => reel[(j.reelStoppedIndex[i]! + line[i] + 21) % 21]));
+        expect(rows.some(([a,b,c]) => a === b && (b === c || (b === 'seven' && c === 'bar')))).toBe(false);
+        expect([rows[1][0], rows[2][0]]).not.toContain('cherry');
+        expect(j.lastPayoutMedals).toBe(0);
+      }
+    });
+
+    it('carries exactly one free replay without refunding imaginary cash on exit', () => {
+      const { g, j, stop, p } = machine();
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0.3).mockReturnValue(0.99);
+      g.jugglerLever();
+      expect(sounds(stop([4,1,1]))).toContain('juggler_replay');
+      expect(j.isReplayBet).toBe(true);
+      g.jugglerLever();
+      expect(p.cash).toBe(9700);
+      stop([0,0,0]);
+      expect(j.isReplayBet).toBe(false);
+      g.jugglerLever();
+      expect(p.cash).toBe(9400);
+    });
+
+    it.each([0.249,0.25])('announces a cherry bonus once at the 25 percent boundary (%s)', timing => {
+      const { g, j, stop } = machine();
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0.015).mockReturnValueOnce(timing).mockReturnValue(0.99);
+      g.jugglerLever();
+      const pre = timing < 0.25;
+      expect(j.gogoLit).toBe(pre);
+      expect(j.gogoPreAnnounced).toBe(pre);
+      expect(sounds(frame(g)).includes('juggler_gako')).toBe(pre);
+      const events = stop([15,0,0]);
+      expect(sounds(events).includes('juggler_gako')).toBe(!pre);
+      expect(j).toMatchObject({ gogoLit: true, pendingBonus: 'big', gogoTriggerId: 1, lastPayoutMedals: 2 });
+      g.jugglerLever();
+      expect(j.betMedals).toBe(1);
+      stop([10,8,9]);
+      expect(j).toMatchObject({ gogoLit: true, pendingBonus: 'big', gogoTriggerId: 1, activeBonus: null });
+    });
+
+    it.each([['big',0.005,6,252], ['reg',0.022,3,96]] as const)(
+      'aligns %s with one medal and pays the full net bonus without adding games', (bonus, roll, right, total) => {
+        const { g, j, p, stop } = machine();
+        vi.spyOn(Math, 'random').mockReturnValueOnce(roll).mockReturnValue(0.99);
+        g.jugglerLever();
+        stop([0,0,0]);
+        expect(j.pendingBonus).toBe(bonus);
+        g.jugglerBet(1);
+        expect(p.cash).toBe(9600);
+        g.jugglerLever();
+        const events = stop([6,19,right], orders[4]);
+        expect(j).toMatchObject({ activeBonus: bonus, pendingBonus: null, gogoLit: false, gamesSinceBonus: 0,
+          bigCount: Number(bonus === 'big'), regCount: Number(bonus === 'reg'), bonusMedalsRemaining: total });
+        expect(sounds(events)).toContain('juggler_fanfare_' + bonus);
+        expect(events).toContainEqual({ type: 'casino_result', game: 'juggler', delta: -100, jackpot: bonus === 'big' });
+        for (let i = 0; i < total/12; i++) {
+          const before = p.cash;
+          g.jugglerLever();
+          expect(p.cash).toBe(before - 200);
+          stop([i, (i+6)%21, (i+15)%21], orders[i % 6]);
+          expect(j.lastPayoutMedals).toBe(14);
+          expect(p.cash).toBe(before + 1200);
+        }
+        expect(j).toMatchObject({ activeBonus: null, bonusMedalsRemaining: 0, bonusMedalsWon: total,
+          totalGames: 2, gamesSinceBonus: 0, lastRoleLabel: bonus.toUpperCase() + ' BONUS 終了! +' + total + '枚' });
+        expect(p.cash).toBe(9600 + total * 100);
+      });
+
+    it.each([
+      [[1,14,1], [1,1,1]], [[1,15,6], [1,0,-1]], [[2,19,2], [0,0,0]],
+      [[3,19,1], [-1,0,1]], [[3,20,3], [-1,-1,-1]]
+    ])('finds the only reachable BIG payline from %j in all six orders', (bases, line) => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      for (const order of orders) {
+        const { g, j, stop } = machine();
+        j.pendingBonus = 'big';
+        j.gogoLit = true;
+        g.jugglerLever();
+        stop(bases, order);
+        expect(j.activeBonus).toBe('big');
+        expect(Object.values(JUGGLER_REELS).map((strip, i) =>
+          strip[(j.reelStoppedIndex[i]! + line[i] + 21) % 21])).toEqual(['seven','seven','seven']);
+      }
+    });
+
+    it('kicks the wrong bonus and still pays a corner cherry with the lamp on', () => {
+      const { g, j, stop, p } = machine();
+      j.pendingBonus = 'reg';
+      j.gogoLit = true;
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0.99).mockReturnValue(0.37);
+      g.jugglerLever();
+      stop([6,19,6]);
+      expect(j).toMatchObject({ pendingBonus: 'reg', gogoLit: true, activeBonus: null });
+      expect(j.reelStoppedIndex[2]).not.toBe(6);
+      g.jugglerBet(3);
+      g.jugglerLever();
+      stop([15,0,0]);
+      expect(j).toMatchObject({ pendingBonus: 'reg', gogoLit: true, lastPayoutMedals: 2 });
+      expect(p.cash).toBe(9800);
+    });
+
+    it('keeps the replay credit when a free bet is cancelled', () => {
+      const { g, j, stop, p } = machine();
+      vi.spyOn(Math, 'random').mockReturnValue(0.3);
+      g.jugglerLever();
+      stop([4,1,1]);
+      g.jugglerBet(3);
+      g.closeCasino();
+      expect(p.cash).toBe(9700);
+      expect(j).toMatchObject({ isReplayBet: true, phase: 'idle', betMedals: 0 });
+    });
+
+    it('resumes a partial spin, fast-settles on title and keeps a late lamp through map changes', () => {
+      mockStorage();
+      const { g, j } = machine();
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0.022).mockReturnValue(0.99);
+      g.jugglerLever();
+      j.reelAngles[0] = 0;
+      g.jugglerStop(0);
+      const resumed = new GameSimulation();
+      resumed.continueGame();
+      expect(resumed.getSnapshot().casino.juggler.reelSpinning).toEqual([false,true,true]);
+      resumed.returnToTitle();
+      const next = new GameSimulation();
+      next.continueGame();
+      const saved = next.getSnapshot();
+      expect(saved.player.cash).toBe(9700);
+      expect(saved.casino.juggler).toMatchObject({ phase: 'idle', pendingBonus: 'reg', gogoLit: true, totalGames: 1 });
+      saved.player.pos = pos(-2.6, 16.4);
+      const exit = new GameSimulation(saved);
+      frame(exit, { interactPressed: true });
+      expect(exit.getSnapshot().casino.juggler).toEqual(saved.casino.juggler);
+    });
+
+    it('refunds an unpulled wager once and safely closes a spinning machine', () => {
+      const { g, p, j } = machine();
+      g.jugglerBet(3);
+      g.closeCasino();
+      g.closeCasino();
+      expect(p.cash).toBe(10000);
+      frame(g, { interactPressed: true });
+      vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      g.jugglerLever();
+      g.closeCasino();
+      expect(j.reelSpinning).toEqual([false,false,false]);
+      expect(p.cash).toBe(9700);
+      expect(frame(g).filter(e => e.type === 'casino_result')).toHaveLength(1);
+    });
+
+    it('resumes a paid ready bet and saves its refund when moving to another station', () => {
+      mockStorage();
+      const { g } = machine();
+      g.jugglerSetMode('real6');
+      g.jugglerSetCoinValue(20);
+      g.jugglerBet(3);
+      const resumed = new GameSimulation();
+      resumed.continueGame();
+      expect(resumed.getSnapshot()).toMatchObject({ phase: 'casino', player: { cash: 9940 },
+        casino: { activeGame: 'juggler', juggler: { phase: 'ready', coinValue: 20, mode: 'real6' } } });
+      resumed.selectCasinoGame('roulette');
+      expect(readSave()?.world.player.cash).toBe(10000);
+      expect(readSave()?.world.casino.juggler.phase).toBe('idle');
+    });
+
+    it('upgrades v4 casino saves that lack both the station and the machine state', () => {
+      const storage = mockStorage();
+      const { g } = table('slots');
+      g.manualSave();
+      const data = JSON.parse(storage.get(saveKey)!);
+      delete data.world.casino.juggler;
+      data.world.nodes = data.world.nodes.filter((n: { id: string }) => n.id !== 'casino_juggler');
+      storage.set(saveKey, JSON.stringify(data));
+      const resumed = new GameSimulation();
+      resumed.continueGame();
+      const saved = resumed.getSnapshot();
+      expect(saved.currentMap).toBe('casino');
+      expect(saved.nodes.some(n => n.type === 'casino_juggler')).toBe(true);
+      expect(saved.casino.juggler).toMatchObject({ phase: 'idle', coinValue: 100, mode: 'vip' });
+    });
+
+    it('ships all seven PNG textures at their cabinet and reel dimensions', async () => {
+      const fsModule = 'node:fs/promises';
+      const { readFile } = await import(fsModule);
+      for (const [name, width, height] of [
+        ['reel-left',512,4200], ['reel-center',512,4200], ['reel-right',512,4200],
+        ['upper-panel',1024,512], ['waist-panel',1024,512], ['gogo-lamp-on',512,512], ['gogo-lamp-off',512,512]
+      ] as const) {
+        const data: Uint8Array = await readFile('public/textures/juggler/' + name + '.png');
+        expect([...data.slice(0, 8)]).toEqual([137,80,78,71,13,10,26,10]);
+        const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        expect([header.getUint32(16), header.getUint32(20)]).toEqual([width, height]);
+        expect(data.length).toBeGreaterThan(10000);
+      }
+    });
+  });
 
   it('snaps to each station and eases the third-person camera behind the player', () => {
     const { g, s, p } = table('slots');

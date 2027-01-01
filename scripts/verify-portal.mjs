@@ -317,6 +317,7 @@ async function main() {
 
       await page.setViewportSize(vp);
       await page.goto(gameUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForFunction(() => !document.getElementById('boot-loader'), { timeout: 15000 }).catch(() => {});
       await waitRaf(page, game.thumb?.waitMs || 1000);
 
       if (game.slug === 'keiba-game') {

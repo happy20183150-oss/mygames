@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY_LAYOUT, buildStaticColliders } from '../world/cityLayout';
 import type {
@@ -16,8 +17,11 @@ import type {
   VehicleState,
   WeaponId
 } from '../types/contracts';
-import { CASINO_SPOTS, rouletteChipSpot, slotLeverKnob, visualGroundY } from './cityBuilder';
-import { MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildRifle, buildShotgun, buildSmg, buildSuppressor, clamp01, damp } from './materials';
+import { CASINO_SPOTS, jugglerLeverKnob, jugglerStopButton, rouletteChipSpot, slotLeverKnob, visualGroundY } from './cityBuilder';
+import {
+  HEAD, MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildRifle, buildShotgun, buildSmg, buildSuppressor, clamp01, damp, eyeSlotRim,
+  faceUv, headSurface, profile, surfaceGeometry, trunkSurface, trunkUv
+} from './materials';
 
 /** Map the entity layer is currently drawing; decides which ground profile rigs stand on. */
 let activeMap: MapId = 'home';
@@ -91,7 +95,7 @@ function buildHair(pb: PartBuilder, look: HumanLook): void {
   }
 }
 
-function buildHumanGeometry(look: HumanLook, withHair: boolean): HumanGeometry {
+function buildHumanGeometry(look: HumanLook): HumanGeometry {
   const torso = new PartBuilder();
   torso.capsule(look.pants, 0, 0.0, 0, 0.115, 0.12, { rz: Math.PI / 2 });
   torso.box(0x2a2019, 0, 0.075, 0, 0.32, 0.045, 0.215);
@@ -108,7 +112,7 @@ function buildHumanGeometry(look: HumanLook, withHair: boolean): HumanGeometry {
 
   const head = new PartBuilder();
   buildHead(head, look);
-  if (withHair) buildHair(head, look);
+  buildHair(head, look);
   look.dressHead?.(head);
 
   const upper = new PartBuilder();
@@ -140,6 +144,483 @@ function buildHumanGeometry(look: HumanLook, withHair: boolean): HumanGeometry {
   return { torso: torso.build(), head: head.build(), upperArm: upper.build(), foreArm: fore.build(), thigh: thigh.build(), shin: shin.build() };
 }
 
+/* ------------------------------------------------------------------ */
+/* The protagonist                                                     */
+/* ------------------------------------------------------------------ */
+
+/** One material's share of a body part. */
+interface Layer {
+  geo: THREE.BufferGeometry;
+  mat: THREE.Material;
+  /** Thin shells and trinkets stay out of the shadow pass. */
+  cast?: boolean;
+}
+
+/** Everything a rig hangs on its joints. Sides may differ: a watch here, a tattoo there. */
+interface RigParts {
+  torso: Layer[];
+  head: Layer[];
+  upperArm: [left: Layer[], right: Layer[]];
+  foreArm: [left: Layer[], right: Layer[]];
+  thigh: [left: Layer[], right: Layer[]];
+  shin: [left: Layer[], right: Layer[]];
+  /** Distance of each shoulder joint from the spine. */
+  shoulder: number;
+  /** Height of the head joint over the hips. */
+  neck: number;
+}
+
+interface HeroParts extends RigParts {
+  /** Cropped hair and stubble, worn bare-headed. */
+  hair: Layer[];
+  /** Balaclava, worn on a job. */
+  mask: Layer[];
+}
+
+/** Same garment for every joint, mirrored limbs. */
+function plainParts(g: HumanGeometry, mat: THREE.Material): RigParts {
+  const one = (geo: THREE.BufferGeometry): Layer[] => [{ geo, mat }];
+  const two = (geo: THREE.BufferGeometry): [Layer[], Layer[]] => [one(geo), one(geo)];
+  return { torso: one(g.torso), head: one(g.head), upperArm: two(g.upperArm), foreArm: two(g.foreArm), thigh: two(g.thigh), shin: two(g.shin), shoulder: 0.238, neck: 0.57 };
+}
+
+type Curve = ReadonlyArray<readonly [number, number]>;
+interface LimbShape {
+  y0: number;
+  y1: number;
+  rx: Curve;
+  rz: Curve;
+  /** Extra radius at an angle (0 in front, positive towards his left) and height. */
+  swell?: (a: number, y: number) => number;
+  /** Rounds the top off into a dome this tall. */
+  dome?: number;
+}
+
+/** Limb hanging along -Y. Wraps its texture like the trunk does: front at u = 0.5. */
+function limb(s: LimbShape, cols: number, rows: number, uvScale: [number, number] = [1, 1]): THREE.BufferGeometry {
+  return surfaceGeometry(cols, rows, (u, v, out) => {
+    const a = (u - 0.5) * Math.PI * 2;
+    let y = s.y0 + (s.y1 - s.y0) * v;
+    let round = 1;
+    if (s.dome && v > 0.7) {
+      const t = ((v - 0.7) / 0.3) * (Math.PI / 2);
+      const base = s.y1 - s.dome;
+      y = base + Math.sin(t) * s.dome;
+      round = Math.cos(t);
+    } else if (s.dome) y = s.y0 + (s.y1 - s.dome - s.y0) * (v / 0.7);
+    const k = s.swell?.(a, y) ?? 0;
+    out.set(-Math.sin(a) * (profile(s.rx, y) + k) * round, y, -Math.cos(a) * (profile(s.rz, y) + k) * round);
+  }, true, uvScale);
+}
+
+const bell = (v: number, mid: number, width: number): number => Math.exp(-0.5 * ((v - mid) / width) ** 2);
+/** Distance between two angles. */
+const apart = (a: number, b: number): number => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+/** Deltoid, biceps and triceps. `side` is -1 for his left. */
+function heroUpperArm(side: number): THREE.BufferGeometry {
+  const outer = -side * (Math.PI / 2);
+  const arm = limb({
+    y0: -0.285, y1: 0.042, dome: 0.078,
+    rx: [[-0.285, 0.038], [-0.24, 0.042], [-0.18, 0.048], [-0.12, 0.053], [-0.06, 0.06], [-0.01, 0.062], [0.05, 0.062]],
+    rz: [[-0.285, 0.041], [-0.24, 0.0445], [-0.18, 0.051], [-0.12, 0.057], [-0.06, 0.065], [-0.01, 0.069], [0.05, 0.069]],
+    swell: (a, y) =>
+      0.0165 * bell(apart(a, 0), 0, 0.6) * bell(y, -0.152, 0.04) + 0.0135 * bell(apart(a, Math.PI), 0, 0.62) * bell(y, -0.112, 0.046)
+      + 0.0115 * bell(apart(a, outer), 0, 0.85) * bell(y, -0.035, 0.045) - 0.0085 * bell(apart(a, outer), 0, 0.5) * bell(y, -0.118, 0.018)
+      - 0.005 * bell(apart(a, outer), 0, 0.24) * bell(y, -0.17, 0.045)
+  }, 40, 36);
+  // The cap leans in under the trapezius instead of standing up beside it
+  const pos = arm.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const k = clamp01((pos.getY(i) + 0.05) / 0.092);
+    pos.setX(i, pos.getX(i) - side * 0.036 * k * k * (3 - 2 * k));
+  }
+  arm.computeVertexNormals();
+  return arm;
+}
+
+const FOREARM: LimbShape = {
+  y0: -0.215, y1: 0.034,
+  rx: [[-0.215, 0.0255], [-0.19, 0.0265], [-0.15, 0.033], [-0.1, 0.0415], [-0.05, 0.0465], [-0.01, 0.0435], [0.034, 0.038]],
+  rz: [[-0.215, 0.032], [-0.19, 0.0325], [-0.15, 0.0375], [-0.1, 0.045], [-0.05, 0.05], [-0.01, 0.0455], [0.034, 0.039]],
+  swell: (a, y) => 0.0055 * bell(apart(a, 0.5), 0, 0.5) * bell(y, -0.045, 0.035) + 0.0035 * bell(apart(a, -2.2), 0, 0.5) * bell(y, -0.075, 0.04)
+    + 0.0012 * Math.cos(a * 7) * bell(y, -0.19, 0.022)
+};
+
+/** Open, relaxed hand. `side` is -1 for his left; the thumb points forward. */
+function heroHand(pb: PartBuilder, side: number): void {
+  const palm = limb({
+    y0: -0.287, y1: -0.2,
+    rx: [[-0.287, 0.0105], [-0.27, 0.0145], [-0.24, 0.0165], [-0.2, 0.0235]],
+    rz: [[-0.287, 0.0375], [-0.27, 0.042], [-0.24, 0.041], [-0.2, 0.031]],
+    swell: (a, y) => 0.0035 * bell(apart(a, 0), 0, 0.5) * bell(y, -0.235, 0.018)
+  }, 20, 10);
+  pb.add(palm, 0xffffff, 0, 0, 0);
+  const inward = -side;
+  for (let i = 0; i < 4; i++) {
+    const z = (i - 1.5) * 0.0198;
+    const reach = [0.95, 1.06, 1, 0.82][i];
+    const r = 0.0094 - (i === 3 ? 0.0012 : 0);
+    pb.sphere(0xffffff, side * 0.002, -0.281, z, r * 1.12, 1, 1, 1, 12);
+    pb.capsule(0xffffff, inward * 0.004, -0.298, z, r, 0.022 * reach, { rz: inward * 0.3 });
+    pb.capsule(0xffffff, inward * 0.0135, -0.3215, z, r * 0.9, 0.0165 * reach, { rz: inward * 0.72 });
+    pb.capsule(0xffffff, inward * 0.0255, -0.334, z, r * 0.82, 0.01 * reach, { rz: inward * 1.25 });
+  }
+  pb.capsule(0xffffff, inward * 0.004, -0.242, -0.0405, 0.0125, 0.03, { rx: 0.55 });
+  pb.capsule(0xffffff, inward * 0.008, -0.2695, -0.055, 0.0102, 0.022, { rx: 0.28, rz: inward * 0.2 });
+}
+
+/** Black field watch: rubber strap, steel bezel, lit dial. Worn on the back of the wrist. */
+function heroWatch(pb: PartBuilder, y: number, side: number): void {
+  const strap = new THREE.CylinderGeometry(1, 1, 0.021, 30, 1, true);
+  strap.scale(0.0305, 1, 0.037);
+  pb.add(strap, 0x14161a, 0, y, 0);
+  for (const e of [-1, 1]) {
+    const edge = new THREE.TorusGeometry(1, 0.045, 6, 30);
+    edge.scale(0.0303, 0.0368, 0.04).rotateX(Math.PI / 2);
+    pb.add(edge, 0x1d2026, 0, y + e * 0.0105, 0);
+  }
+  const face = side * 0.0355;
+  const disc = (color: number, x: number, r: number, t: number, seg = 28): void => {
+    pb.cyl(color, x, y, 0, r, r, t, seg, { rz: Math.PI / 2 });
+  };
+  disc(0x1a1d22, side * 0.032, 0.0222, 0.012);
+  disc(0x59616b, face + side * 0.0035, 0.0212, 0.004);
+  disc(0x0a0d12, face + side * 0.0056, 0.0174, 0.0016);
+  for (let i = 0; i < 12; i++) {
+    const t = (i / 12) * Math.PI * 2;
+    pb.box(i % 3 ? 0xc9d6d2 : 0x9dffce, face + side * 0.0067, y + Math.cos(t) * 0.0145, Math.sin(t) * 0.0145, 0.0006, i % 3 ? 0.0022 : 0.0036, 0.0013, { rx: t });
+  }
+  pb.box(0xeef6f2, face + side * 0.0069, y + 0.0032, 0.0028, 0.0006, 0.0098, 0.0014, { rx: 0.72 });
+  pb.box(0xeef6f2, face + side * 0.0069, y + 0.0054, -0.0034, 0.0006, 0.0134, 0.0011, { rx: -0.56 });
+  pb.box(0xff5a3c, face + side * 0.0071, y - 0.0042, 0.001, 0.0005, 0.0126, 0.0006, { rx: 0.2 });
+  for (const z of [-1, 1]) pb.box(0x23262c, side * 0.0335, y, z * 0.0235, 0.009, 0.012, 0.005);
+  pb.cyl(0x59616b, side * 0.034, y, -0.0262, 0.0028, 0.0028, 0.005, 10, { rx: Math.PI / 2 });
+}
+
+/** Trouser leg from hip to knee. */
+function heroThigh(): THREE.BufferGeometry {
+  return limb({
+    y0: -0.445, y1: 0.07,
+    rx: [[-0.445, 0.066], [-0.36, 0.0705], [-0.24, 0.08], [-0.12, 0.09], [-0.02, 0.097], [0.03, 0.09], [0.07, 0.07]],
+    rz: [[-0.445, 0.07], [-0.36, 0.0765], [-0.24, 0.0865], [-0.12, 0.096], [0, 0.101], [0.07, 0.09]],
+    swell: (a, y) => 0.0026 * Math.sin(y * 62 + a * 2) * Math.sin(a * 2 + 0.6) + 0.0032 * Math.sin(y * 110 + Math.cos(a) * 3) * bell(y, -0.4, 0.05)
+      + 0.0028 * Math.sin(y * 90 - a * 3) * bell(y, 0.02, 0.04)
+  }, 40, 44, [2, 2]);
+}
+
+/** Lower leg, bloused over the boot. */
+function heroShin(): THREE.BufferGeometry {
+  return limb({
+    y0: -0.392, y1: 0.05,
+    rx: [[-0.392, 0.05], [-0.366, 0.068], [-0.33, 0.073], [-0.26, 0.068], [-0.16, 0.07], [-0.06, 0.07], [0.05, 0.062]],
+    rz: [[-0.392, 0.054], [-0.366, 0.073], [-0.33, 0.077], [-0.26, 0.072], [-0.16, 0.077], [-0.06, 0.074], [0.05, 0.065]],
+    swell: (a, y) => 0.0052 * Math.sin(y * 150 + Math.cos(a) * 2.4 + a) * bell(y, -0.33, 0.055) + 0.0026 * Math.sin(y * 60 + a * 2) * Math.sin(a * 2)
+      + 0.003 * bell(apart(a, Math.PI), 0, 0.7) * bell(y, -0.13, 0.06)
+  }, 36, 40, [2, 1.8]);
+}
+
+/** Bellows pocket with flap on the outer thigh. */
+function heroPocket(side: number): THREE.BufferGeometry[] {
+  const at = (geo: THREE.BufferGeometry, x: number, y: number, z: number, rz = 0): THREE.BufferGeometry => geo.rotateZ(rz).translate(side * x, y, z);
+  return [
+    at(new RoundedBoxGeometry(0.03, 0.15, 0.13, 3, 0.011), 0.077, -0.235, 0.004, side * 0.05),
+    at(new RoundedBoxGeometry(0.012, 0.052, 0.139, 3, 0.005), 0.0965, -0.179, 0.004, side * 0.1)
+  ];
+}
+
+const THREAD = 0xa79a72;
+/** Ankle boots: padded collar, speed laces, welted toe and a deep lugged sole. */
+function heroBoot(pb: PartBuilder): void {
+  const leather = 0x2c2723;
+  const worn = 0x3a332d;
+  const rubber = 0x121110;
+  pb.cyl(leather, 0, -0.366, 0.01, 0.061, 0.058, 0.07, 24);
+  pb.add(new THREE.TorusGeometry(0.058, 0.0085, 8, 26).scale(1, 1, 1.3), worn, 0, -0.335, 0.01, { rx: Math.PI / 2 });
+  pb.sphere(leather, 0, -0.424, 0.032, 0.056, 0.96, 1.05, 1.02, 22);
+  pb.capsule(leather, 0, -0.421, -0.05, 0.049, 0.085, { rx: Math.PI / 2 - 0.15 });
+  pb.sphere(worn, 0, -0.433, -0.122, 0.0525, 1.02, 0.74, 1.04, 24);
+  // Tongue, eyelet stays and crossed laces
+  pb.box(worn, 0, -0.373, -0.048, 0.046, 0.085, 0.015, { rx: 0.42 });
+  for (const s of [-1, 1]) {
+    pb.box(worn, s * 0.032, -0.383, -0.05, 0.015, 0.09, 0.012, { rx: 0.5, rz: s * 0.12 });
+    for (let i = 0; i < 5; i++) pb.cyl(0x8f8a7c, s * 0.0325, -0.353 - i * 0.0135, -0.0475 - i * 0.0092, 0.0032, 0.0032, 0.006, 8, { rx: Math.PI / 2 - 0.5 });
+  }
+  for (let i = 0; i < 5; i++) for (const s of [-1, 1]) pb.box(0x17161a, 0, -0.354 - i * 0.0135, -0.0525 - i * 0.0094, 0.062, 0.0042, 0.0042, { rz: s * 0.2, rx: 0.5 });
+  pb.box(0x17161a, 0.018, -0.347, -0.061, 0.03, 0.0035, 0.004, { rz: -0.7 });
+  pb.box(0x17161a, -0.018, -0.347, -0.061, 0.03, 0.0035, 0.004, { rz: 0.7 });
+  // Stitched welt, midsole, then lugs
+  pb.box(0x4a3f33, 0, -0.4545, -0.03, 0.112, 0.008, 0.19);
+  pb.cyl(0x4a3f33, 0, -0.4545, -0.124, 0.058, 0.058, 0.008, 26);
+  pb.box(rubber, 0, -0.465, 0.046, 0.108, 0.018, 0.09);
+  pb.box(rubber, 0, -0.464, -0.045, 0.11, 0.014, 0.17);
+  pb.cyl(rubber, 0, -0.464, -0.126, 0.0575, 0.0575, 0.014, 26);
+  for (let i = 0; i < 9; i++) {
+    const z = 0.08 - i * 0.029;
+    if (i === 3) continue;
+    const wide = i > 7 ? 0.034 : 0.05;
+    for (const s of [-1, 1]) pb.box(rubber, s * 0.0325, -0.4755, z, wide, 0.012, 0.017, { ry: s * 0.24 });
+  }
+}
+
+/** Gold-rimmed aviators hooked by one temple into the neckline. */
+function heroAviators(frame: PartBuilder, lens: PartBuilder): void {
+  const gold = 0xd9b765;
+  const outline = (t: number, k: number): [number, number] => {
+    // Teardrop: flat on top, full below and outwards
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    return [c * 0.0265 * k * (1 + 0.1 * s), (s > 0 ? s * 0.0165 : s * 0.0245) * k + 0.0035 * c * (s < 0 ? -1 : 0)];
+  };
+  const centre = new THREE.Vector3();
+  trunkSurface(0.5, trunkUv(0, 0.438).v, centre, 0.011);
+  for (const s of [-1, 1]) {
+    const shape = new THREE.Shape();
+    const rim: THREE.Vector3[] = [];
+    for (let i = 0; i < 36; i++) {
+      const [x, y] = outline((i / 36) * Math.PI * 2, 1);
+      if (i) shape.lineTo(x * s, y);
+      else shape.moveTo(x * s, y);
+      rim.push(new THREE.Vector3(x * s, y, 0));
+    }
+    const o = { rx: -0.12, ry: -s * 0.16 };
+    // The lens faces away from the chest
+    const glass = new THREE.ShapeGeometry(shape, 4);
+    const pos = glass.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) glass.getAttribute('uv').setXY(i, 0.5 + pos.getX(i) / 0.06, 0.58 + pos.getY(i) / 0.045);
+    lens.add(glass.rotateY(Math.PI), 0xffffff, s * 0.0305, centre.y - 0.012, centre.z - 0.0085, { rx: o.rx, ry: s * 0.16 });
+    frame.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 44, 0.0013, 6, true), gold, s * 0.0305, centre.y - 0.012, centre.z - 0.0082, { rx: o.rx, ry: -s * 0.16 });
+    frame.cyl(0xe8e0d0, s * 0.0085, centre.y - 0.017, centre.z - 0.0035, 0.0028, 0.0028, 0.002, 8, { rx: Math.PI / 2 });
+    // Folded temples lie behind the lenses
+    frame.box(gold, s * 0.004, centre.y - 0.003 - (s > 0 ? 0.004 : 0), centre.z - 0.002, 0.1, 0.0016, 0.0016, { rz: s * 0.04 });
+  }
+  frame.box(gold, 0, centre.y + 0.0015, centre.z - 0.0088, 0.016, 0.0016, 0.0016);
+  frame.box(gold, 0, centre.y - 0.0075, centre.z - 0.0094, 0.012, 0.0014, 0.0014);
+  // The arm that holds them: over the binding and down inside
+  frame.box(0x2a2320, 0, centre.y + 0.006, centre.z - 0.003, 0.0032, 0.042, 0.0026, { rx: -0.1 });
+}
+
+/** Curb chain lying on the collarbones. */
+function heroChain(pb: PartBuilder): void {
+  const loop: THREE.Vector3[] = [];
+  for (let i = 0; i < 90; i++) {
+    const a = (i / 90 - 0.5) * 2;
+    const k = 1 - (1 - Math.abs(a)) ** 1.25;
+    const u = 0.5 + Math.sign(a) * 0.5 * k;
+    loop.push(trunkSurface(u, trunkUv(0, 0.47 + 0.112 * (1 - (1 - Math.abs(a)) ** 2.3)).v, new THREE.Vector3(), 0.0078));
+  }
+  const curve = new THREE.CatmullRomCurve3(loop, true);
+  const links = Math.round(curve.getLength() / 0.0076);
+  const points = curve.getSpacedPoints(links);
+  for (let i = 0; i < links; i++) {
+    const p = points[i];
+    const q = points[i + 1];
+    const link = new THREE.TorusGeometry(0.0034, 0.00105, 5, 10);
+    link.scale(1.3, 0.8, 1);
+    const dir = q.clone().sub(p);
+    link.rotateX(i % 2 ? 0.75 : -0.75);
+    link.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize()));
+    pb.add(link, 0xdfe3e8, p.x, p.y, p.z);
+  }
+}
+
+/** Assembles every layer of the player character. Geometry belongs to the kit, materials to the library. */
+function buildHero(kit: EntityKit): HeroParts {
+  const { lib } = kit;
+  const skin = lib.heroSkin();
+  const tattoo = lib.heroTattoo();
+  const cargo = lib.heroCargo();
+  const gear = lib.painted(0.62, 0);
+  const metal = lib.chrome(0.2);
+  const own = (key: string, make: () => THREE.BufferGeometry): THREE.BufferGeometry => kit.geo(`hero:${key}`, make);
+  const parts = (key: string, fn: (pb: PartBuilder) => void): THREE.BufferGeometry => own(key, () => {
+    const pb = new PartBuilder();
+    fn(pb);
+    return pb.build();
+  });
+
+  /* trunk */
+  const lens = new PartBuilder();
+  const frame = new PartBuilder();
+  heroAviators(frame, lens);
+  const torso: Layer[] = [
+    { geo: own('trunk', () => surfaceGeometry(88, 84, (u, v, o) => trunkSurface(u, v, o), true, [3, 3])), mat: skin },
+    { geo: own('tank', () => surfaceGeometry(96, 72, (u, v, o) => trunkSurface(u, v, o, 0.0045, true), true)), mat: lib.heroTank() },
+    { geo: own('hips', () => limb({
+      y0: -0.085, y1: 0.088,
+      rx: [[-0.085, 0.05], [-0.06, 0.105], [-0.025, 0.155], [0.03, 0.161], [0.088, 0.1555]],
+      rz: [[-0.085, 0.035], [-0.06, 0.07], [-0.025, 0.104], [0.03, 0.116], [0.088, 0.115]],
+      swell: (a, y) => 0.0024 * Math.sin(a * 6 + y * 60) * bell(y, -0.02, 0.03)
+    }, 48, 16, [4, 1])), mat: cargo },
+    { geo: parts('belt', (pb) => {
+      const band = (color: number, y: number, h: number, grow: number): void => {
+        const g = new THREE.CylinderGeometry(1, 1, h, 48, 1, true);
+        g.scale(0.158 + grow, 1, 0.1175 + grow);
+        pb.add(g, color, 0, y, 0);
+      };
+      band(0x17181b, 0.064, 0.04, 0.002);
+      band(0x26282d, 0.064, 0.029, 0.0032);
+      const edge = new THREE.TorusGeometry(1, 0.016, 5, 48);
+      for (const y of [0.0445, 0.0835]) pb.add(edge.clone().scale(0.1595, 0.119, 0.11).rotateX(Math.PI / 2), 0x0f1012, 0, y, 0);
+      edge.dispose();
+      for (const a of [0.75, 1.55, 2.5, -0.75, -1.55, -2.5]) pb.box(0x6d6444, -Math.sin(a) * 0.1615, 0.064, -Math.cos(a) * 0.121, 0.013, 0.052, 0.006, { ry: a });
+      // Fly and hand-pocket seams
+      pb.box(0x6d6444, 0.012, 0.005, -0.1185, 0.0022, 0.075, 0.002);
+      for (const s of [-1, 1]) pb.box(THREAD, s * 0.115, 0.006, -0.0905, 0.0016, 0.07, 0.0016, { rz: -s * 0.5, ry: -s * 0.75 });
+    }), mat: gear },
+    { geo: parts('buckle', (pb) => {
+      const z = -0.1235;
+      const ring = new RoundedBoxGeometry(0.056, 0.043, 0.007, 3, 0.003);
+      pb.add(ring, 0xa9afb6, 0, 0.064, z);
+      pb.box(0x6b7178, 0, 0.064, z - 0.0036, 0.042, 0.028, 0.0015);
+      pb.cyl(0xcfd4d9, 0.009, 0.064, z - 0.0052, 0.0026, 0.0026, 0.03, 10, { rz: Math.PI / 2 });
+      for (const s of [-1, 1]) pb.cyl(0xcfd4d9, s * 0.0235, 0.064 + s * 0.016, z - 0.0038, 0.0019, 0.0019, 0.002, 8, { rx: Math.PI / 2 });
+    }), mat: lib.painted(0.36, 0.85) },
+    { geo: parts('chain', heroChain), mat: metal, cast: false },
+    { geo: own('aviator-frame', () => frame.build()), mat: metal, cast: false },
+    { geo: own('aviator-lens', () => lens.build()), mat: lib.aviatorLens(), cast: false }
+  ];
+
+  /* head */
+  const face = lib.heroFace();
+  const shell = (key: string, offset: number, cols: number, rows: number): THREE.BufferGeometry => own(key, () => surfaceGeometry(cols, rows, (u, v, o) => headSurface(u, v, o, offset), true));
+  const head: Layer[] = [
+    { geo: own('head', () => surfaceGeometry(132, 124, (u, v, o) => headSurface(u, v, o), true)), mat: face },
+    { geo: own('lids', buildHeroLids), mat: face },
+    { geo: own('eyes', buildHeroEyes), mat: lib.heroEye(), cast: false },
+    { geo: parts('lashes', (pb) => {
+      for (const s of [-1, 1]) for (const [tilt, r, tube] of [[-0.3, 0.01405, 0.0009], [0.27, 0.0139, 0.0004]] as const) {
+        const lash = new THREE.TorusGeometry(r, tube, 5, 22, Math.PI * 0.82);
+        lash.rotateZ(Math.PI * 0.09).rotateX(-Math.PI / 2 - tilt);
+        pb.add(lash, 0x1d130e, s * HEAD.eye.x, HEAD.cy, HEAD.eye.z);
+      }
+    }), mat: gear, cast: false }
+  ];
+  const ears: Layer = { geo: parts('ears', (pb) => {
+    for (const s of [-1, 1]) {
+      const at = (g: THREE.BufferGeometry, color: number, x: number, y: number, z: number): void => {
+        g.rotateY(s * 0.34).rotateX(0.16);
+        pb.add(g, color, s * x, HEAD.cy + y, z);
+      };
+      const blob = (x: number, y: number, z: number): THREE.BufferGeometry => new THREE.SphereGeometry(1, 20, 14).scale(x, y, z);
+      const rim = (r: number, tube: number, arc: number, turn: number): THREE.BufferGeometry => new THREE.TorusGeometry(r, tube, 8, 28, arc).rotateZ(turn).rotateY(-Math.PI / 2).scale(1, 1.3, 0.8);
+      at(blob(0.0062, 0.0295, 0.0178), 0xefd8ce, 0.0815, -0.008, 0.016);
+      at(rim(0.0212, 0.0034, Math.PI * 1.5, -Math.PI * 0.5), 0xffffff, 0.084, -0.0065, 0.0165);
+      at(rim(0.0118, 0.0027, Math.PI * 1.25, -Math.PI * 0.42), 0xf6e6de, 0.0866, -0.0065, 0.0155);
+      at(blob(0.0024, 0.0098, 0.0058), 0x8a6658, 0.0868, -0.0095, 0.0112);
+      at(blob(0.0056, 0.0078, 0.0078), 0xffffff, 0.0832, -0.033, 0.0115);
+      at(blob(0.0036, 0.0058, 0.0036), 0xfbeee8, 0.0845, -0.0115, 0.0028);
+    }
+  }), mat: lib.heroTintedSkin() };
+
+  const hair: Layer[] = [0, 1, 2, 3, 4].map((i) => ({ geo: shell(`crop:${i}`, 0.0011 + i * 0.00105, 84, 64), mat: lib.heroStubble(i), cast: false }));
+  hair.push(ears);
+
+  const mask: Layer[] = [
+    { geo: own('balaclava', () => surfaceGeometry(112, 100, (u, v, o) => headSurface(u, v, o, 0.0062, 0.2), true)), mat: lib.heroBalaclava() },
+    { geo: parts('balaclava-trim', (pb) => {
+      const rim: THREE.Vector3[] = [];
+      for (let i = 0; i < 64; i++) {
+        const { u, v } = eyeSlotRim(i / 64);
+        rim.push(headSurface(u, v, new THREE.Vector3(), 0.0066, 0.2));
+      }
+      pb.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 128, 0.0017, 7, true), 0x24262b, 0, 0, 0);
+      // Ribbed collar tucked round the neck, with a rolled hem
+      const collar = limb({
+        y0: -0.004, y1: 0.09,
+        rx: [[-0.004, 0.0865], [0.018, 0.0795], [0.05, 0.0755], [0.09, 0.072]],
+        rz: [[-0.004, 0.083], [0.018, 0.08], [0.05, 0.078], [0.09, 0.075]],
+        swell: (a, y) => 0.0013 * Math.sin(a * 44) + 0.002 * Math.sin(y * 120 + Math.cos(a) * 2)
+      }, 132, 18);
+      pb.add(collar, 0x131417, 0, 0, 0.012);
+      pb.add(new THREE.TorusGeometry(0.0865, 0.0036, 7, 44).scale(1, 0.96, 1), 0x1c1d21, 0, -0.003, 0.012, { rx: Math.PI / 2 });
+    }), mat: lib.cloth() }
+  ];
+
+  /* limbs */
+  const upper = (side: number): Layer[] => [{ geo: own(`upper:${side}`, () => heroUpperArm(side)), mat: side < 0 ? tattoo : skin }];
+  const fore = (side: number): Layer[] => {
+    const layers: Layer[] = [
+      { geo: own('fore', () => limb(FOREARM, 32, 30)), mat: skin },
+      { geo: parts(`hand:${side}`, (pb) => heroHand(pb, side)), mat: skin }
+    ];
+    if (side < 0) layers.push({ geo: parts('watch', (pb) => heroWatch(pb, -0.184, side)), mat: lib.painted(0.34, 0.35) });
+    return layers;
+  };
+  const thigh = (side: number): Layer[] => [
+    { geo: own('thigh', heroThigh), mat: cargo },
+    { geo: own(`pocket:${side}`, () => {
+      const pieces = heroPocket(side);
+      const merged = mergeGeometries(pieces, false);
+      pieces.forEach((g) => g.dispose());
+      return merged;
+    }), mat: cargo },
+    { geo: parts(`pocket-trim:${side}`, (pb) => {
+      // Twin-needle stitching, snaps, and the outseam
+      const x = side * 0.104;
+      for (const y of [-0.1965, -0.2015]) pb.box(THREAD, x - side * 0.0005, y, 0.004, 0.0012, 0.0011, 0.126, { rz: side * 0.1 });
+      for (const z of [-0.048, 0.056]) {
+        pb.box(THREAD, side * 0.0935, -0.252, z, 0.0012, 0.1, 0.0011, { rz: side * 0.05 });
+        pb.cyl(0x2b2a24, x, -0.187, z * 0.72, 0.0052, 0.0052, 0.003, 12, { rz: Math.PI / 2 });
+      }
+      pb.box(0x6d6444, side * 0.0885, -0.05, 0.004, 0.002, 0.2, 0.003);
+    }), mat: gear, cast: false }
+  ];
+  const shin: Layer[] = [{ geo: own('shin', heroShin), mat: cargo }, { geo: parts('boot', heroBoot), mat: lib.painted(0.55, 0) }];
+  return {
+    torso, head, hair, mask,
+    upperArm: [upper(-1), upper(1)], foreArm: [fore(-1), fore(1)], thigh: [thigh(-1), thigh(1)], shin: [shin, shin], shoulder: 0.2, neck: 0.55
+  };
+}
+
+/** Eyelids: two half-shells whose edges cross at the corners, leaving an almond open between them. */
+function buildHeroLids(): THREE.BufferGeometry {
+  const pieces: THREE.BufferGeometry[] = [];
+  for (const s of [-1, 1]) for (const [upper, tilt, r] of [[true, -0.3, 0.01385], [false, 0.27, 0.01365]] as const) {
+    const g = new THREE.SphereGeometry(r, 26, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    if (!upper) g.rotateX(Math.PI);
+    g.rotateX(-tilt);
+    g.scale(1.1, 1, 1);
+    g.translate(s * HEAD.eye.x, HEAD.cy, HEAD.eye.z);
+    // Borrow the painted skin right behind each point
+    const pos = g.getAttribute('position');
+    const uv = g.getAttribute('uv');
+    for (let i = 0; i < pos.count; i++) {
+      const p = faceUv(pos.getX(i), pos.getY(i) - HEAD.cy + (upper ? 0.002 : -0.003));
+      uv.setXY(i, p.u, p.v);
+    }
+    pieces.push(g);
+  }
+  const merged = mergeGeometries(pieces, false);
+  pieces.forEach((g) => g.dispose());
+  return merged;
+}
+
+function buildHeroEyes(): THREE.BufferGeometry {
+  const pieces = [-1, 1].map((s) => {
+    const g = new THREE.SphereGeometry(HEAD.eye.r, 28, 20);
+    const pos = g.getAttribute('position');
+    const uv = g.getAttribute('uv');
+    for (let i = 0; i < pos.count; i++) uv.setXY(i, 0.5 - pos.getX(i) / HEAD.eye.r / 2, 0.5 + pos.getY(i) / HEAD.eye.r / 2);
+    // Eyes converge a touch, the way a stare does
+    return g.rotateY(s * 0.05).translate(s * HEAD.eye.x, HEAD.cy, HEAD.eye.z);
+  });
+  const merged = mergeGeometries(pieces, false);
+  pieces.forEach((g) => g.dispose());
+  return merged;
+}
+
+/** Hangs layers on a joint and returns their meshes. */
+function dress(joint: THREE.Object3D, layers: readonly Layer[]): THREE.Mesh[] {
+  return layers.map(({ geo, mat, cast = true }) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.castShadow = cast;
+    m.receiveShadow = true;
+    joint.add(m);
+    return m;
+  });
+}
+
 /** Lift of the contact decals over the floor: clears the thickest carpet in the casino. */
 const DECAL_Y = 0.034;
 
@@ -157,7 +638,6 @@ class HumanRig {
   readonly kneeL = new THREE.Group();
   readonly kneeR = new THREE.Group();
   readonly hand = new THREE.Group();
-  readonly headMesh: THREE.Mesh;
   private readonly meshes: THREE.Mesh[] = [];
   private casting = true;
   private phase = Math.random() * 6;
@@ -169,28 +649,25 @@ class HumanRig {
   private readonly contact: THREE.Mesh;
   private support = 0;
 
-  constructor(kit: EntityKit, geo: HumanGeometry, mat: THREE.Material) {
-    const mesh = (g: THREE.BufferGeometry): THREE.Mesh => {
-      const m = new THREE.Mesh(g, mat);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      this.meshes.push(m);
-      return m;
+  constructor(kit: EntityKit, parts: RigParts) {
+    const hang = (joint: THREE.Object3D, layers: readonly Layer[]): void => {
+      this.meshes.push(...dress(joint, layers).filter((m) => m.castShadow));
     };
     this.contact = kit.contact('blob', 1.1, 1.1, 0.82);
     this.root.add(this.body, this.contact);
     this.body.add(this.hips);
     this.hips.position.y = HIP_Y;
-    this.hips.add(mesh(geo.torso), this.head, this.shoulderL, this.shoulderR);
-    this.head.position.y = 0.57;
-    this.headMesh = mesh(geo.head);
-    this.head.add(this.headMesh);
+    hang(this.hips, parts.torso);
+    this.hips.add(this.head, this.shoulderL, this.shoulderR);
+    this.head.position.y = parts.neck;
+    hang(this.head, parts.head);
     for (const [s, shoulder, elbow] of [[-1, this.shoulderL, this.elbowL], [1, this.shoulderR, this.elbowR]] as const) {
-      shoulder.position.set(s * 0.238, SHOULDER_Y - 0.02, 0);
+      shoulder.position.set(s * parts.shoulder, SHOULDER_Y - 0.02, 0);
       shoulder.rotation.order = 'YXZ';
       elbow.position.y = -UPPER_ARM;
-      shoulder.add(mesh(geo.upperArm), elbow);
-      elbow.add(mesh(geo.foreArm));
+      hang(shoulder, parts.upperArm[s < 0 ? 0 : 1]);
+      shoulder.add(elbow);
+      hang(elbow, parts.foreArm[s < 0 ? 0 : 1]);
     }
     this.elbowR.add(this.hand);
     this.hand.position.y = -0.25;
@@ -198,8 +675,9 @@ class HumanRig {
     for (const [s, leg, knee] of [[-1, this.legL, this.kneeL], [1, this.legR, this.kneeR]] as const) {
       leg.position.set(s * 0.1, HIP_Y - 0.02, 0);
       knee.position.y = -THIGH;
-      leg.add(mesh(geo.thigh), knee);
-      knee.add(mesh(geo.shin));
+      hang(leg, parts.thigh[s < 0 ? 0 : 1]);
+      leg.add(knee);
+      hang(knee, parts.shin[s < 0 ? 0 : 1]);
       this.body.add(leg);
     }
   }
@@ -323,26 +801,6 @@ const muzzleOffset = (weapon: WeaponId, suppressed: boolean): number => MUZZLE_Z
 
 const SKINS = [0xf0c09a, 0xd99c70, 0xa96f48, 0x7a4c32, 0xe8b084];
 const HAIRS = [0x2a1c14, 0x5c3a20, 0xc79a4e, 0x111111, 0x8d3b22, 0x9a9490];
-
-const PLAYER_LOOK: HumanLook = {
-  key: 'player',
-  skin: 0xd9a27a,
-  hair: 0x2b1d15,
-  top: 0x3a2b27,
-  under: 0xb23a2e,
-  sleeve: 0x3a2b27,
-  pants: 0x35506f,
-  shoes: 0xc93b2e,
-  dressTorso: (pb) => {
-    // Worn leather jacket: open lapels, collar and zip hardware
-    for (const s of [-1, 1]) {
-      pb.box(0x4a3731, s * 0.095, 0.37, -0.152, 0.075, 0.36, 0.034, { rz: s * 0.12, ry: s * 0.25 });
-      pb.box(0x1f1714, s * 0.12, 0.19, -0.142, 0.09, 0.012, 0.03);
-      pb.box(0x4a3731, s * 0.06, 0.585, -0.03, 0.075, 0.07, 0.13, { rz: s * 0.4 });
-    }
-    pb.box(0xd8b25a, 0, 0.075, -0.112, 0.05, 0.038, 0.012);
-  }
-};
 
 const COP_LOOK = (v: number): HumanLook => ({
   key: `police:${v % 3}`,
@@ -663,7 +1121,7 @@ function buildPlates(style: CarStyle): THREE.BufferGeometry {
 const PLATES = ['7KRB·204', '3LTY·881', '9GPM·777', '5BAY·016', '8DSK·452', '2NEN·309'];
 function plateMaterial(lib: MaterialLibrary, id: string, police: boolean): THREE.MeshStandardMaterial {
   const hash = [...id].reduce((h, c) => (h * 33 + c.charCodeAt(0)) >>> 0, 5);
-  const text = police ? `LBPD·${10 + (hash % 6)}` : PLATES[hash % PLATES.length];
+  const text = police ? `PBPD·${10 + (hash % 6)}` : PLATES[hash % PLATES.length];
   return lib.canvas(`plate:${text}`, 512, 174, (ctx, w, h) => {
     const g = ctx.createLinearGradient(0, 0, 0, h);
     g.addColorStop(0, police ? '#dfe6f4' : '#fbe3b4');
@@ -676,7 +1134,7 @@ function plateMaterial(lib: MaterialLibrary, id: string, police: boolean): THREE
     ctx.textAlign = 'center';
     ctx.fillStyle = '#b8352c';
     ctx.font = 'italic 700 30px Georgia, serif';
-    ctx.fillText('Looty Bay', w / 2, 40);
+    ctx.fillText('Palm Bay', w / 2, 40);
     // Embossed characters: a light edge up-left of a dark face
     ctx.font = '900 96px "Arial Narrow", "Arial Black", Arial, sans-serif';
     for (const [o, c] of [[-3, 'rgba(255,255,255,0.9)'], [3, 'rgba(0,0,0,0.28)'], [0, '#1d3a5f']] as const) {
@@ -1168,36 +1626,32 @@ function buildCaliper(sport: boolean): THREE.BufferGeometry {
 class DriverBust {
   readonly root = new THREE.Group();
   private readonly head = new THREE.Group();
-  private readonly mask?: THREE.Mesh;
-  private readonly hair?: THREE.Mesh;
+  private readonly mask: THREE.Mesh[] = [];
+  private readonly hair: THREE.Mesh[] = [];
 
-  constructor(kit: EntityKit, look: HumanLook, player: boolean) {
-    const mat = kit.lib.painted(0.78, 0);
-    const geo = kit.human(look, !player);
-    const mesh = (g: THREE.BufferGeometry): THREE.Mesh => {
-      const m = new THREE.Mesh(g, mat);
-      m.castShadow = true;
-      return m;
-    };
+  /** `look` is null for the player. */
+  constructor(kit: EntityKit, look: HumanLook | null) {
+    const hero = look ? null : kit.hero();
+    const parts = hero ?? plainParts(kit.human(look!), kit.lib.painted(0.78, 0));
     this.root.scale.setScalar(0.9);
-    this.root.add(mesh(geo.torso), this.head);
+    dress(this.root, parts.torso);
+    this.root.add(this.head);
     this.head.position.y = 0.55;
-    this.head.add(mesh(geo.head));
-    if (player) {
-      this.mask = mesh(kit.mask());
-      this.mask.material = kit.lib.cloth();
-      this.hair = mesh(kit.playerHair());
-      this.head.add(this.mask, this.hair);
+    dress(this.head, parts.head);
+    if (hero) {
+      this.mask = dress(this.head, hero.mask);
+      this.hair = dress(this.head, hero.hair);
     }
-    for (const s of [-1, 1]) {
+    for (const [i, s] of [-1, 1].entries()) {
       const shoulder = new THREE.Group();
-      shoulder.position.set(s * 0.226, SHOULDER_Y - 0.02, 0);
+      shoulder.position.set(s * (parts.shoulder - 0.012), SHOULDER_Y - 0.02, 0);
       shoulder.rotation.set(1.42, 0, -s * 0.16);
       const elbow = new THREE.Group();
       elbow.position.y = -UPPER_ARM;
       elbow.rotation.x = 0.3;
-      elbow.add(mesh(geo.foreArm));
-      shoulder.add(mesh(geo.upperArm), elbow);
+      dress(elbow, parts.foreArm[i]);
+      dress(shoulder, parts.upperArm[i]);
+      shoulder.add(elbow);
       this.root.add(shoulder);
     }
   }
@@ -1205,8 +1659,8 @@ class DriverBust {
   update(steer: number, masked: boolean, dt: number): void {
     this.head.rotation.y = damp(this.head.rotation.y, -steer * 0.9, 8, dt);
     this.root.rotation.z = damp(this.root.rotation.z, steer * 0.12, 6, dt);
-    if (this.mask) this.mask.visible = masked;
-    if (this.hair) this.hair.visible = !masked;
+    for (const m of this.mask) m.visible = masked;
+    for (const m of this.hair) m.visible = !masked;
   }
 }
 
@@ -1350,7 +1804,7 @@ class VehicleView {
     let bust = this.drivers[slot];
     if (!bust) {
       if (!visible) return;
-      bust = new DriverBust(this.kit, slot === 'player' ? PLAYER_LOOK : v.kind === 'civilian' ? CIV_LOOK(Math.floor(this.phase * 40)) : COP_LOOK(Math.floor(this.phase * 3)), slot === 'player');
+      bust = new DriverBust(this.kit, slot === 'player' ? null : v.kind === 'civilian' ? CIV_LOOK(Math.floor(this.phase * 40)) : COP_LOOK(Math.floor(this.phase * 3)));
       bust.root.position.set(SEAT_X, this.seatY(), 0.3);
       this.drivers[slot] = bust;
       this.chassis.add(bust.root);
@@ -1432,13 +1886,14 @@ class EntityKit {
   private readonly humans = new Map<string, HumanGeometry>();
   private readonly geos = new Map<string, THREE.BufferGeometry>();
   private readonly vehicles = new Map<CarStyle, VehicleGeometry>();
+  private heroParts: HeroParts | null = null;
 
   constructor(readonly lib: MaterialLibrary) {}
 
-  human(look: HumanLook, withHair = true): HumanGeometry {
+  human(look: HumanLook): HumanGeometry {
     let g = this.humans.get(look.key);
     if (!g) {
-      g = buildHumanGeometry(look, withHair);
+      g = buildHumanGeometry(look);
       this.humans.set(look.key, g);
     }
     return g;
@@ -1473,12 +1928,10 @@ class EntityKit {
 
   wheel = (kind: WheelKind): THREE.BufferGeometry => this.geo(`wheel:${kind}`, () => (kind === 'steel' ? buildSteelWheel() : buildAlloyWheel(kind)));
   suppressor = (): THREE.BufferGeometry => this.geo('suppressor', buildSuppressor);
-  mask = (): THREE.BufferGeometry => this.geo('ski-mask', buildSkiMask);
-  playerHair = (): THREE.BufferGeometry => this.geo('player-hair', () => {
-    const pb = new PartBuilder();
-    buildHair(pb, PLAYER_LOOK);
-    return pb.build();
-  });
+  /** The protagonist, built once and shared by the walking figure and the man at the wheel. */
+  hero(): HeroParts {
+    return (this.heroParts ??= buildHero(this));
+  }
   weapon = (id: GunId): THREE.BufferGeometry => this.geo(id, { pistol: buildPistol, smg: buildSmg, shotgun: buildShotgun, rifle: buildRifle }[id]);
 
   /** Whole figure welded into one mesh, mid-stride, for people too far off to see their legs move. */
@@ -1505,6 +1958,7 @@ class EntityKit {
     for (const v of this.vehicles.values()) Object.values(v).forEach((g: THREE.BufferGeometry | undefined) => g?.dispose());
     this.humans.clear();
     this.geos.clear();
+    this.heroParts = null;
     this.vehicles.clear();
   }
 }
@@ -1513,47 +1967,10 @@ class EntityKit {
 /* Player                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Knitted ski mask sized to the shared head. */
-function buildSkiMask(): THREE.BufferGeometry {
-  const pb = new PartBuilder();
-  const black = 0x111215;
-  pb.sphere(black, 0, 0.186, 0.004, 0.137, 0.93, 1.13, 1, 36);
-  pb.sphere(black, 0, 0.115, -0.03, 0.092, 0.98, 0.82, 1, 26);
-  pb.cyl(black, 0, 0.035, 0.004, 0.072, 0.084, 0.12, 28);
-  pb.sphere(black, 0, 0.158, -0.124, 0.036, 0.85, 1.1, 0.9, 18);
-  // Eye slots sit proud of the knit so they read from a distance, each bound with a stitched rim
-  for (const s of [-1, 1]) {
-    pb.sphere(0xe2ac84, s * 0.045, 0.198, -0.113, 0.031, 1.15, 0.72, 0.62, 18);
-    pb.sphere(0xffffff, s * 0.045, 0.198, -0.125, 0.017, 1.15, 0.8, 0.6, 14);
-    pb.sphere(0x15100d, s * 0.045, 0.198, -0.135, 0.009, 1, 1, 0.6, 12);
-    const rim = new THREE.TorusGeometry(0.0315, 0.0042, 8, 28);
-    rim.scale(1.13, 0.74, 1);
-    pb.add(rim, 0x2c2f35, s * 0.045, 0.198, -0.1225, { ry: -s * 0.32 });
-  }
-  pb.box(0x74312c, 0, 0.112, -0.118, 0.05, 0.014, 0.014);
-  const lip = new THREE.TorusGeometry(0.031, 0.0036, 8, 26);
-  lip.scale(1.05, 0.42, 1);
-  pb.add(lip, 0x2c2f35, 0, 0.112, -0.1225);
-  // Crown ribs, a flat-felled seam from brow to nape, ribbed neck and rolled hem
-  for (let i = 0; i < 5; i++) {
-    const y = 0.24 + i * 0.0175;
-    const r = 0.137 * Math.sqrt(Math.max(0, 1 - ((y - 0.186) / (0.137 * 1.13)) ** 2));
-    const ring = new THREE.TorusGeometry(r + 0.0008, 0.0026, 6, 40);
-    ring.scale(0.93, 1, 1);
-    pb.add(ring, 0x24262b, 0, y, 0.004, { rx: Math.PI / 2 });
-  }
-  const seam = new THREE.TorusGeometry(0.1375, 0.0026, 6, 44, Math.PI * 0.98);
-  seam.scale(1, 1.13, 1);
-  pb.add(seam, 0x2c2f35, 0, 0.186, 0.004, { ry: Math.PI / 2 });
-  for (let i = 0; i < 4; i++) pb.add(new THREE.TorusGeometry(0.0745 + i * 0.0026, 0.0034, 6, 32), 0x1d1f24, 0, 0.075 - i * 0.022, 0.004, { rx: Math.PI / 2 });
-  pb.add(new THREE.TorusGeometry(0.083, 0.0065, 8, 32), 0x1a1c20, 0, -0.022, 0.004, { rx: Math.PI / 2 });
-  return pb.build();
-}
-
 class PlayerView {
   readonly rig: HumanRig;
-  private readonly hair: THREE.Mesh;
-  private readonly mask: THREE.Mesh;
+  private readonly hair: THREE.Mesh[];
+  private readonly mask: THREE.Mesh[];
   private readonly bag: THREE.Group;
   private readonly guns = new Map<GunId, THREE.Mesh>();
   private readonly suppressor: THREE.Mesh;
@@ -1566,13 +1983,15 @@ class PlayerView {
   /** How far the body has stepped up to the table, 0..1. */
   private stepIn = 0;
   private readonly spot = new THREE.Vector3();
+  private readonly lift = new THREE.Vector3();
+  /** 0..1, how far he leans left for the first stop button. */
+  private reachOver = 0;
 
   constructor(kit: EntityKit) {
-    const mat = kit.lib.painted(0.78, 0);
-    this.rig = new HumanRig(kit, kit.human(PLAYER_LOOK, false), mat);
-    this.hair = new THREE.Mesh(kit.playerHair(), mat);
-    this.mask = new THREE.Mesh(kit.mask(), kit.lib.cloth());
-    this.rig.head.add(this.hair, this.mask);
+    const hero = kit.hero();
+    this.rig = new HumanRig(kit, hero);
+    this.hair = dress(this.rig.head, hero.hair);
+    this.mask = dress(this.rig.head, hero.mask);
 
     this.bag = new THREE.Group();
     this.bag.position.set(0, 0.32, 0.17);
@@ -1598,7 +2017,7 @@ class PlayerView {
     }), kit.lib.cloth(0.9));
     this.bag.add(bagMesh);
     this.rig.hips.add(this.bag);
-    for (const m of [this.hair, this.mask, bagMesh]) m.castShadow = true;
+    bagMesh.castShadow = true;
 
     const gunMat = kit.lib.painted(0.4, 0.5);
     for (const id of GUNS) {
@@ -1622,7 +2041,55 @@ class PlayerView {
   }
 
   /** Table manners: pull the lever, push chips forward, cheer or shrug. Overrides arms, hips and head. */
+  /** At the pachislot both hands stay on the machine: left on the start lever, right going from button to button. */
+  private playJuggler(p: PlayerState, c: CasinoState, t: number, dt: number): void {
+    const rig = this.rig;
+    const j = c.juggler;
+    this.act = c.playerAction;
+    this.stepIn = damp(this.stepIn, 1, 6, dt);
+    const k = this.stepIn;
+    const fx = -Math.sin(p.yaw);
+    const fz = -Math.cos(p.yaw);
+    const pull = clamp01(j.leverPull);
+    const pressed = j.buttonPress.findIndex((b) => b > 0.05);
+    const next = j.reelSpinning.indexOf(true);
+    const i = pressed >= 0 ? pressed : next >= 0 ? next : 2;
+    const pulling = c.playerAction === 'pull_lever' || pull > 0.02;
+    // On the stool, right of centre so all three reels stay in view; he leans across for the lever and the far buttons
+    this.reachOver = damp(this.reachOver, pulling ? 1 : pressed >= 0 ? (2 - pressed) / 2 : 0, 18, dt);
+    const side = (0.3 - 0.22 * this.reachOver) * k;
+    const ahead = 0.62 * k;
+    rig.root.position.x += fx * ahead - fz * side;
+    rig.root.position.z += fz * ahead + fx * side;
+    rig.hips.position.y = HIP_Y - 0.19 * k;
+    rig.hips.rotation.set(-(0.27 + pull * 0.06) * k, 0.16 * this.reachOver * k, (0.07 + 0.1 * this.reachOver) * k);
+    for (const [s, leg, knee] of [[-1, rig.legL, rig.kneeL], [1, rig.legR, rig.kneeR]] as const) {
+      leg.position.y = HIP_Y - 0.02 - 0.19 * k;
+      leg.rotation.x = 1.06 * k;
+      leg.rotation.z = s * 0.16 * k;
+      knee.rotation.x = -1.16 * k;
+    }
+    rig.head.rotation.set(0.12 * k, 0.12 * k, 0);
+    if (c.playerAction === 'celebrate') {
+      const beat = Math.sin(t * 13);
+      rig.poseArm(rig.shoulderR, rig.elbowR, 2.55 + beat * 0.3, 0, 0.22, 0.75 - beat * 0.55, dt, 24);
+      rig.reach('L', jugglerLeverKnob(0, this.spot), dt, 18);
+      rig.head.rotation.x = 0.1;
+      return;
+    }
+    // The palm takes the ball and rides it down; between games it waits on the edge of the deck
+    if (pulling) rig.reach('L', jugglerLeverKnob(pull, this.spot).add(this.lift.set(0.01, 0.03 * (1 - pull), 0)), dt, 40);
+    else rig.reach('L', jugglerStopButton(0, 0, this.spot).add(this.lift.set(0.02, 0.1, 0.02)), dt, 14);
+    const depth = pressed >= 0 ? clamp01(j.buttonPress[pressed]) : 0;
+    jugglerStopButton(i, depth, this.spot).x += pressed >= 0 ? 0.015 : next >= 0 ? 0.06 : 0.11;
+    rig.reach('R', this.spot, dt, pressed >= 0 ? 44 : 20);
+  }
+
   private gamble(p: PlayerState, c: CasinoState, t: number, dt: number): void {
+    if (c.activeGame === 'juggler') {
+      this.playJuggler(p, c, t, dt);
+      return;
+    }
     const rig = this.rig;
     if (c.playerAction !== this.act) {
       this.act = c.playerAction;
@@ -1686,8 +2153,8 @@ class PlayerView {
     this.rig.root.visible = visible;
     this.rig.head.rotation.y = this.rig.head.rotation.z = 0;
     const swing = this.rig.locomote(p.pos.x, p.pos.y, p.pos.z, p.yaw, p.moveSpeedRatio, p.isCrouching, !p.grounded, dt);
-    this.mask.visible = p.isMasked;
-    this.hair.visible = !p.isMasked;
+    for (const m of this.mask) m.visible = p.isMasked;
+    for (const m of this.hair) m.visible = !p.isMasked;
     this.recoil = damp(this.recoil, 0, 16, dt);
 
     const armed = p.equippedWeapon !== 'none';
@@ -1711,6 +2178,7 @@ class PlayerView {
     } else {
       this.rig.relaxArms(swing, dt, Math.sin(t * 1.6) * 0.015);
     }
+    if (!casino || casino.activeGame !== 'juggler') this.rig.legL.rotation.z = this.rig.legR.rotation.z = 0;
     if (!casino) {
       this.act = 'idle';
       this.stepIn = 0;
@@ -1747,31 +2215,55 @@ class ViewModel {
 
   constructor(kit: EntityKit) {
     const gunMat = kit.lib.painted(0.36, 0.55);
-    const armMat = kit.lib.cloth(0.88);
+    const skin = kit.lib.heroSkin();
+    const geo = (key: string, fn: (pb: PartBuilder) => void): THREE.BufferGeometry => kit.geo(key, () => {
+      const pb = new PartBuilder();
+      fn(pb);
+      return pb.build();
+    });
+    // The same forearms the street sees, upside down in the frame: wrist at the gun, elbow towards the lens
+    const fore = kit.geo('viewarm', () => limb({ ...FOREARM, y1: 0.46, rx: [...FOREARM.rx, [0.16, 0.05], [0.46, 0.062]], rz: [...FOREARM.rz, [0.16, 0.055], [0.46, 0.066]] }, 36, 60));
+    const watch = geo('viewwatch', (pb) => heroWatch(pb, -0.168, -1));
     const build = (id: GunId): THREE.Group => {
       const g = new THREE.Group();
-      const arms = new THREE.Mesh(kit.geo(`viewarms:${id}`, () => {
-        const pb = new PartBuilder();
-        const glove = 0x1b1c20;
-        const sleeve = 0x3a2b27;
-        pb.capsule(glove, 0.004, -0.045, 0.026, 0.035, 0.055, { rx: -0.25 });
-        pb.capsule(glove, -0.02, -0.03, -0.02, 0.012, 0.045, { rx: 1.4 });
-        // Forearms drop away from the hands toward the elbows, clear of the sight line
-        pb.capsule(sleeve, 0.07, -0.13, 0.23, 0.046, 0.36, { rx: 1.94, rz: -0.3 });
-        const [ly, lz] = HANDLING[id].hand;
-        pb.capsule(glove, -0.022, ly, lz, 0.037, 0.045, { rx: 0.4, rz: 0.7 });
-        pb.capsule(sleeve, -0.125, ly - 0.085, lz + 0.205, 0.046, 0.36, { rx: 1.94, rz: 0.42 });
-        // Fingers wrapped round grip and fore-end, moulded knuckles, wrist straps
-        for (let i = 0; i < 3; i++) pb.capsule(glove, -0.016, -0.036 - i * 0.021, -0.012 + i * 0.004, 0.0105, 0.034, { rz: Math.PI / 2 - 0.2 });
-        for (let i = 0; i < 4; i++) {
-          pb.capsule(glove, 0.012, ly + 0.012, lz - 0.034 + i * 0.022, 0.0105, 0.032, { rz: 0.9 });
-          pb.sphere(0x2b2d33, -0.052, ly + 0.012, lz - 0.034 + i * 0.022, 0.0095, 1, 0.8, 1, 10);
+      const [ly, lz] = HANDLING[id].hand;
+      const hands = new THREE.Mesh(geo(`viewhands:${id}`, (pb) => {
+        const c = 0xffffff;
+        // Firing hand: palm behind the grip, three fingers round it, index along the guard
+        pb.capsule(c, 0.006, -0.05, 0.03, 0.0315, 0.05, { rx: -0.25 });
+        pb.capsule(c, -0.02, -0.03, -0.02, 0.0098, 0.045, { rx: 1.4 });
+        pb.capsule(c, 0.014, -0.022, 0.012, 0.0115, 0.042, { rx: 1.1, rz: 0.25 });
+        for (let i = 0; i < 3; i++) {
+          pb.capsule(c, -0.014, -0.038 - i * 0.0205, -0.012 + i * 0.004, 0.0098, 0.032, { rz: Math.PI / 2 - 0.2 });
+          pb.sphere(c, 0.007, -0.04 - i * 0.0205, -0.013 + i * 0.004, 0.0104, 1, 1, 1, 10);
         }
-        pb.cyl(0x2b2d33, 0.028, -0.074, 0.078, 0.047, 0.048, 0.028, 20, { rx: 1.94, rz: -0.3 });
-        pb.cyl(0x2b2d33, -0.066, ly - 0.032, lz + 0.052, 0.047, 0.048, 0.028, 20, { rx: 1.94, rz: 0.42 });
-        return pb.build();
-      }), armMat);
-      g.add(new THREE.Mesh(kit.weapon(id), gunMat), arms);
+        // Support hand under the fore-end
+        pb.capsule(c, -0.022, ly - 0.002, lz, 0.033, 0.044, { rx: 0.4, rz: 0.7 });
+        for (let i = 0; i < 4; i++) {
+          pb.capsule(c, 0.012, ly + 0.012, lz - 0.034 + i * 0.0215, 0.0096, 0.03, { rz: 0.9 });
+          pb.capsule(c, 0.0245, ly + 0.03, lz - 0.034 + i * 0.0215, 0.0088, 0.014, { rz: 0.15 });
+          pb.sphere(c, -0.05, ly + 0.012, lz - 0.034 + i * 0.0215, 0.0092, 1, 0.8, 1, 10);
+        }
+        pb.capsule(c, -0.04, ly + 0.03, lz - 0.014, 0.0108, 0.034, { rx: 1.25, rz: 0.1 });
+      }), skin);
+      const nails = new THREE.Mesh(geo(`viewnails:${id}`, (pb) => {
+        for (let i = 0; i < 4; i++) pb.sphere(0xe9c3ac, 0.0295, ly + 0.041, lz - 0.034 + i * 0.0215, 0.0062, 0.55, 1, 0.9, 10);
+        pb.sphere(0xe9c3ac, -0.0445, ly + 0.0415, lz - 0.036, 0.0072, 0.8, 0.4, 1.1, 10);
+      }), kit.lib.painted(0.4, 0));
+      // Each limb points from its hand down and back to the elbow
+      const arm = (side: number, x: number, y: number, z: number, rz: number): THREE.Group => {
+        const a = new THREE.Group();
+        a.rotation.set(1.94, 0, rz);
+        a.position.set(x, y, z);
+        const turn = new THREE.Group();
+        // Back of the wrist up, where a watch is read
+        turn.rotation.y = side < 0 ? -1.15 : 1.2;
+        turn.add(new THREE.Mesh(fore, skin));
+        if (side < 0) turn.add(new THREE.Mesh(watch, kit.lib.painted(0.34, 0.35)));
+        a.add(turn);
+        return a;
+      };
+      g.add(new THREE.Mesh(kit.weapon(id), gunMat), hands, nails, arm(1, 0.07, -0.13, 0.23, -0.3), arm(-1, -0.125, ly - 0.085, lz + 0.205, 0.42));
       return g;
     };
     for (const id of GUNS) {
@@ -1869,7 +2361,7 @@ class NpcView {
   private readonly spot = new THREE.Vector3();
 
   constructor(n: NpcState, private readonly kit: EntityKit) {
-    this.rig = new HumanRig(kit, kit.human(lookFor(n)), kit.lib.painted(0.78, 0));
+    this.rig = new HumanRig(kit, plainParts(kit.human(lookFor(n)), kit.lib.painted(0.78, 0)));
     this.far = new THREE.Mesh(undefined, kit.lib.painted(0.78, 0));
     this.far.visible = false;
     this.rig.root.add(this.far);
