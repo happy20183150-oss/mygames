@@ -234,6 +234,6 @@ export const GAMES = [
     accent: '#38e8b0',
     accent2: '#ffd166',
     backPos: 'bottom-left',
-    thumb: { width: 1280, height: 800, waitMs: 1400 },
+    thumb: { width: 1280, height: 800, waitMs: 2000 },
   },
 ];

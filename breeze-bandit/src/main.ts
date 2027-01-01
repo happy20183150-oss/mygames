@@ -1,7 +1,15 @@
 import { createSoundEngine } from './audio/soundEngine';
 import { createGameSimulation } from './simulation/gameSimulation';
-import type { GamePhase, HudCallbacks, InputState } from './types/contracts';
+import type { GameEvent, GamePhase, GameSettings, GameSnapshot, HudCallbacks, InputState, MapId } from './types/contracts';
 import { createHudController } from './ui/hudController';
+import {
+  createLoadingScreen,
+  loadingForContinue,
+  loadingForMap,
+  loadingForQuality,
+  nextPaint,
+  type LoadingPreset
+} from './ui/loadingScreen';
 import { createWorldRenderer } from './visuals/worldRenderer';
 
 const BASE_MOUSE_SENSITIVITY = 0.0016;
@@ -25,10 +33,17 @@ if (!viewport || !hudRoot) {
   throw new Error('Missing #viewport or #hud-root container in index.html');
 }
 
-const sim = createGameSimulation();
-const renderer = createWorldRenderer(viewport);
-const sound = createSoundEngine();
-sound.setVolume(sim.getSettings().masterVolume);
+const loading = createLoadingScreen();
+let sim!: ReturnType<typeof createGameSimulation>;
+let renderer!: ReturnType<typeof createWorldRenderer>;
+let sound!: ReturnType<typeof createSoundEngine>;
+let hud!: ReturnType<typeof createHudController>;
+let initialized = false;
+let listenersAttached = false;
+let disposed = false;
+let transitioning = false;
+let transitionToken = 0;
+let renderedMap: MapId = 'home';
 
 const heldKeys = new Set<string>();
 let mouseLeftHeld = false;
@@ -48,9 +63,13 @@ let pendingReloadPressed = false;
 let pendingFirstPersonTogglePressed = false;
 let pendingWeaponSlotPressed: 1 | 2 | 3 | 4 | null = null;
 let suppressPointerLockPause = false;
-let prevPhase: GamePhase = sim.getPhase();
+let prevPhase: GamePhase = 'title';
 let rafId = 0;
 let lastTime = performance.now();
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 function clearHeldInputs(): void {
   heldKeys.clear();
@@ -221,18 +240,156 @@ function buildInput(dt: number, phase: GamePhase): InputState {
   return input;
 }
 
+async function runMapTransition(
+  snapshot: GameSnapshot,
+  events: GameEvent[],
+  customPreset?: LoadingPreset
+): Promise<void> {
+  const token = ++transitionToken;
+  transitioning = true;
+  clearHeldInputs();
+
+  if (snapshot.phase !== 'playing') {
+    releaseLockWithoutPause();
+  }
+
+  const preset = customPreset ?? loadingForMap(snapshot.currentMap);
+  loading.show({ ...preset, progress: 22 });
+  await nextPaint(2);
+  if (disposed || token !== transitionToken) return;
+
+  try {
+    loading.setProgress(
+      60,
+      snapshot.currentMap === 'city'
+        ? '建物・住民・パトロール車両を配置しています…'
+        : 'シーンとライティングを準備しています…'
+    );
+    await nextPaint(1);
+    if (disposed || token !== transitionToken) return;
+
+    renderer.update(snapshot, events, 0);
+    loading.setProgress(88, 'シェーダーと影を最適化しています…');
+    await nextPaint(1);
+    if (disposed || token !== transitionToken) return;
+
+    renderer.update(snapshot, [], 0);
+    hud.update(snapshot, events, sound.isMuted());
+    sound.update(snapshot, events, 0);
+    renderedMap = snapshot.currentMap;
+    prevPhase = snapshot.phase;
+    loading.setProgress(100, '準備完了！');
+    await delay(140);
+  } finally {
+    if (!disposed && token === transitionToken) {
+      loading.hide();
+      lastTime = performance.now();
+      transitioning = false;
+    }
+  }
+}
+
+async function runContinueTransition(): Promise<void> {
+  const token = ++transitionToken;
+  transitioning = true;
+  loading.show({ ...loadingForContinue(), progress: 20 });
+  await nextPaint(2);
+  if (disposed || token !== transitionToken) return;
+
+  try {
+    sim.continueGame();
+    const snapshot = sim.getSnapshot();
+    if (snapshot.phase !== 'playing') {
+      releaseLockWithoutPause();
+    }
+
+    loading.setProgress(
+      60,
+      snapshot.currentMap === 'city'
+        ? '建物・住民・パトロール車両を配置しています…'
+        : loadingForMap(snapshot.currentMap, true).message
+    );
+    await nextPaint(1);
+    if (disposed || token !== transitionToken) return;
+
+    renderer.update(snapshot, [], 0);
+    loading.setProgress(88, 'シェーダーと影を最適化しています…');
+    await nextPaint(1);
+    if (disposed || token !== transitionToken) return;
+
+    renderer.update(snapshot, [], 0);
+    hud.update(snapshot, [], sound.isMuted());
+    sound.update(snapshot, [], 0);
+    renderedMap = snapshot.currentMap;
+    prevPhase = snapshot.phase;
+    loading.setProgress(100, '準備完了！');
+    await delay(140);
+  } finally {
+    if (!disposed && token === transitionToken) {
+      loading.hide();
+      lastTime = performance.now();
+      transitioning = false;
+    }
+  }
+}
+
+async function runQualityTransition(patch: Partial<GameSettings>): Promise<void> {
+  const token = ++transitionToken;
+  transitioning = true;
+  clearHeldInputs();
+  loading.show({ ...loadingForQuality(patch.graphicsQuality!), progress: 30 });
+  await nextPaint(2);
+  if (disposed || token !== transitionToken) return;
+
+  try {
+    sim.updateSettings(patch);
+    if (typeof patch.masterVolume === 'number') {
+      sound.setVolume(patch.masterVolume);
+    }
+    loading.setProgress(75);
+    await nextPaint(1);
+    if (disposed || token !== transitionToken) return;
+
+    const snapshot = sim.getSnapshot();
+    renderer.update(snapshot, [], 0);
+    hud.update(snapshot, [], sound.isMuted());
+    loading.setProgress(100, '適用完了！');
+    await delay(140);
+  } finally {
+    if (!disposed && token === transitionToken) {
+      loading.hide();
+      lastTime = performance.now();
+      transitioning = false;
+    }
+  }
+}
+
 const callbacks: HudCallbacks = {
   onStartNewGame: () => {
+    if (!initialized || transitioning) return;
     sound.unlock();
     clearHeldInputs();
     sim.startNewGame();
     requestLock();
+    const snapshot = sim.getSnapshot();
+    if (snapshot.currentMap !== renderedMap) {
+      void runMapTransition(snapshot, []);
+    }
   },
   onContinueGame: () => {
+    if (!initialized || transitioning) return;
     sound.unlock();
     clearHeldInputs();
-    sim.continueGame();
     requestLock();
+    if (sim.hasSaveData()) {
+      void runContinueTransition();
+    } else {
+      sim.continueGame();
+      const snapshot = sim.getSnapshot();
+      if (snapshot.currentMap !== renderedMap) {
+        void runMapTransition(snapshot, []);
+      }
+    }
   },
   onResume: () => {
     sound.unlock();
@@ -382,7 +539,12 @@ const callbacks: HudCallbacks = {
     if (sim.getPhase() === 'playing') requestLock();
   },
   onUpdateSettings: (patch) => {
+    if (!initialized || transitioning) return;
     sound.unlock();
+    if (patch.graphicsQuality && patch.graphicsQuality !== sim.getSettings().graphicsQuality) {
+      void runQualityTransition(patch);
+      return;
+    }
     sim.updateSettings(patch);
     if (typeof patch.masterVolume === 'number') {
       sound.setVolume(patch.masterVolume);
@@ -398,9 +560,8 @@ const callbacks: HudCallbacks = {
   }
 };
 
-const hud = createHudController(hudRoot, callbacks);
-
 function onKeyDown(e: KeyboardEvent): void {
+  if (!initialized || transitioning) return;
   sound.unlock();
   if (PREVENT_DEFAULT_CODES.has(e.code)) e.preventDefault();
 
@@ -509,6 +670,7 @@ function onKeyUp(e: KeyboardEvent): void {
 }
 
 function onMouseMove(e: MouseEvent): void {
+  if (!initialized || transitioning) return;
   if (sim.getPhase() !== 'playing') return;
   if (document.pointerLockElement !== viewport) return;
   const userSens = sim.getSettings().mouseSensitivity;
@@ -518,6 +680,7 @@ function onMouseMove(e: MouseEvent): void {
 }
 
 function onMouseDown(e: MouseEvent): void {
+  if (!initialized || transitioning) return;
   sound.unlock();
   if (sim.getPhase() !== 'playing') return;
 
@@ -547,7 +710,7 @@ function onPointerLockChange(): void {
   const locked = document.pointerLockElement === viewport;
   if (!locked) {
     clearHeldInputs();
-    if (!suppressPointerLockPause && sim.getPhase() === 'playing') {
+    if (!suppressPointerLockPause && !transitioning && initialized && sim.getPhase() === 'playing') {
       sim.setPaused(true);
     }
     suppressPointerLockPause = false;
@@ -559,28 +722,46 @@ function onWindowBlur(): void {
 }
 
 function onResize(): void {
+  if (!initialized) return;
   renderer.resize(window.innerWidth, window.innerHeight);
 }
 
-viewport.addEventListener('mousedown', onMouseDown);
-viewport.addEventListener('contextmenu', onContextMenu);
-window.addEventListener('keydown', onKeyDown);
-window.addEventListener('keyup', onKeyUp);
-window.addEventListener('mousemove', onMouseMove);
-window.addEventListener('mouseup', onMouseUp);
-window.addEventListener('blur', onWindowBlur);
-window.addEventListener('resize', onResize);
-document.addEventListener('pointerlockchange', onPointerLockChange);
+function attachListeners(): void {
+  if (listenersAttached) return;
+  listenersAttached = true;
+  viewport!.addEventListener('mousedown', onMouseDown);
+  viewport!.addEventListener('contextmenu', onContextMenu);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('resize', onResize);
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+}
 
 function tick(now: number): void {
+  if (disposed) return;
   const rawDt = (now - lastTime) / 1000;
   lastTime = now;
+
+  if (transitioning) {
+    rafId = window.requestAnimationFrame(tick);
+    return;
+  }
+
   const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 0;
 
   const phase = sim.getPhase();
   const input = buildInput(dt, phase);
   const events = sim.step(dt, input);
   const snapshot = sim.getSnapshot();
+
+  if (snapshot.currentMap !== renderedMap) {
+    void runMapTransition(snapshot, events);
+    rafId = window.requestAnimationFrame(tick);
+    return;
+  }
 
   // Always free the cursor immediately when leaving active play for any modal/overlay.
   if (prevPhase === 'playing' && snapshot.phase !== 'playing') {
@@ -596,26 +777,64 @@ function tick(now: number): void {
   rafId = window.requestAnimationFrame(tick);
 }
 
-const initialSnapshot = sim.getSnapshot();
-renderer.update(initialSnapshot, [], 0);
-hud.update(initialSnapshot, [], sound.isMuted());
-sound.update(initialSnapshot, [], 0);
-rafId = window.requestAnimationFrame(tick);
+async function boot(): Promise<void> {
+  loading.setProgress(12, '南国ベイシティとマテリアルを準備しています…');
+  await nextPaint(1);
+  if (disposed) return;
+
+  loading.setProgress(35, 'シミュレーションと街データを構築しています…');
+  sim = createGameSimulation();
+  await nextPaint(1);
+  if (disposed) return;
+
+  loading.setProgress(70, '3Dワールドとライティングを生成しています…');
+  renderer = createWorldRenderer(viewport!);
+  sound = createSoundEngine();
+  sound.setVolume(sim.getSettings().masterVolume);
+  hud = createHudController(hudRoot!, callbacks);
+  initialized = true;
+  attachListeners();
+  await nextPaint(1);
+  if (disposed) return;
+
+  loading.setProgress(92, '初回フレームを描画しています…');
+  const initialSnapshot = sim.getSnapshot();
+  renderedMap = initialSnapshot.currentMap;
+  prevPhase = initialSnapshot.phase;
+  renderer.update(initialSnapshot, [], 0);
+  hud.update(initialSnapshot, [], sound.isMuted());
+  sound.update(initialSnapshot, [], 0);
+  loading.setProgress(100, '準備完了！');
+  lastTime = performance.now();
+  rafId = window.requestAnimationFrame(tick);
+  await nextPaint(1);
+  if (!disposed) loading.hide();
+}
+
+void boot();
 
 function dispose(): void {
+  if (disposed) return;
+  disposed = true;
+  transitionToken++;
   window.cancelAnimationFrame(rafId);
-  viewport!.removeEventListener('mousedown', onMouseDown);
-  viewport!.removeEventListener('contextmenu', onContextMenu);
-  window.removeEventListener('keydown', onKeyDown);
-  window.removeEventListener('keyup', onKeyUp);
-  window.removeEventListener('mousemove', onMouseMove);
-  window.removeEventListener('mouseup', onMouseUp);
-  window.removeEventListener('blur', onWindowBlur);
-  window.removeEventListener('resize', onResize);
-  document.removeEventListener('pointerlockchange', onPointerLockChange);
-  hud.dispose();
-  renderer.dispose();
-  sound.dispose();
+  if (listenersAttached) {
+    listenersAttached = false;
+    viewport!.removeEventListener('mousedown', onMouseDown);
+    viewport!.removeEventListener('contextmenu', onContextMenu);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('mousemove', onMouseMove);
+    window.removeEventListener('mouseup', onMouseUp);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('pointerlockchange', onPointerLockChange);
+  }
+  if (initialized) {
+    hud.dispose();
+    renderer.dispose();
+    sound.dispose();
+  }
 }
 
 window.addEventListener('beforeunload', dispose);
