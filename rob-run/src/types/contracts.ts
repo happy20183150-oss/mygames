@@ -766,6 +766,9 @@ export interface JugglerStatusLamps {
   insertMedals: boolean;
 }
 
+export type JugglerPremiumEffect = 'none' | 'rainbow' | 'chance_only' | 'silent_start' | 'late_gako';
+export type JugglerSpecialBgm = 'none' | 'gunkan' | 'destiny';
+
 export interface JugglerMachineState {
   id: string;
   machineNumber: number;
@@ -802,6 +805,8 @@ export interface JugglerMachineState {
   ejectButtonPress: number;
   gogoLit: boolean;
   gogoPreAnnounced: boolean;
+  premiumEffect: JugglerPremiumEffect;
+  specialBgm: JugglerSpecialBgm;
   pendingBonus: 'big' | 'reg' | null;
   activeBonus: 'big' | 'reg' | null;
   bonusMedalsRemaining: number;
@@ -848,19 +853,19 @@ export type JugglerFlag =
  */
 export const JUGGLER_REELS: Record<'left' | 'center' | 'right', readonly JugglerSymbol[]> = {
   left: [
-    'bar', 'grape', 'pierrot', 'bell', 'replay', 'grape', 'seven',
-    'cherry', 'bell', 'replay', 'grape', 'pierrot', 'bell', 'replay',
-    'grape', 'bar', 'cherry', 'bell', 'grape', 'pierrot', 'replay'
+    'grape', 'replay', 'grape', 'bar', 'cherry', 'grape', 'replay',
+    'grape', 'pierrot', 'seven', 'grape', 'replay', 'grape', 'cherry',
+    'bar', 'grape', 'replay', 'grape', 'replay', 'seven', 'bell'
   ],
   center: [
-    'grape', 'replay', 'grape', 'pierrot', 'bell', 'replay', 'grape',
-    'pierrot', 'replay', 'grape', 'bell', 'pierrot', 'replay', 'grape',
-    'bar', 'replay', 'grape', 'pierrot', 'cherry', 'seven', 'bell'
+    'pierrot', 'cherry', 'grape', 'bar', 'replay', 'cherry', 'grape',
+    'bell', 'replay', 'cherry', 'grape', 'bar', 'replay', 'cherry',
+    'grape', 'bell', 'replay', 'cherry', 'grape', 'seven', 'replay'
   ],
   right: [
-    'pierrot', 'replay', 'grape', 'bar', 'cherry', 'bell', 'seven',
-    'replay', 'grape', 'bell', 'pierrot', 'replay', 'grape', 'bar',
-    'cherry', 'bell', 'seven', 'grape', 'bell', 'pierrot', 'replay'
+    'replay', 'bell', 'pierrot', 'grape', 'replay', 'bell', 'pierrot',
+    'grape', 'replay', 'bell', 'pierrot', 'grape', 'replay', 'bell',
+    'pierrot', 'grape', 'replay', 'bell', 'bar', 'seven', 'grape'
   ]
 };
 
@@ -1537,6 +1542,8 @@ export type GameEvent =
         | 'juggler_replay'
         | 'juggler_fanfare_big'
         | 'juggler_fanfare_reg'
+        | 'juggler_fanfare_gunkan'
+        | 'juggler_fanfare_destiny'
         | 'juggler_wait'
         | 'juggler_medal_in'
         | 'juggler_eject'
@@ -1819,4 +1826,67 @@ export interface ISoundEngine {
   getVolume(): number;
   update(snapshot: GameSnapshot, events: GameEvent[], dt: number): void;
   dispose(): void;
+}
+
+export const LOOT_ICON_MAP: Record<string, string> = {
+  '高級ウイスキー箱': 'whiskey_case',
+  '輸入タバコカートン': 'cigarette_carton',
+  '切手＆金券フォルダ': 'stamp_voucher_folder',
+  '高級コスメセット': 'luxury_cosmetics',
+  '希少鎮痛剤パック': 'rare_painkillers',
+  '規制医療キット': 'regulated_medkit',
+  '商品券': 'gift_voucher',
+  '限定コイン': 'limited_coin',
+  '高級葉巻': 'luxury_cigar',
+  '消毒液': 'antiseptic_bottle',
+  '栄養剤': 'energy_tonic',
+  '医療器具': 'surgical_tools',
+  '最新ゲーミングPC': 'gaming_pc',
+  'ヴィンテージカメラ': 'vintage_camera',
+  '高級オーディオ機器': 'hifi_audio',
+  '暗号ハードウォレット': 'crypto_wallet',
+  'メモリカード': 'memory_card',
+  '小型SSD': 'compact_ssd',
+  '限定チップ': 'limited_microchip',
+  '試作半導体モジュール': 'prototype_chip_module',
+  '企業機密ドライブ＆金貨': 'secret_drive_gold',
+  '硬貨パック箱': 'coin_pack_box',
+  'ダイヤのネックレス': 'diamond_necklace',
+  'プラチナ腕時計': 'platinum_watch',
+  'エメラルドリング': 'emerald_ring',
+  '未加工ダイヤ原石袋': 'raw_diamond_pouch',
+  '銀のピアス': 'silver_earrings',
+  '真珠のブローチ': 'pearl_brooch',
+  'ルビーの指輪': 'ruby_ring',
+  '館長室の秘蔵宝石': 'curator_treasured_gem',
+  '名画「夕暮れの湾」': 'sunset_bay_painting',
+  '古代ブロンズ像': 'ancient_bronze_statue',
+  '現代アート限定版画': 'modern_art_print',
+  '図録': 'art_catalog',
+  '署名入り素描': 'signed_sketch',
+  '限定リトグラフ': 'limited_lithograph',
+  '貸金庫の金貨セット': 'safe_gold_coins',
+  '無記名債券ファイル': 'bearer_bonds_file',
+  '純金インゴット箱 (西)': 'gold_ingot_box',
+  '純金インゴット箱 (東)': 'gold_ingot_box',
+  '機密プラチナ＆ダイヤ箱': 'platinum_diamond_case',
+  '銀貨ロール': 'silver_coin_roll',
+  '記念金貨': 'commemorative_gold_coin',
+  'プラチナバー': 'platinum_bar'
+};
+
+const LOOT_CATEGORY_FALLBACK: Record<LootCategory, string> = {
+  consumables: 'gift_voucher',
+  medical: 'regulated_medkit',
+  electronics: 'compact_ssd',
+  jewelry: 'emerald_ring',
+  art: 'sunset_bay_painting',
+  bullion: 'gold_ingot_box'
+};
+
+export function getLootIconKey(itemName: string, category?: LootCategory): string {
+  const direct = LOOT_ICON_MAP[itemName];
+  if (direct) return direct;
+  if (itemName.startsWith('純金インゴット箱')) return 'gold_ingot_box';
+  return category ? LOOT_CATEGORY_FALLBACK[category] : 'gold_ingot_box';
 }

@@ -3,9 +3,11 @@ import {
   DEFAULT_KEYBINDS,
   SHOP_CATALOG,
   formatKeyCode,
+  getLootIconKey,
   type ActiveInteraction,
   type BaccaratBetSide,
   type CasinoGameKind,
+  type ContainerSlot,
   type EnterableBuildingId,
   type GameEvent,
   type GamePhase,
@@ -688,11 +690,15 @@ class SettingsPanel {
 const RARITY_LABEL: Record<LootRarity, string> = { common: 'コモン', uncommon: 'アンコモン', rare: 'レア', epic: 'エピック', legendary: 'レジェンド' };
 const RARITY_RANK: Record<LootRarity, number> = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 };
 
-/** One stolen item: rarity stripe, name, category, weight and price, plus whatever actions apply. */
+/** An item's picture. Its name is always given beside it or in the control's label. */
+const lootIcon = (item: LootItem): HTMLImageElement => picture(`loot/${getLootIconKey(item.name, item.category)}`, 'rr-loot-icon');
+
+/** One stolen item: picture, rarity stripe, name, category, weight and price, plus whatever actions apply. */
 function lootCard(item: LootItem, ...actions: HTMLButtonElement[]): HTMLElement {
   return h(
     'li',
     `rr-loot is-${item.rarity}`,
+    h('span', 'rr-loot-thumb', lootIcon(item)),
     h('div', 'rr-loot-main', h('strong', '', item.name), h('span', '', h('em', '', RARITY_LABEL[item.rarity]), `${LOOT_LABEL[item.category]}・${item.weight} kg`)),
     h('b', 'rr-loot-value', money(item.value)),
     actions.length > 0 ? h('div', 'rr-loot-actions', ...actions) : null
@@ -919,23 +925,75 @@ class InventoryPanel {
 /* Container search                                                    */
 /* ------------------------------------------------------------------ */
 
-interface SearchRow {
+type TileState = 'hidden' | 'open' | 'taken';
+
+interface SearchTile {
   root: HTMLButtonElement;
   bar: HTMLElement;
-  state: 'hidden' | 'open' | 'taken' | '';
+  state: TileState | '';
 }
 
-/** Side panel over the live world: slots scan one by one while the street keeps moving. */
+const tooHeavy = (p: PlayerState, item: LootItem): boolean => p.lootWeight + item.weight > p.maxLootWeight;
+
+/** Floating card with everything an icon leaves out. Lives beside the panel: a transformed parent would trap `position: fixed`. */
+class ItemTip {
+  readonly root = h('div', 'rr-item-tip');
+  private readonly name = h('strong');
+  private readonly rarity = h('em');
+  private readonly category = h('span');
+  private readonly value = h('b');
+  private readonly weight = h('span');
+  private readonly note = h('p', '', 'バッグ容量オーバー');
+
+  constructor() {
+    this.root.setAttribute('role', 'tooltip');
+    this.root.id = 'rr-item-tip';
+    this.root.hidden = true;
+    this.root.append(this.name, h('div', 'rr-item-tip-kind', this.rarity, this.category), h('div', 'rr-item-tip-facts', this.value, this.weight), this.note);
+  }
+
+  /** Fills the card and stands it over `anchor`, or under it where there is no room above. */
+  show(slot: ContainerSlot, p: PlayerState, anchor: HTMLElement): void {
+    const { item } = slot;
+    const cls = `rr-item-tip is-${item.rarity}`;
+    if (this.root.className !== cls) this.root.className = cls;
+    setText(this.name, item.name);
+    setText(this.rarity, RARITY_LABEL[item.rarity]);
+    setText(this.category, LOOT_LABEL[item.category]);
+    setText(this.value, money(item.value));
+    setText(this.weight, `${item.weight} kg`);
+    show(this.note, !slot.taken && tooHeavy(p, item));
+    show(this.root, true);
+    const a = anchor.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: tall } = this.root;
+    const edge = 10;
+    const gap = 9;
+    const x = Math.max(edge, Math.min(a.left + a.width / 2 - w / 2, window.innerWidth - w - edge));
+    const above = a.top - tall - gap;
+    const y = above >= edge ? above : Math.max(edge, Math.min(a.bottom + gap, window.innerHeight - tall - edge));
+    const at = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    if (this.root.style.transform !== at) this.root.style.transform = at;
+  }
+
+  hide(): void {
+    show(this.root, false);
+  }
+}
+
+/** Side panel over the live world: a grid of pictures, scanned one by one while the street keeps moving. */
 class SearchPanel {
   readonly root = h('aside', 'rr-search');
+  readonly tip = new ItemTip();
   private readonly title = h('h2');
   private readonly sub = h('p');
-  private readonly list = h('div', 'rr-search-list');
+  private readonly grid = h('div', 'rr-search-grid');
   private readonly bag = h('span');
   private readonly bagBar = h('div', 'rr-bar', h('i'));
   private readonly takeAll: HTMLButtonElement;
-  private readonly rows = new Map<string, SearchRow>();
+  private readonly tiles = new Map<string, SearchTile>();
   private key = '';
+  /** Tile under the cursor or holding focus; its card opens as soon as there is something to tell. */
+  private activeTooltipSlotId: string | null = null;
 
   constructor(private readonly cb: HudCallbacks) {
     dialog(this.root, '中身を探る');
@@ -944,55 +1002,88 @@ class SearchPanel {
     this.takeAll = button('すべて回収', 'is-primary', cb.onTakeAllRevealed);
     const close = button('', 'is-ghost', cb.onCloseContainer);
     close.append('閉じる ', h('kbd', '', 'Esc'));
-    this.root.append(h('header', '', this.title, this.sub), this.list, h('div', 'rr-row', h('span', '', 'バッグ'), this.bag), this.bagBar, h('footer', '', this.takeAll, close));
+    this.root.append(h('header', '', this.title, this.sub), this.grid, h('div', 'rr-row', h('span', '', 'バッグ'), this.bag), this.bagBar, h('footer', '', this.takeAll, close));
+  }
+
+  /** Called when the container is left, however that happened. */
+  close(): void {
+    this.point(null);
+  }
+
+  private point(slotId: string | null): void {
+    if (this.activeTooltipSlotId) this.tiles.get(this.activeTooltipSlotId)?.root.removeAttribute('aria-describedby');
+    this.activeTooltipSlotId = slotId;
+    if (!slotId) this.tip.hide();
+  }
+
+  private makeTile(slotId: string): HTMLButtonElement {
+    const root = h('button', 'rr-tile');
+    root.type = 'button';
+    const leave = (): void => {
+      if (this.activeTooltipSlotId === slotId) this.point(null);
+    };
+    root.addEventListener('pointerenter', () => this.point(slotId));
+    root.addEventListener('pointerleave', leave);
+    root.addEventListener('focus', () => this.point(slotId));
+    root.addEventListener('blur', leave);
+    root.addEventListener('click', () => {
+      // Taken and unscanned tiles stay hoverable, so they are only marked disabled
+      if (this.tiles.get(slotId)?.state !== 'open') return;
+      root.blur();
+      this.cb.onTakeContainerSlot(slotId);
+    });
+    this.tiles.set(slotId, { root, bar: h('div', 'rr-bar', h('i')), state: '' });
+    return root;
+  }
+
+  private paint(tile: SearchTile, slot: ContainerSlot, state: TileState): void {
+    const { item } = slot;
+    tile.state = state;
+    tile.root.className = `rr-tile is-${state}${state === 'hidden' ? '' : ` is-${item.rarity}`}`;
+    tile.root.setAttribute('aria-disabled', String(state !== 'open'));
+    if (state === 'hidden') {
+      tile.root.setAttribute('aria-label', '未探索');
+      tile.root.replaceChildren(h('span', 'rr-tile-mystery', '?'), tile.bar);
+      return;
+    }
+    tile.root.setAttribute('aria-label', `${item.name} ${state === 'taken' ? '回収済み' : money(item.value)}`);
+    tile.root.replaceChildren(lootIcon(item), ...(state === 'taken' ? [h('span', 'rr-tile-check', '✓')] : [h('span', 'rr-tile-weight', `${item.weight}kg`), h('b', 'rr-tile-value', money(item.value))]));
   }
 
   update(s: GameSnapshot): void {
     const c = s.activeContainer;
-    if (!c) return;
+    if (!c) return this.close();
     const p = s.player;
     const key = `${c.nodeId}:${c.slots.map((x) => x.slotId).join('|')}`;
     if (key !== this.key) {
       this.key = key;
-      this.rows.clear();
-      this.list.replaceChildren(...c.slots.map((slot) => {
-        const root = h('button', 'rr-slotcard');
-        root.type = 'button';
-        root.addEventListener('click', () => {
-          root.blur();
-          this.cb.onTakeContainerSlot(slot.slotId);
-        });
-        const bar = h('div', 'rr-bar', h('i'));
-        this.rows.set(slot.slotId, { root, bar, state: '' });
-        return root;
-      }));
+      this.point(null);
+      this.tiles.clear();
+      this.grid.replaceChildren(...c.slots.map((slot) => this.makeTile(slot.slotId)));
     }
     setText(this.title, c.label);
     const found = c.slots.filter((x) => x.revealed).length;
     setText(this.sub, c.allRevealed ? '探索完了。移動すると閉じる' : `探索中 ${found} / ${c.slots.length}　移動すると中断`);
     c.slots.forEach((slot, i) => {
-      const row = this.rows.get(slot.slotId);
-      if (!row) return;
-      const state = slot.taken ? 'taken' : slot.revealed ? 'open' : 'hidden';
-      if (state !== row.state) {
-        row.state = state;
-        row.root.className = `rr-slotcard is-${state}${state === 'hidden' ? '' : ` is-${slot.item.rarity}`}`;
-        if (state === 'hidden') row.root.replaceChildren(h('span', 'rr-scan', '[ ? 探索中... ]'), row.bar);
-        else {
-          row.root.replaceChildren(
-            h('span', 'rr-loot-main', h('strong', '', slot.item.name), h('span', '', h('em', '', RARITY_LABEL[slot.item.rarity]), `${LOOT_LABEL[slot.item.category]}・${slot.item.weight} kg`)),
-            h('b', 'rr-loot-value', state === 'taken' ? '回収済み' : money(slot.item.value))
-          );
-        }
-        enable(row.root, state === 'open');
+      const tile = this.tiles.get(slot.slotId);
+      if (!tile) return;
+      const state: TileState = slot.taken ? 'taken' : slot.revealed ? 'open' : 'hidden';
+      if (state !== tile.state) {
+        // Just pocketed: the card has done its job until the tile is pointed at again
+        if (tile.state === 'open' && state === 'taken' && this.activeTooltipSlotId === slot.slotId) this.point(null);
+        this.paint(tile, slot, state);
       }
       if (state === 'hidden') {
-        const scanning = i === c.activeSlotIndex;
-        toggle(row.root, 'is-scanning', scanning);
-        setText(row.root.firstElementChild as HTMLElement, scanning ? '[ ? 探索中... ]' : '[ ? 未探索 ]');
-        setVar(row.bar, '--v', pct(slot.revealProgress, 1));
-      } else if (state === 'open') toggle(row.root, 'is-toobig', p.lootWeight + slot.item.weight > p.maxLootWeight);
+        toggle(tile.root, 'is-scanning', i === c.activeSlotIndex);
+        setVar(tile.bar, '--v', pct(slot.revealProgress, 1));
+      } else toggle(tile.root, 'is-toobig', state === 'open' && tooHeavy(p, slot.item));
     });
+    const pointed = c.slots.find((x) => x.slotId === this.activeTooltipSlotId);
+    const anchor = pointed && this.tiles.get(pointed.slotId)?.root;
+    if (pointed && anchor && (pointed.revealed || pointed.taken)) {
+      this.tip.show(pointed, p, anchor);
+      if (!anchor.hasAttribute('aria-describedby')) anchor.setAttribute('aria-describedby', this.tip.root.id);
+    } else this.tip.hide();
     enable(this.takeAll, c.slots.some((x) => x.revealed && !x.taken));
     setText(this.bag, `${Math.round(p.lootWeight)} / ${p.maxLootWeight} kg`);
     setVar(this.bagBar, '--v', pct(p.lootWeight, p.maxLootWeight));
@@ -2273,7 +2364,7 @@ class HudController implements IHudController {
     this.toasts.setAttribute('role', 'status');
     this.toasts.setAttribute('aria-live', 'polite');
     this.root.lang = 'ja';
-    this.root.append(this.vignetteEl, this.game, this.wheel.root, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.dolubako.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over, this.velvet.dawn, this.toasts);
+    this.root.append(this.vignetteEl, this.game, this.wheel.root, this.titleScreen, this.search.root, this.search.tip.root, this.inventory.root, this.casino.root, this.dolubako.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over, this.velvet.dawn, this.toasts);
     for (const el of [this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over]) el.hidden = true;
     for (const [el, label] of [[this.shop, '闇市場'], [this.caught, '警察に包囲された'], [this.pause, 'ポーズメニュー'], [this.over, 'ゲームオーバー']] as const) dialog(el, label);
     window.addEventListener('keydown', this.onPanelKey, true);
@@ -2708,6 +2799,7 @@ class HudController implements IHudController {
     const lounge = phase === 'girls_bar';
     show(this.game, phase !== 'title' && phase !== 'casino' && !lounge && phase !== 'wanted_board');
     show(this.search.root, phase === 'looting');
+    if (phase !== 'looting') this.search.close();
     show(this.inventory.root, phase === 'inventory');
     show(this.casino.root, phase === 'casino');
     if (phase === 'casino') this.casino.open();

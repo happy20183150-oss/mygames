@@ -21,6 +21,7 @@ import {
   type InteriorPropSpec,
   type JugglerMachineSpec,
   type JugglerMachineState,
+  type JugglerPremiumEffect,
   type MapId,
   type PlayerState,
   type PlayingCard,
@@ -57,6 +58,9 @@ import {
   surfaceGeometry,
   type Rng,
   type GoodsSheet,
+  JUGGLER_GLASS,
+  JUGGLER_SPOTS,
+  JUGGLER_TILE_SPOT,
   type JugglerTile,
   type SignStyle,
   type SurfaceKind
@@ -2156,7 +2160,7 @@ const JUGGLER_DRUM = { r: 0.303, w: 0.232, pitch: 0.242, y: 1.351, z: 0.4, windo
 const JUGGLER_LEVER = { x: -0.285, y: 0.975, z: 0.935, len: 0.125, rest: -0.16, swing: 0.95 } as const;
 const JUGGLER_STOP = { pitch: 0.135, y: 0.975, z: 0.942, travel: 0.016 } as const;
 const JUGGLER_EJECT = { x: -0.43, y: 0.975, z: 0.944 } as const;
-const JUGGLER_LAMP = { x: -0.43, y: 1.148, size: 0.142, z: 0.75 } as const;
+const JUGGLER_LAMP = { x: -0.42, y: 1.1465, size: 0.126, z: 0.75 } as const;
 /** Medal slot on the ledge, right of the glass. */
 const JUGGLER_INLET = { x: 0.37, y: 1.1, z: 0.845 } as const;
 /** Lower tray (shitazara): floor of the basin, its rim 7 cm higher and proud of the deck so the player can look down into it. */
@@ -2699,6 +2703,30 @@ export class Dolubako {
   }
 }
 
+/** One pane of the reel glass; it shows its own share of the print that runs right round the window. */
+function glassPane(x0: number, x1: number, y0: number, y1: number): THREE.BufferGeometry {
+  const G = JUGGLER_GLASS;
+  const geo = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+  geo.translate((x0 + x1) / 2, (y0 + y1) / 2, 0);
+  const pos = geo.getAttribute('position');
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / G.w + 0.5, (pos.getY(i) - G.bottom) / (G.top - G.bottom));
+  return geo;
+}
+
+/** The GOGO! lamp is printed on a round-cornered tile; cut to that outline it leaves no black square on the glass. */
+function lampTile(size: number, radius: number): THREE.BufferGeometry {
+  const k = size / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-k + radius, -k);
+  for (const [x, y, a] of [[k - radius, -k + radius, -Math.PI / 2], [k - radius, k - radius, 0], [-k + radius, k - radius, Math.PI / 2], [-k + radius, -k + radius, Math.PI]]) shape.absarc(x, y, radius, a, a + Math.PI / 2, false);
+  const geo = new THREE.ShapeGeometry(shape, 8);
+  const pos = geo.getAttribute('position');
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / size + 0.5, pos.getY(i) / size + 0.5);
+  return geo;
+}
+
 /** Everything on a pachislot that never moves, in its own frame, laid out after the house's reference machine. */
 function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
   const red = lib.lacquer(0xb01020);
@@ -2725,14 +2753,23 @@ function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
   ];
   for (const s of [-1, 1]) batch.add(silver, sideProfile(nose, s * 0.516, 0.05), 0, 0, 0);
 
-  // Red crown with its mesh light bar and badge
-  batch.add(red, sideProfile([[-0.35, 1.72], [0.8, 1.72], [0.815, 1.735], [0.79, 1.775], [0.74, 1.785], [-0.35, 1.785]], 0, 0.985), 0, 0, 0);
-  batch.box(chrome, 0, 1.7245, 0.79, 0.985, 0.008, 0.05);
-  const bar = new THREE.CapsuleGeometry(0.0155, 0.66, 6, 16);
-  bar.scale(1, 1, 0.5);
-  batch.add(lib.material('juggler-crown', () => new THREE.MeshStandardMaterial({ color: 0xdfe6f4, emissive: 0xcfe0ff, emissiveIntensity: 0.75, roughness: 0.3 })), bar, 0, 1.752, 0.806, { rz: Math.PI / 2, cast: false });
-  batch.cyl(black, 0, 1.752, 0.81, 0.022, 0.022, 0.012, 24, { rx: Math.PI / 2 });
-  for (const s of [-1, 1]) for (const k of [0, 1]) batch.cyl(lib.emissive(0xffffff, 1.1), s * (0.395 + k * 0.045), 1.752, 0.808, 0.009, 0.009, 0.01, 14, { rx: Math.PI / 2, cast: false });
+  // Crown: an emerald light bar glowing inside red translucent plastic, with a royal-blue oval badge
+  const crown: Array<[number, number]> = [[-0.35, 1.72], [0.796, 1.72], [0.806, 1.732], [0.792, 1.776], [0.74, 1.786], [-0.35, 1.786]];
+  batch.add(red, sideProfile(crown, 0, 0.985), 0, 0, 0);
+  const shell = lib.material('juggler-crown-shell', () => new THREE.MeshPhysicalMaterial({ color: 0xff2a30, emissive: 0xff1018, emissiveIntensity: 0.34, roughness: 0.14, clearcoat: 1, transparent: true, opacity: 0.55, depthWrite: false }));
+  batch.add(shell, sideProfile([[0.74, 1.722], [0.806, 1.722], [0.82, 1.734], [0.806, 1.779], [0.74, 1.789]], 0, 0.987, 0.004), 0, 0, 0, { cast: false });
+  batch.box(chrome, 0, 1.7225, 0.79, 0.985, 0.006, 0.062);
+  const bar = new THREE.CapsuleGeometry(0.0185, 0.76, 8, 24);
+  bar.scale(1, 1, 0.55);
+  batch.add(lib.material('juggler-crown', () => new THREE.MeshStandardMaterial({ color: 0x55ff9e, emissive: 0x1ee870, emissiveIntensity: 0.95, roughness: 0.3, metalness: 0.7 })), bar, 0, 1.7545, 0.817, { rz: Math.PI / 2, cast: false });
+  const oval = (mat: THREE.Material, r: number, depth: number): void => {
+    const geo = new THREE.CylinderGeometry(r, r, depth, 40);
+    geo.rotateX(Math.PI / 2);
+    geo.scale(2.5, 1, 1);
+    batch.add(mat, geo, 0, 1.7545, 0.824, { cast: false });
+  };
+  oval(chrome, 0.0178, 0.012);
+  oval(lib.material('juggler-crown-badge', () => new THREE.MeshPhysicalMaterial({ color: 0x1044a8, emissive: 0x0a2f86, emissiveIntensity: 0.5, roughness: 0.12, clearcoat: 1 })), 0.0155, 0.018);
 
   // BIG CHANCE! glass and the silver logo strip under it
   flat('big-chance', 0.965, 0.118, 0, 1.659, 0.782);
@@ -2741,24 +2778,40 @@ function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
   batch.box(silver, 0, 1.566, 0.77, 0.985, 0.056, 0.055);
   batch.box(chrome, 0, 1.535, 0.775, 0.985, 0.008, 0.05);
 
-  // Reel glass: pay legend, red window frame, side captions
-  flat('legend', 0.64, 0.0345, 0, 1.5155, 0.7425);
-  const frame = lib.material('juggler-frame', () => new THREE.MeshStandardMaterial({ color: 0xe01a2c, emissive: 0xff1a30, emissiveIntensity: 0.55, roughness: 0.3 }));
+  // Reel glass: crimson and royal-blue starburst round the window, pay legend, golden window frame
+  const G = JUGGLER_GLASS;
+  const bay = { x: D.pitch * 1.5 + 0.006, y0: lo - 0.004, y1: hi + 0.004 };
+  for (const pane of [
+    glassPane(-G.w / 2, -bay.x, G.bottom, G.top), glassPane(bay.x, G.w / 2, G.bottom, G.top),
+    glassPane(-bay.x, bay.x, bay.y1, G.top), glassPane(-bay.x, bay.x, G.bottom, bay.y0)
+  ]) batch.add(lib.jugglerPrint('surround'), pane, 0, 0, 0.7414, { keepUv: true, cast: false });
+  const spot = (print: keyof typeof JUGGLER_SPOTS & Parameters<MaterialLibrary['jugglerPrint']>[0]): void => {
+    const at = JUGGLER_SPOTS[print];
+    flat(print, at.w, at.h, at.x, at.y, 0.7425);
+  };
+  spot('legend');
+  const frame = lib.material('juggler-frame', () => new THREE.MeshStandardMaterial({ color: 0xffd82a, emissive: 0xffb800, emissiveIntensity: 0.45, roughness: 0.18 }));
   const white = lib.flat(0xf4f4f6, 0.35);
   const wide = D.pitch * 3 + 0.004;
   for (const s of [-1, 1]) {
     batch.box(white, s * (wide / 2 + 0.003), D.y, 0.746, 0.006, D.window * 2 + 0.01, 0.014);
     batch.box(white, 0, D.y + s * (D.window + 0.001), 0.746, wide, 0.006, 0.014);
-    batch.box(frame, s * (wide / 2 + 0.01), D.y, 0.747, 0.009, D.window * 2 + 0.026, 0.016);
-    batch.box(frame, 0, D.y + s * (D.window + 0.008), 0.747, wide + 0.028, 0.009, 0.016);
+    batch.box(frame, s * (wide / 2 + 0.0115), D.y, 0.748, 0.012, D.window * 2 + 0.031, 0.018);
+    batch.box(frame, 0, D.y + s * (D.window + 0.0095), 0.748, wide + 0.035, 0.012, 0.018);
     batch.box(black, s * D.pitch * 0.5, D.y, 0.728, 0.011, D.window * 2, 0.02);
     // Lamps behind the glass wash the drums from above and below
     batch.box(lib.emissive(0xfff3da, 1.2), 0, D.y + s * (D.window - 0.003), 0.722, wide, 0.005, 0.02, { cast: false });
   }
   const glass = lib.material('slot-glass', () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, roughness: 0.03, metalness: 0.2, depthWrite: false }));
   batch.add(glass, new THREE.PlaneGeometry(wide, D.window * 2), 0, D.y, 0.75, { keepUv: true, cast: false, receive: false });
-  flat('mascot', 0.112, 0.112, 0.432, 1.157, 0.7425);
-  for (const s of [-1, 1]) flat('stars', 0.05, 0.0917, s * 0.332, 1.146, 0.7425);
+  spot('mascot');
+  batch.add(frame, lampTile(JUGGLER_LAMP.size + 0.008, 0.026), JUGGLER_LAMP.x, JUGGLER_LAMP.y, 0.7432, { cast: false });
+  spot('stars');
+  // The starburst mirrors about the centre line, so its right-hand glints are the same print turned over
+  const twin = new THREE.PlaneGeometry(JUGGLER_SPOTS.stars.w, JUGGLER_SPOTS.stars.h);
+  const twinUv = twin.getAttribute('uv');
+  for (let i = 0; i < twinUv.count; i++) twinUv.setX(i, 1 - twinUv.getX(i));
+  batch.add(lib.jugglerPrint('stars'), twin, -JUGGLER_SPOTS.stars.x, JUGGLER_SPOTS.stars.y, 0.7425, { keepUv: true, cast: false });
 
   // Control deck: silver slope, black insets, lever boss, key lock
   batch.add(silver, sideProfile([[0.7, 0.9], [0.905, 0.9], [0.922, 0.915], [0.922, 1.032], [0.9, 1.05], [0.775, 1.082], [0.7, 1.082]], 0, 0.985), 0, 0, 0);
@@ -2924,6 +2977,7 @@ interface JugglerKit {
   eject: THREE.BufferGeometry;
   tray: ReturnType<typeof medalHeap>;
   halo: THREE.BufferGeometry;
+  lamp: THREE.BufferGeometry;
 }
 let jugglerKit: JugglerKit | null = null;
 
@@ -2944,13 +2998,16 @@ function sharedJugglerKit(): JugglerKit {
     rod, ball, cap, eject,
     ring: new THREE.TorusGeometry(0.043, 0.0068, 10, 32),
     tray: medalHeap(JUGGLER_TRAY.w, JUGGLER_TRAY.d, JUGGLER_TRAY.h, 230),
-    halo: new THREE.PlaneGeometry(0.62, 0.62)
+    halo: new THREE.PlaneGeometry(0.62, 0.62),
+    lamp: lampTile(JUGGLER_LAMP.size, 0.023)
   };
   return jugglerKit;
 }
 
 const JUGGLER_BETS: JugglerTile[] = ['3', '2', '1'];
 const JUGGLER_STATUS: ReadonlyArray<readonly [JugglerTile, keyof JugglerMachineState['statusLamps']]> = [['START', 'start'], ['REPLAY', 'replay'], ['WAIT', 'wait'], ['INSERT|MEDALS', 'insertMedals']];
+/** What the gold of a CHANCE-only lamp shimmers towards. */
+const SHIMMER = new THREE.Color(0xff55cc);
 /** Beyond this the small moving parts are not worth their draw calls. */
 const JUGGLER_NEAR = 12;
 
@@ -2981,6 +3038,7 @@ class JugglerRig {
   private readonly cardHalo: THREE.Mesh;
   private trayLevel = 0;
   private glow = 0;
+  private lampPower = 1.25;
 
   constructor(private readonly lib: MaterialLibrary, spec: JugglerMachineSpec) {
     this.id = spec.id;
@@ -3007,7 +3065,7 @@ class JugglerRig {
     });
 
     this.lamp = lib.gogoLamp(spec.id);
-    add(this.group, new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), this.lamp, JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.006);
+    add(this.group, kit.lamp, this.lamp, JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.006);
     this.halo = new THREE.Mesh(kit.halo, lib.material(`juggler-halo:${spec.id}`, () => new THREE.MeshBasicMaterial({ color: 0xff3fae, map: lib.softGlow(), transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending })));
     this.halo.position.set(JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.05);
     this.halo.renderOrder = 4;
@@ -3015,9 +3073,12 @@ class JugglerRig {
     this.group.add(this.halo);
 
     this.led = lib.jugglerReadout(spec.id);
-    add(this.fine, new THREE.PlaneGeometry(0.6, 0.1031), this.led.mat, 0, 1.1435, 0.743);
-    JUGGLER_BETS.forEach((label, i) => this.tiles.push({ mesh: add(this.fine, new THREE.PlaneGeometry(0.095, 0.076), lib.jugglerTile(label, false), -0.432, 1.44 - i * 0.082, 0.7425), label, lit: false }));
-    JUGGLER_STATUS.forEach(([label], i) => this.tiles.push({ mesh: add(this.fine, new THREE.PlaneGeometry(0.104, 0.061), lib.jugglerTile(label, false), 0.44, 1.45 - i * 0.071, 0.7425), label, lit: false }));
+    const led = JUGGLER_SPOTS.readout;
+    add(this.fine, new THREE.PlaneGeometry(led.w, led.h), this.led.mat, led.x, led.y, 0.743);
+    for (const label of [...JUGGLER_BETS, ...JUGGLER_STATUS.map(([name]) => name)]) {
+      const at = JUGGLER_TILE_SPOT[label];
+      this.tiles.push({ mesh: add(this.fine, new THREE.PlaneGeometry(at.w, at.h), lib.jugglerTile(label, false), at.x, at.y, 0.7425), label, lit: false });
+    }
 
     for (let i = 0; i < 3; i++) {
       const x = (i - 1) * JUGGLER_STOP.pitch;
@@ -3084,13 +3145,40 @@ class JugglerRig {
     return this.glow;
   }
 
+  /** Its colour right now: pink, or whatever a premium announcement makes of it. */
+  get lampColor(): THREE.Color {
+    return this.halo.material.color;
+  }
+
+  /** Tints lamp and halo for the announcement in play; returns how hard the lamp burns. */
+  private paintLamp(effect: JugglerPremiumEffect, t: number): number {
+    const { color } = this.halo.material;
+    if (effect === 'rainbow') {
+      const hue = (t * 0.9) % 1;
+      this.lamp.emissive.setHSL(hue, 0.95, 0.58);
+      color.setHSL(hue, 0.95, 0.62);
+      return 1.65;
+    }
+    if (effect === 'chance_only') {
+      color.setHex(0xffd84a).lerp(SHIMMER, 0.5 + 0.5 * Math.sin(t * 10));
+      this.lamp.emissive.copy(color);
+      return 1.55;
+    }
+    this.lamp.emissive.setHex(0xffffff);
+    color.setHex(0xff3fae);
+    return 1.25;
+  }
+
   update(j: JugglerMachineState, focus: Vec3, t: number, dt: number): void {
     this.distance = Math.hypot(focus.x - this.at.x, focus.z - this.at.z);
     this.drums.forEach((d, i) => (d.rotation.x = j.reelAngles[i] % TAU));
     // The lamp snaps on with the relay and lets go softly
     this.glow = j.gogoLit ? 1 : damp(this.glow, 0, 9, dt);
     const beat = 0.9 + 0.1 * Math.sin(t * 9);
-    this.lamp.emissiveIntensity = this.glow * 1.25 * beat;
+    // While it fades the lamp keeps its last colour; once dark it goes back to pink for the next announcement
+    if (j.gogoLit) this.lampPower = this.paintLamp(j.premiumEffect ?? 'none', t);
+    else if (this.glow <= 0.01) this.lampPower = this.paintLamp('none', t);
+    this.lamp.emissiveIntensity = this.glow * this.lampPower * beat;
     this.halo.visible = this.glow > 0.01;
     this.halo.material.opacity = this.glow * 0.3 * beat;
     this.data.show(j.dataLamp);
@@ -9356,7 +9444,7 @@ export class CityVisuals {
       if (lit) {
         const spare = this.interiorLights[this.interiorLights.length - 1];
         spare.intensity = lit.lampGlow * 0.35;
-        spare.color.setHex(0xff3fae);
+        spare.color.copy(lit.lampColor);
         fromJuggler(lit.at, JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.3, spare.position);
       }
     }

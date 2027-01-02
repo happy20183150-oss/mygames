@@ -2277,7 +2277,7 @@ type GlowMaterial = THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | THREE
 export const REEL_NAMES = ['left', 'center', 'right'] as const;
 export type ReelName = (typeof REEL_NAMES)[number];
 /** Prints that ship as image files; each has a drawn stand-in for the moments (or contexts) without it. */
-const PACHISLOT_ART = ['reel-left', 'reel-center', 'reel-right', 'gogo-lamp-off', 'gogo-lamp-on'] as const;
+const PACHISLOT_ART = ['reel-left', 'reel-center', 'reel-right', 'gogo-lamp-off', 'gogo-lamp-on', 'waist-panel'] as const;
 type PachislotArt = (typeof PACHISLOT_ART)[number];
 
 /** One reel symbol inside a `w` x `h` cell centred on the origin. Plain vector shapes only. */
@@ -2346,8 +2346,8 @@ function drawJugglerSymbol(ctx: CanvasRenderingContext2D, kind: JugglerSymbol, w
       for (let row = 0; row < 4; row++) for (let k = 0; k < 4 - row; k++) {
         const x = (k - (3 - row) / 2) * r * 0.58;
         const y = -r * 0.45 + row * r * 0.44;
-        disc(x, y, r * 0.3, '#6a2bb8', '#2f0f5c');
-        disc(x - r * 0.08, y - r * 0.09, r * 0.08, '#d9b8ff');
+        disc(x, y, r * 0.3, '#5cb82a', '#1f5a12');
+        disc(x - r * 0.08, y - r * 0.09, r * 0.08, '#e6ffc0');
       }
       poly([[0, -r * 0.7], [-r * 0.95, -r * 1.02], [-r * 1.15, -r * 0.7], [-r * 0.5, -r * 0.52]], '#3a9a42', '#17521f');
       break;
@@ -2455,7 +2455,8 @@ const PACHISLOT_DRAW: Record<PachislotArt, { w: number; h: number; draw: DrawFn 
   'reel-center': { w: 256, h: 2100, draw: (c, w, h) => drawJugglerStrip(c, w, h, 'center') },
   'reel-right': { w: 256, h: 2100, draw: (c, w, h) => drawJugglerStrip(c, w, h, 'right') },
   'gogo-lamp-off': { w: 256, h: 256, draw: (c, w, h) => drawGogoLamp(c, w, h, false) },
-  'gogo-lamp-on': { w: 256, h: 256, draw: (c, w, h) => drawGogoLamp(c, w, h, true) }
+  'gogo-lamp-on': { w: 256, h: 256, draw: (c, w, h) => drawGogoLamp(c, w, h, true) },
+  'waist-panel': { w: 1024, h: 512, draw: (c, w, h) => drawWaistPanel(c, w, h) }
 };
 
 /** Lit strokes of a seven-segment digit: top, upper right, lower right, bottom, lower left, upper left, middle. */
@@ -2564,198 +2565,454 @@ function chromeFill(ctx: CanvasRenderingContext2D, y: number, size: number): Can
   return g;
 }
 
-/** Ringmaster blowing a trumpet, `dir` is the way the horn points. */
+/** Gold glint: four long points, four short. */
+function sparkle(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fill = '#ffe27a'): void {
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i * Math.PI) / 8;
+    const k = i % 2 ? r * 0.16 : i % 4 ? r * 0.42 : r;
+    ctx.lineTo(x + Math.cos(a) * k, y + Math.sin(a) * k);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+/** Wedges fanning out from a point, alternating through `tones`. Clip before calling. */
+function burst(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, count: number, tones: readonly string[]): void {
+  for (let i = 0; i < count; i++) {
+    const a = (i - 0.5) * ((Math.PI * 2) / count) - Math.PI / 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    // A hair of overlap, or the seams between wedges show
+    const b = a + (Math.PI * 2) / count + 0.004;
+    ctx.lineTo(x + Math.cos(b) * r, y + Math.sin(b) * r);
+    ctx.fillStyle = tones[i % tones.length];
+    ctx.fill();
+  }
+}
+
+/** The house clown, `h` tall from chin to hat brim and crown: striped topper, yellow curls, white face, a very wide grin. */
+function clown(ctx: CanvasRenderingContext2D, x: number, y: number, h: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(h, h);
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#14080c';
+  ctx.lineWidth = 0.018;
+  const blob = (bx: number, by: number, rx: number, ry: number, fill: string, line = true): void => {
+    ctx.beginPath();
+    ctx.ellipse(bx, by, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (line) ctx.stroke();
+  };
+  for (const s of [-1, 1]) for (const [bx, by, r] of [[0.3, 0.06, 0.1], [0.37, 0.18, 0.1], [0.31, 0.3, 0.09]]) blob(s * bx, by, r, r, '#ffc61c');
+  blob(0, 0.18, 0.29, 0.3, '#fffaf4');
+  for (const s of [-1, 1]) {
+    blob(s * 0.115, 0.08, 0.085, 0.11, '#ff9fb4', false);
+    blob(s * 0.11, 0.09, 0.034, 0.062, '#14080c', false);
+  }
+  // Grin
+  ctx.beginPath();
+  ctx.moveTo(-0.25, 0.23);
+  ctx.quadraticCurveTo(0, 0.34, 0.25, 0.23);
+  ctx.quadraticCurveTo(0.17, 0.48, 0, 0.48);
+  ctx.quadraticCurveTo(-0.17, 0.48, -0.25, 0.23);
+  ctx.closePath();
+  ctx.fillStyle = '#e8101e';
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-0.15, 0.315);
+  ctx.quadraticCurveTo(0, 0.36, 0.15, 0.315);
+  ctx.quadraticCurveTo(0.08, 0.42, 0, 0.42);
+  ctx.quadraticCurveTo(-0.08, 0.42, -0.15, 0.315);
+  ctx.fillStyle = '#3a040a';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(-0.045, 0.335, 0.09, 0.035);
+  blob(0, 0.2, 0.075, 0.062, '#f01424');
+  blob(-0.022, 0.18, 0.018, 0.013, '#ffd5d8', false);
+  // Topper: flared crown in red and white, starred band, curled brim
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-0.22, -0.06);
+  ctx.lineTo(-0.28, -0.47);
+  ctx.quadraticCurveTo(0, -0.53, 0.28, -0.47);
+  ctx.lineTo(0.22, -0.06);
+  ctx.closePath();
+  ctx.clip();
+  for (let i = 0; i < 7; i++) {
+    ctx.fillStyle = i % 2 ? '#ffffff' : '#e0121f';
+    ctx.beginPath();
+    ctx.moveTo((i / 7 - 0.5) * 0.58, -0.54);
+    ctx.lineTo(((i + 1) / 7 - 0.5) * 0.58, -0.54);
+    ctx.lineTo(((i + 1) / 7 - 0.5) * 0.44, -0.04);
+    ctx.lineTo((i / 7 - 0.5) * 0.44, -0.04);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#1a3fae';
+  ctx.fillRect(-0.3, -0.17, 0.6, 0.12);
+  ctx.restore();
+  for (const k of [-0.14, 0, 0.14]) star(ctx, k, -0.11, 0.04, '#ffffff');
+  ctx.beginPath();
+  ctx.moveTo(-0.22, -0.06);
+  ctx.lineTo(-0.28, -0.47);
+  ctx.quadraticCurveTo(0, -0.53, 0.28, -0.47);
+  ctx.lineTo(0.22, -0.06);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-0.42, -0.1);
+  ctx.quadraticCurveTo(0, 0.05, 0.42, -0.1);
+  ctx.quadraticCurveTo(0.34, 0.05, 0, 0.045);
+  ctx.quadraticCurveTo(-0.34, 0.05, -0.42, -0.1);
+  ctx.closePath();
+  ctx.fillStyle = '#f4f6fc';
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The clown with a brass trumpet, `dir` is the way the horn points. */
 function trumpeter(ctx: CanvasRenderingContext2D, x: number, y: number, h: number, dir: number): void {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(dir * h, h);
-  const box = (fill: string, a: number, b: number, w: number, d: number): void => {
-    ctx.fillStyle = fill;
-    ctx.fillRect(a, b, w, d);
-  };
-  box('#1b1a20', -0.17, -0.02, 0.3, 0.36);
-  ctx.strokeStyle = '#e8e8ec';
+  ctx.lineJoin = 'round';
+  clown(ctx, -0.1, 0.02, 0.96);
+  ctx.beginPath();
+  ctx.moveTo(0, 0.27);
+  ctx.lineTo(0.46, 0.13);
+  ctx.quadraticCurveTo(0.6, 0.06, 0.68, -0.13);
+  ctx.lineTo(0.82, 0.3);
+  ctx.quadraticCurveTo(0.64, 0.2, 0.48, 0.2);
+  ctx.lineTo(0.02, 0.34);
+  ctx.closePath();
+  const brass = ctx.createLinearGradient(0, -0.1, 0, 0.34);
+  brass.addColorStop(0, '#fff3a8');
+  brass.addColorStop(0.5, '#ffc61c');
+  brass.addColorStop(1, '#b86a08');
+  ctx.fillStyle = brass;
+  ctx.strokeStyle = '#5a2c04';
   ctx.lineWidth = 0.02;
-  ctx.strokeRect(-0.17, -0.02, 0.3, 0.36);
-  box('#d8202f', -0.07, 0.02, 0.12, 0.2);
-  for (const s of [-0.13, 0.03]) box('#2a2930', s, 0.34, 0.1, 0.12);
-  ctx.fillStyle = '#ffe3cf';
-  ctx.beginPath();
-  ctx.arc(-0.02, -0.14, 0.14, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#e01a2e';
+  ctx.stroke();
+  // White glove over the valves
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.ellipse(0.2 + i * 0.075, 0.23 - i * 0.02, 0.042, 0.075, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Show seven: slanted, glossy red, ringed in white and gold. `w` x `h` around the centre. */
+function showSeven(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.transform(1, 0, -0.2, 1, 0, 0);
   ctx.beginPath();
-  ctx.arc(0.09, -0.13, 0.05, 0, Math.PI * 2);
+  ctx.moveTo(-0.5 * w, -0.5 * h);
+  ctx.lineTo(0.5 * w, -0.5 * h);
+  ctx.lineTo(0.47 * w, -0.2 * h);
+  ctx.bezierCurveTo(0.24 * w, 0, 0.14 * w, 0.2 * h, 0.12 * w, 0.5 * h);
+  ctx.lineTo(-0.24 * w, 0.5 * h);
+  ctx.bezierCurveTo(-0.2 * w, 0.2 * h, 0, -0.02 * h, 0.16 * w, -0.16 * h);
+  ctx.lineTo(-0.32 * w, -0.16 * h);
+  ctx.lineTo(-0.38 * w, 0.04 * h);
+  ctx.lineTo(-0.52 * w, 0.04 * h);
+  ctx.closePath();
+  ctx.lineJoin = 'round';
+  for (const [tone, width] of [['#5c0410', 0.26], ['#ffcf2e', 0.2], ['#ffffff', 0.11]] as const) {
+    ctx.strokeStyle = tone;
+    ctx.lineWidth = h * width;
+    ctx.stroke();
+  }
+  const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  g.addColorStop(0, '#ff4a50');
+  g.addColorStop(0.3, '#e80c1c');
+  g.addColorStop(1, '#a4000e');
+  ctx.fillStyle = g;
   ctx.fill();
-  box('#1b1a20', -0.2, -0.29, 0.36, 0.045);
-  box('#1b1a20', -0.13, -0.48, 0.22, 0.2);
-  box('#d8202f', -0.13, -0.33, 0.22, 0.045);
-  ctx.fillStyle = '#ffc93a';
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
   ctx.beginPath();
-  ctx.moveTo(0.1, -0.1);
-  ctx.lineTo(0.38, -0.12);
-  ctx.lineTo(0.52, -0.24);
-  ctx.lineTo(0.52, 0.06);
-  ctx.lineTo(0.38, -0.06);
-  ctx.lineTo(0.1, -0.07);
+  ctx.moveTo(-0.46 * w, -0.44 * h);
+  ctx.lineTo(0.46 * w, -0.44 * h);
+  ctx.lineTo(0.44 * w, -0.34 * h);
+  ctx.quadraticCurveTo(0, -0.27 * h, -0.47 * w, -0.33 * h);
   ctx.fill();
   ctx.restore();
 }
 
-const black = (ctx: CanvasRenderingContext2D, w: number, h: number): void => {
-  ctx.fillStyle = '#050507';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-};
 const SLAB = '"Rockwell", "Georgia", "Times New Roman", serif';
 
-/** Every flat print on the parlour cabinet, laid out after the machine the house bought. */
-const JUGGLER_PRINT: Record<'big-chance' | 'logo' | 'legend' | 'waist' | 'stars' | 'grille' | 'mascot', { w: number; h: number; glow: number; draw: DrawFn }> = {
+/** The reel glass in the cabinet's own frame (metres). Everything printed or lit on it is cut from one starburst. */
+export const JUGGLER_GLASS = { w: 0.978, top: 1.531, bottom: 1.082, focus: 1.351 } as const;
+interface GlassSpot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export const JUGGLER_SPOTS = {
+  legend: { x: 0, y: 1.5152, w: 0.94, h: 0.0325 },
+  stars: { x: -0.332, y: 1.146, w: 0.05, h: 0.0917 },
+  mascot: { x: 0.43, y: 1.1465, w: 0.11, h: 0.11 },
+  readout: { x: 0, y: 1.1435, w: 0.6, h: 0.1031 }
+} as const satisfies Record<string, GlassSpot>;
+/** The glass is lit this strongly; brighter parts darken their share of the starburst so no edge shows. */
+const GLASS_GLOW = 0.5;
+const GLASS_TINT = 0xb4b4b4;
+const GLASS_LIT_GLOW = 0.8;
+const GLASS_LIT_TINT = 0xdedede;
+const GLASS_LIT_SHADE = 'rgba(0, 0, 0, 0.193)';
+
+/** Crimson rays over the reels, royal blue under them, a gold ribbon where they meet. Mirrors about x = 0. */
+function drawStarburst(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const G = JUGGLER_GLASS;
+  const m = w / G.w;
+  const [cx, cy] = [w / 2, (G.top - G.focus) * m];
+  const reach = w * 0.8;
+  burst(ctx, cx, cy, reach, 48, ['#e8141f', '#ad0714']);
+  const edge = (): void => {
+    ctx.beginPath();
+    ctx.moveTo(-4, h * 0.53);
+    ctx.quadraticCurveTo(w * 0.1, h * 0.69, w * 0.24, h * 0.72);
+    ctx.quadraticCurveTo(cx, h * 0.8, w * 0.76, h * 0.72);
+    ctx.quadraticCurveTo(w * 0.9, h * 0.69, w + 4, h * 0.53);
+  };
+  ctx.save();
+  edge();
+  ctx.lineTo(w + 4, h + 4);
+  ctx.lineTo(-4, h + 4);
+  ctx.closePath();
+  ctx.clip();
+  burst(ctx, cx, cy, reach, 48, ['#1d55d6', '#0e2f92']);
+  ctx.restore();
+  edge();
+  ctx.lineWidth = w * 0.0065;
+  ctx.strokeStyle = '#ffd23c';
+  ctx.stroke();
+  // Metres from the centre line; each glint has a twin on the other side
+  for (const [x, y, r] of [[0.478, 1.405, 0.011], [0.387, 1.362, 0.008], [0.476, 1.24, 0.014], [0.394, 1.226, 0.009], [0.36, 1.2, 0.006], [0.318, 1.095, 0.007], [0.365, 1.1, 0.01], [0.48, 1.088, 0.008], [0.386, 1.492, 0.006]]) {
+    for (const s of [-1, 1]) sparkle(ctx, cx + s * x * m, (G.top - y) * m, r * m);
+  }
+}
+
+/** Fills a print with the piece of starburst that lies behind it on the glass. */
+function glassBehind(ctx: CanvasRenderingContext2D, w: number, h: number, at: GlassSpot, lit = false): void {
+  const G = JUGGLER_GLASS;
+  const sx = w / at.w;
+  const sy = h / at.h;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, w, h);
+  ctx.clip();
+  ctx.scale(sx / 1000, sy / 1000);
+  ctx.translate((-at.x + at.w / 2 - G.w / 2) * 1000, (at.y + at.h / 2 - G.top) * 1000);
+  drawStarburst(ctx, G.w * 1000, (G.top - G.bottom) * 1000);
+  ctx.restore();
+  if (lit) {
+    ctx.fillStyle = GLASS_LIT_SHADE;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+}
+
+function goldFill(ctx: CanvasRenderingContext2D, top: number, bottom: number): CanvasGradient {
+  const g = ctx.createLinearGradient(0, top, 0, bottom);
+  g.addColorStop(0, '#fff6b0');
+  g.addColorStop(0.45, '#ffd02a');
+  g.addColorStop(1, '#e08a06');
+  return g;
+}
+
+/** Stand-in for the waist glass until its artwork has loaded. */
+function drawWaistPanel(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  burst(ctx, w / 2, h * 0.56, w, 40, ['#ee1620', '#c40a16']);
+  ctx.strokeStyle = '#e2b64a';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(22, 22, w - 44, h - 44);
+  for (const s of [-1, 1]) for (const [x, y, r] of [[394, 166, 62], [416, 396, 46], [326, 92, 20], [300, 300, 16], [450, 270, 18]]) sparkle(ctx, w / 2 + s * x, y, r);
+  ctx.beginPath();
+  ctx.arc(w / 2, h * 0.5, h * 0.39, 0, Math.PI * 2);
+  ctx.fillStyle = '#101c5c';
+  ctx.fill();
+  ctx.lineWidth = 26;
+  ctx.strokeStyle = goldFill(ctx, h * 0.1, h * 0.9);
+  ctx.stroke();
+  clown(ctx, w / 2, h * 0.49, h * 0.72);
+  ctx.fillStyle = goldFill(ctx, h * 0.72, h * 0.93);
+  ctx.strokeStyle = '#4a2604';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.27, h * 0.74);
+  ctx.quadraticCurveTo(w / 2, h * 0.82, w * 0.73, h * 0.74);
+  ctx.lineTo(w * 0.71, h * 0.89);
+  ctx.quadraticCurveTo(w / 2, h * 0.97, w * 0.29, h * 0.89);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `900 62px ${SLAB}`;
+  ctx.fillStyle = '#3a1a04';
+  ctx.fillText("I'm JUGGLER", w / 2, h * 0.86, w * 0.38);
+}
+
+/** Every flat print on the parlour cabinet except the waist glass, which ships as artwork. */
+const JUGGLER_PRINT: Record<'big-chance' | 'logo' | 'legend' | 'surround' | 'stars' | 'grille' | 'mascot', { w: number; h: number; glow: number; draw: DrawFn }> = {
   'big-chance': {
-    w: 1408, h: 172, glow: 0.72, draw: (ctx, w, h) => {
-      black(ctx, w, h);
-      ctx.strokeStyle = '#2c2c34';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(3, 3, w - 6, h - 6);
-      ctx.font = `900 46px ${SLAB}`;
-      outlined(ctx, 'BIG CHANCE!', w / 2, 32, '#ffe23a', [['#7a4a00', 7]], 380);
-      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) star(ctx, w / 2 + s * (238 + i * 42), 31, 16, '#17171c', '#d7d9e0', 3);
-      for (let i = 0; i < 3; i++) {
-        ctx.save();
-        ctx.translate(w / 2 + (i - 1) * 300, 112);
-        ctx.transform(1, 0, -0.16, 1, 0, 0);
-        ctx.scale(1.42, 1);
-        drawJugglerSymbol(ctx, 'seven', 200, 128);
-        ctx.restore();
-        ctx.fillStyle = '#ffe23a';
+    w: 2048, h: 250, glow: 0.62, draw: (ctx, w, h) => {
+      // Big-top canvas: red and gold stripes running up to the title
+      burst(ctx, w / 2, -h * 1.5, w * 1.4, 150, ['#d80f1c', '#d80f1c', '#f0a01c', '#a80612', '#a80612', '#f0a01c']);
+      const dusk = ctx.createRadialGradient(w / 2, h * 0.6, h * 0.5, w / 2, h * 0.6, w * 0.42);
+      dusk.addColorStop(0, 'rgba(140, 4, 14, 0.94)');
+      dusk.addColorStop(0.72, 'rgba(150, 4, 14, 0.7)');
+      dusk.addColorStop(1, 'rgba(150, 4, 14, 0)');
+      ctx.fillStyle = dusk;
+      ctx.fillRect(0, 0, w, h);
+      // Scalloped curtain along the top, fringed in gold
+      const swag = w / 16;
+      for (let i = 0; i < 16; i++) {
+        // Parted in the middle for the title
+        if (i > 4 && i < 11) continue;
+        const x = i * swag;
+        const fold = ctx.createLinearGradient(x, 0, x + swag, 0);
+        fold.addColorStop(0, '#7c040e');
+        fold.addColorStop(0.5, '#ff2f38');
+        fold.addColorStop(1, '#7c040e');
         ctx.beginPath();
-        const [sx, sy] = [w / 2 + (i - 1) * 300 + 16, 126];
-        for (let k = 0; k < 8; k++) ctx.lineTo(sx + Math.cos((k * Math.PI) / 4) * (k % 2 ? 4 : k % 4 ? 20 : 34), sy + Math.sin((k * Math.PI) / 4) * (k % 2 ? 4 : k % 4 ? 20 : 34));
+        ctx.moveTo(x, -4);
+        ctx.lineTo(x, 20);
+        ctx.quadraticCurveTo(x + swag / 2, 62, x + swag, 20);
+        ctx.lineTo(x + swag, -4);
+        ctx.fillStyle = fold;
         ctx.fill();
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = '#ffce34';
+        ctx.stroke();
       }
-      trumpeter(ctx, 112, 96, 132, -1);
-      trumpeter(ctx, w - 112, 96, 132, 1);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < 3; i++) {
+        showSeven(ctx, w / 2 + (i - 1) * 372, 178, 280, 100);
+        sparkle(ctx, w / 2 + (i - 1) * 372 + 126, 142, 28, '#fffbe0');
+      }
+      ctx.font = `900 88px ${SLAB}`;
+      outlined(ctx, 'BIG CHANCE!', w / 2, 70, goldFill(ctx, 36, 104), [['#4a020a', 20]], 700);
+      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) star(ctx, w / 2 + s * (396 + i * 58), 72, 25 - i * 3, '#ffd83a', '#7c040e', 4);
+      trumpeter(ctx, 196, 140, 196, -1);
+      trumpeter(ctx, w - 196, 140, 196, 1);
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = '#e0a82a';
+      ctx.strokeRect(5, 5, w - 10, h - 10);
     }
   },
   logo: {
     w: 1408, h: 76, glow: 0.3, draw: (ctx, w, h) => {
       const g = ctx.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, '#e3e5ea');
-      g.addColorStop(0.5, '#a9adb6');
-      g.addColorStop(1, '#6f737d');
+      g.addColorStop(0, '#f1f3f7');
+      g.addColorStop(0.5, '#b4b8c1');
+      g.addColorStop(1, '#7b808a');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
+      // Louvres either side of the badge
       for (const s of [0, 1]) {
         ctx.save();
         if (s) {
           ctx.translate(w, 0);
           ctx.scale(-1, 1);
         }
-        ctx.fillStyle = '#141418';
+        ctx.fillStyle = '#101014';
         ctx.beginPath();
-        ctx.moveTo(26, 12);
-        ctx.lineTo(396, 12);
-        ctx.lineTo(436, h - 12);
-        ctx.lineTo(26, h - 12);
+        ctx.moveTo(26, 14);
+        ctx.lineTo(414, 14);
+        ctx.lineTo(450, h - 14);
+        ctx.lineTo(26, h - 14);
         ctx.fill();
-        ctx.fillStyle = '#3c3e46';
-        for (let y = 20; y < h - 14; y += 10) ctx.fillRect(36, y, 352 + y * 0.5, 3);
+        ctx.fillStyle = '#4a4d56';
+        for (let y = 23; y < h - 18; y += 10) ctx.fillRect(38, y, 362 + y * 0.6, 3);
         ctx.restore();
       }
-      ctx.fillStyle = '#0c0c10';
+      ctx.fillStyle = '#09090c';
       ctx.beginPath();
-      ctx.moveTo(430, 4);
-      ctx.lineTo(w - 430, 4);
-      ctx.lineTo(w - 478, h - 4);
-      ctx.lineTo(478, h - 4);
+      ctx.moveTo(440, 3);
+      ctx.lineTo(w - 440, 3);
+      ctx.lineTo(w - 482, h - 3);
+      ctx.lineTo(482, h - 3);
       ctx.fill();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `900 64px ${SLAB}`;
-      outlined(ctx, 'JUGGLER', w / 2, h / 2 + 3, '#ffffff', [['#7e828c', 4]], 430);
+      ctx.font = `900 62px ${SLAB}`;
+      outlined(ctx, 'JUGGLER', w / 2, h / 2 + 3, chromeFill(ctx, h / 2, 54), [['#5b606b', 5]], 400);
     }
   },
+  surround: { w: 2048, h: 940, glow: GLASS_GLOW, draw: drawStarburst },
   legend: {
-    w: 1408, h: 76, glow: 0.62, draw: (ctx, w, h) => {
-      black(ctx, w, h);
-      const icons = (x: number, y: number, kinds: readonly JugglerSymbol[], size: number): void => kinds.forEach((kind, i) => {
+    w: 2082, h: 72, glow: GLASS_GLOW, draw: (ctx, w, h) => {
+      glassBehind(ctx, w, h, JUGGLER_SPOTS.legend);
+      const plate = (x: number, y: number, pw: number, ph: number, fill: string): void => {
+        ctx.beginPath();
+        ctx.roundRect(x, y, pw, ph, 12);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#ffd23c';
+        ctx.stroke();
+      };
+      const icons = (x: number, kinds: readonly JugglerSymbol[], size: number, step: number): void => kinds.forEach((kind, i) => {
         ctx.save();
-        ctx.translate(x + i * size * 1.3, y);
+        ctx.translate(x + i * step, h / 2);
         drawJugglerSymbol(ctx, kind, size * 1.3, size);
         ctx.restore();
       });
-      const text = (t: string, x: number, y: number, size: number, tone = '#ffffff'): void => {
-        ctx.font = `900 ${size}px "Arial Black", sans-serif`;
+      const text = (t: string, x: number, size: number, tone: string): void => {
+        ctx.font = `900 ${size}px "Arial Black", "Hiragino Sans", sans-serif`;
         ctx.fillStyle = tone;
-        ctx.fillText(t, x, y);
+        ctx.fillText(t, x, h / 2 + 3);
       };
-      text('2', 222, 20, 26);
-      icons(262, 20, ['cherry'], 32);
-      text('14', 404, 20, 26);
-      icons(448, 20, ['bell', 'bell', 'bell'], 32);
-      text('8', 330, 56, 26);
-      icons(366, 56, ['grape', 'grape', 'grape'], 32);
-      text('BONUS GAME', w / 2, 18, 30, '#ffe23a');
-      icons(w / 2 - 90, 55, ['seven', 'seven', 'seven'], 32);
-      icons(w / 2 + 48, 55, ['seven', 'seven', 'bar'], 32);
-      text('10', 940, 20, 26);
-      icons(986, 20, ['pierrot', 'pierrot', 'pierrot'], 32);
-      text('REPLAY', 964, 56, 22);
-      icons(1042, 56, ['replay', 'replay', 'replay'], 32);
-    }
-  },
-  waist: {
-    w: 1408, h: 640, glow: 0.34, draw: (ctx, w, h) => {
-      black(ctx, w, h);
-      ctx.strokeStyle = '#8d919b';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(6, 6, w - 12, h - 12);
-      ctx.strokeStyle = '#2b2d34';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(26, 26, w - 52, h - 52);
-      ctx.font = `italic 900 150px ${SLAB}`;
-      outlined(ctx, 'Mr.', w / 2, 150, '#ffd02e', [['#ffffff', 30], ['#16161a', 18]]);
-      // A top hat tipped over the r
-      ctx.save();
-      ctx.translate(w / 2 + 62, 92);
-      ctx.rotate(0.24);
-      ctx.fillStyle = '#101014';
-      ctx.strokeStyle = '#ffd02e';
-      ctx.lineWidth = 6;
-      for (const [x, y, a, b] of [[-26, -40, 52, 38], [-44, -6, 88, 12]] as const) {
-        ctx.fillRect(x, y, a, b);
-        ctx.strokeRect(x, y, a, b);
+      // Small wins outside, the two bonuses in the middle
+      for (const [x, pw, pay, kinds] of [[14, 250, '8', ['grape', 'grape', 'grape']], [278, 150, '2', ['cherry']], [1554, 250, '14', ['bell', 'bell', 'bell']], [1818, 250, '10', ['pierrot', 'pierrot', 'pierrot']]] as const) {
+        plate(x, 5, pw, h - 10, '#fff6e0');
+        icons(x + 38, kinds, 46, 57);
+        text(pay, x + pw - 38, 44, '#b00613');
       }
-      ctx.restore();
-      ctx.font = `900 250px ${SLAB}`;
-      outlined(ctx, 'JUGGLER', w / 2, 352, chromeFill(ctx, 352, 200), [['#3a6fc4', 78], ['#0a0a0e', 64], ['#e0202e', 50], ['#0a0a0e', 34], ['#f6f7fa', 14]], w - 210);
-      ctx.font = '900 44px "Arial Narrow", "Arial Black", sans-serif';
-      outlined(ctx, "LET'S PLAY EXCITING GAME", w / 2, 556, '#f2f3f6', [['#3a3c44', 6]]);
+      plate(442, 5, 544, h - 10, '#ffd83a');
+      icons(492, ['seven', 'seven', 'seven'], 54, 76);
+      text('BIG', 742, 42, '#b00613');
+      text('280枚', 890, 46, '#1a0a0c');
+      plate(1000, 5, 540, h - 10, '#dbe8ff');
+      icons(1048, ['seven', 'seven', 'bar'], 54, 82);
+      text('REG', 1312, 42, '#123a9e');
+      text('98枚', 1452, 46, '#1a0a0c');
     }
   },
   stars: {
-    w: 96, h: 176, glow: 0.5, draw: (ctx, w, h) => {
-      black(ctx, w, h);
-      for (let i = 0; i < 4; i++) star(ctx, w / 2, 24 + i * 42, 15, '#e0424e', '#ffb9bd', 2);
+    w: 96, h: 176, glow: GLASS_GLOW, draw: (ctx, w, h) => {
+      glassBehind(ctx, w, h, JUGGLER_SPOTS.stars);
+      for (const [x, y, r] of [[0.5, 0.2, 21], [0.32, 0.5, 15], [0.64, 0.78, 25]]) sparkle(ctx, w * x, h * y, r, '#ffe27a');
     }
   },
   mascot: {
-    w: 220, h: 220, glow: 0.55, draw: (ctx, w, h) => {
-      black(ctx, w, h);
+    w: 256, h: 256, glow: GLASS_GLOW, draw: (ctx, w, h) => {
+      glassBehind(ctx, w, h, JUGGLER_SPOTS.mascot);
+      const disc = new Path2D();
+      disc.arc(w / 2, h / 2, w * 0.46, 0, Math.PI * 2);
       ctx.save();
-      ctx.translate(w / 2, h * 0.58);
-      drawJugglerSymbol(ctx, 'pierrot', w, h * 0.72);
+      ctx.clip(disc);
+      burst(ctx, w / 2, h / 2, w, 24, ['#e8141f', '#b80814']);
       ctx.restore();
-      ctx.fillStyle = '#23232a';
-      ctx.strokeStyle = '#e6e7ec';
-      ctx.lineWidth = 4;
-      for (const [x, y, a, b] of [[74, 10, 72, 62], [52, 68, 116, 12]] as const) {
-        ctx.fillRect(x, y, a, b);
-        ctx.strokeRect(x, y, a, b);
-      }
-      ctx.fillStyle = '#e0202e';
-      ctx.fillRect(76, 52, 68, 14);
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#ffd23c';
+      ctx.stroke(disc);
+      clown(ctx, w / 2, h * 0.5, h * 0.8);
     }
   },
   grille: {
@@ -2771,41 +3028,57 @@ const JUGGLER_PRINT: Record<'big-chance' | 'logo' | 'legend' | 'waist' | 'stars'
     }
   }
 };
-export type JugglerPrint = keyof typeof JUGGLER_PRINT;
+export type JugglerPrint = keyof typeof JUGGLER_PRINT | 'waist';
 
 /** Backlit captions: bet numerals on the left bezel, play status on the right. */
 const JUGGLER_TILES = {
-  '3': '#ff4450', '2': '#ff9a2e', '1': '#ffe23a', START: '#ff4450', REPLAY: '#4aa8ff', WAIT: '#a4e84a', 'INSERT|MEDALS': '#ffffff'
+  '3': '#ff4450', '2': '#ff9a2e', '1': '#ffe23a', START: '#ff4450', REPLAY: '#4aa8ff', WAIT: '#a4e84a', 'INSERT|MEDALS': '#dfe4ee'
 } as const;
 export type JugglerTile = keyof typeof JUGGLER_TILES;
 
+/** Where each caption sits on the glass. */
+export const JUGGLER_TILE_SPOT = {
+  '3': { x: -0.436, y: 1.44, w: 0.095, h: 0.076 },
+  '2': { x: -0.436, y: 1.358, w: 0.095, h: 0.076 },
+  '1': { x: -0.436, y: 1.276, w: 0.095, h: 0.076 },
+  START: { x: 0.437, y: 1.45, w: 0.1, h: 0.061 },
+  REPLAY: { x: 0.437, y: 1.379, w: 0.1, h: 0.061 },
+  WAIT: { x: 0.437, y: 1.308, w: 0.1, h: 0.061 },
+  'INSERT|MEDALS': { x: 0.437, y: 1.237, w: 0.1, h: 0.061 }
+} as const satisfies Record<JugglerTile, GlassSpot>;
+
 function drawJugglerTile(ctx: CanvasRenderingContext2D, w: number, h: number, label: JugglerTile, lit: boolean): void {
-  black(ctx, w, h);
+  glassBehind(ctx, w, h, JUGGLER_TILE_SPOT[label], lit);
   const tone = JUGGLER_TILES[label];
   const lines = label.split('|');
   const numeral = lines[0].length === 1;
-  ctx.globalAlpha = lit ? 1 : 0.34;
-  if (!numeral) {
-    ctx.beginPath();
-    ctx.roundRect(5, 5, w - 10, h - 10, 16);
-    ctx.fillStyle = lit ? tone : '#0d0d11';
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = lit ? '#ffffff' : tone;
-    ctx.stroke();
-  }
-  const size = numeral ? h * 0.94 : lines.length > 1 ? h * 0.36 : h * 0.5;
+  const inset = h * 0.05;
+  ctx.beginPath();
+  ctx.roundRect(inset, inset, w - inset * 2, h - inset * 2, h * 0.16);
+  // Smoked glass until the bulb behind it comes on
+  ctx.fillStyle = numeral ? (lit ? '#3a0206' : '#0c0a12') : lit ? tone : '#0c0a12';
+  ctx.fill();
+  ctx.lineWidth = h * 0.04;
+  ctx.strokeStyle = lit ? '#ffffff' : '#8a6a20';
+  ctx.stroke();
+  const size = numeral ? h * 0.9 : lines.length > 1 ? h * 0.34 : h * 0.46;
   ctx.font = `900 ${size}px ${numeral ? SLAB : '"Arial Black", sans-serif'}`;
   lines.forEach((text, i) => {
     const y = h / 2 + (i - (lines.length - 1) / 2) * size * 1.06 + size * 0.05;
-    if (numeral) outlined(ctx, text, w / 2, y, lit ? tone : '#131318', [['#ffffff', h * 0.13], [lit ? '#4a0a0a' : tone, h * 0.07]]);
-    else outlined(ctx, text, w / 2, y, lit ? '#0b0b10' : tone, [], w * 0.86);
+    if (numeral) {
+      ctx.globalAlpha = lit ? 1 : 0.42;
+      outlined(ctx, text, w / 2, y, lit ? tone : '#1a1620', [[lit ? '#ffffff' : tone, h * 0.1], [lit ? '#4a0a0a' : '#0c0a12', h * 0.03]]);
+    } else {
+      ctx.globalAlpha = lit ? 1 : 0.5;
+      outlined(ctx, text, w / 2, y, lit ? '#0b0b10' : tone, [], w * 0.84);
+    }
   });
+  ctx.globalAlpha = 1;
 }
 
 /** CREDIT, COUNT and PAYOUT: three framed LED windows with their captions underneath. */
 function drawJugglerReadout(ctx: CanvasRenderingContext2D, w: number, h: number, credit: string, count: string, payout: string): void {
-  black(ctx, w, h);
+  glassBehind(ctx, w, h, JUGGLER_SPOTS.readout, true);
   const frame = h * 0.7;
   for (const [text, label, at, wide] of [[credit, 'CREDIT', 0.15, 0.24], [count, 'COUNT', 0.5, 0.33], [payout, 'PAYOUT', 0.85, 0.24]] as const) {
     const fw = wide * w;
@@ -2817,15 +3090,15 @@ function drawJugglerReadout(ctx: CanvasRenderingContext2D, w: number, h: number,
     ctx.lineWidth = 8;
     ctx.strokeStyle = '#f2f2f5';
     ctx.stroke();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = '#e0202e';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#ffc61c';
     ctx.stroke();
     const dh = frame * 0.66;
     const dw = dh * 0.52;
     const span = dw * (1 + 1.42 * (text.length - 1));
     sevenSegments(ctx, text, at * w - span / 2, 5 + (frame - dh) / 2, dh);
     ctx.font = `900 ${h * 0.2}px "Arial Black", sans-serif`;
-    outlined(ctx, label, at * w, h * 0.885, '#ff5560', [['#3a0508', 5]], fw);
+    outlined(ctx, label, at * w, h * 0.885, '#ffffff', [['#08133c', 8]], fw);
   }
 }
 
@@ -4218,8 +4491,14 @@ export class MaterialLibrary {
   }
 
   jugglerPrint(name: JugglerPrint): THREE.MeshStandardMaterial {
+    if (name === 'waist') {
+      return this.material('juggler-print:waist', () => {
+        const map = this.pachislotArt('waist-panel');
+        return new THREE.MeshStandardMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: 0.42, color: GLASS_TINT, roughness: 0.24 });
+      });
+    }
     const { w, h, glow, draw } = JUGGLER_PRINT[name];
-    const mat = this.printed(`juggler-print:${name}`, w, h, draw, glow, 0xb4b4b4);
+    const mat = this.printed(`juggler-print:${name}`, w, h, draw, glow, GLASS_TINT);
     mat.roughness = name === 'logo' ? 0.35 : 0.24;
     (mat.map as THREE.Texture).anisotropy = ANISOTROPY;
     return mat;
@@ -4228,7 +4507,9 @@ export class MaterialLibrary {
   /** Lit and unlit faces of a bezel caption are shared by every machine; a cabinet just swaps between them. */
   jugglerTile(label: JugglerTile, lit: boolean): THREE.MeshStandardMaterial {
     const single = label.length === 1;
-    return this.printed(`juggler-tile:${label}:${lit}`, single ? 160 : 320, single ? 128 : 160, (c, w, h) => drawJugglerTile(c, w, h, label, lit), lit ? 0.95 : 0.4, lit ? 0xffffff : 0x8a8a8a);
+    const mat = this.printed(`juggler-tile:${label}:${lit}`, single ? 200 : 320, single ? 160 : 195, (c, w, h) => drawJugglerTile(c, w, h, label, lit), lit ? GLASS_LIT_GLOW : GLASS_GLOW, lit ? GLASS_LIT_TINT : GLASS_TINT);
+    mat.roughness = 0.24;
+    return mat;
   }
 
   /** The lamp's dark face, with the lit print waiting in its emissive channel. `id` keeps neighbours unlit. */
@@ -4345,8 +4626,9 @@ export class MaterialLibrary {
   /** The three LED windows of one machine; `show` repaints only when a figure changes. */
   jugglerReadout(id: string): { mat: THREE.MeshStandardMaterial; show: (credit: string, count: string, payout: string) => void } {
     let last = '';
-    const mat = this.canvas(`juggler-led:${id}`, 1024, 176, (ctx, w, h) => drawJugglerReadout(ctx, w, h, '00', '   ', '  '), 0.95);
+    const mat = this.canvas(`juggler-led:${id}`, 1024, 176, (ctx, w, h) => drawJugglerReadout(ctx, w, h, '00', '   ', '  '), GLASS_LIT_GLOW);
     mat.roughness = 0.24;
+    mat.color.setHex(GLASS_LIT_TINT);
     return {
       mat,
       show: (credit, count, payout) => {

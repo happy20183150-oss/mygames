@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_KEYBINDS, JUGGLER_REELS, JUGGLER_REEL_STOPS, CASINO_STATIONS, EUROPEAN_ROULETTE_WHEEL, SLOT_DRUM_STOPS, SLOT_SYMBOLS,
-  SHOP_CATALOG, type AABB, type GameEvent, type GameSnapshot, type InputState, type Vec3 } from '../src/types/contracts';
+  SHOP_CATALOG, type AABB, type GameEvent, type JugglerFlag, type GameSnapshot, type InputState, type Vec3 } from '../src/types/contracts';
 import { buildStaticColliders, CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT, getBuildingAt } from '../src/world/cityLayout';
 import { distance, elevated, forward, hasLineOfSight, moveCircleSubstepped, offset, rayIntersectsSmoke, raycastAABB, resolveCircleAABB, yawTo } from '../src/engine/physics';
 import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
 import { eye, updateCamera } from '../src/engine/cameraRig';
 import { createGameSimulation, createInitialWorld, GameSimulation } from '../src/simulation/gameSimulation';
-import { drawJugglerFlag } from '../src/simulation/jugglerEngine';
+import { createInitialJuggler, drawJugglerFlag, JugglerEngine } from '../src/simulation/jugglerEngine';
 import { evaluatePokerHand, shuffledDeck } from '../src/simulation/pokerEngine';
 import { bankerDraws, dealBaccarat, finishBaccarat, newBaccarat } from '../src/simulation/baccaratEngine';
 import { readSave, updateRank } from '../src/simulation/heistSystems';
@@ -1793,6 +1793,257 @@ describe('Golden Palm Casino', () => {
       return { g, s, p, j, stop };
     }
 
+    function cabinet() {
+      const j = createInitialJuggler(CASINO_LAYOUT.jugglerMachines[0]);
+      const engine = new JugglerEngine([j]);
+      const clock = engine.clocks.get(j.id)!;
+      const events: GameEvent[] = [];
+      j.credit = 50;
+      function spin(now = 0, bet: 1 | 2 | 3 = 3) {
+        engine.bet(j, bet, events);
+        engine.pull(j, now, events);
+      }
+      function stop(bases: number[], order: readonly (0 | 1 | 2)[] = orders[0]) {
+        bases.forEach((v, i) => j.reelAngles[i] = v * step);
+        for (const reel of order) engine.stop(j, reel, events);
+      }
+      return { j, engine, clock, events, spin, stop };
+    }
+
+    it('parks on three sevens, with grape above and BAR below the right seven, and spins at 8.25 rad/s', () => {
+      const { j, engine, events, spin } = cabinet();
+      expect(j.reelStoppedIndex).toEqual([9,19,19]);
+      expect(j.reelAngles).toEqual([9 * step, 19 * step, 19 * step]);
+      expect([JUGGLER_REELS.left[9], JUGGLER_REELS.center[19]]).toEqual(['seven','seven']);
+      expect(JUGGLER_REELS.right.slice(18)).toEqual(['bar','seven','grape']);
+      spin();
+      engine.update(j, 0.2, 0.2, events);
+      expect(j.reelAngles[0]).toBeCloseTo(9 * step + 8.25 * 0.2);
+    });
+
+    const flags: JugglerFlag[] = ['miss','grape','replay','bell','pierrot','big_solo','reg_solo','bonus_grape',
+      'cherry_single','cherry_double','big_cherry_single','reg_cherry_single','big_cherry_double','reg_cherry_double'];
+    const windowAt = (strip: readonly string[], index: number) => [-1,0,1].map(row => strip[(index + row + 21) % 21]);
+
+    it.each(flags)('controls %s across all 21 bases and all six stop orders', flag => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      for (const order of orders) for (let base = 0; base < 21; base++) {
+        const { j, clock, spin, stop } = cabinet();
+        if (flag === 'bonus_grape') j.activeBonus = 'big';
+        spin();
+        clock.flag = flag;
+        const bases = [base, (base + 7) % 21, (base + 15) % 21];
+        stop(bases, order);
+        expect(j.reelSlipFrames.every(s => s >= 0 && s <= 4)).toBe(true);
+        expect(j.reelStoppedIndex).toEqual(bases.map((v,i) => (v + j.reelSlipFrames[i]) % 21));
+        const [l, c, r] = j.reelStoppedIndex as number[];
+        const left = windowAt(JUGGLER_REELS.left, l);
+        expect(left[1]).not.toBe('cherry');
+        if (!flag.includes('cherry')) {
+          expect(left).not.toContain('cherry');
+          if (flag === 'grape' || flag === 'bonus_grape') expect(j.payoutRemaining).toBe(flag === 'grape' ? 8 : 14);
+          if (flag === 'replay') expect(j.isReplayBet).toBe(true);
+          continue;
+        }
+        const reachable = [0,1,2,3,4].some(slip => [0,2].some(i =>
+          windowAt(JUGGLER_REELS.left, base + slip)[i] === 'cherry'));
+        expect(left.includes('cherry')).toBe(reachable);
+        expect(j.payoutRemaining).toBe(reachable ? 2 : 0);
+        const center = windowAt(JUGGLER_REELS.center, c);
+        expect(windowAt(JUGGLER_REELS.right, r)).not.toContain('cherry');
+        if (flag.endsWith('single')) expect(center).not.toContain('cherry');
+        else {
+          expect(center).toContain('cherry');
+          if (reachable) expect([center[1], center[left.indexOf('cherry')]]).toContain('cherry');
+        }
+        if (/^(big|reg)_/.test(flag)) {
+          expect(j.activeBonus).toBeNull();
+          expect(j.gogoLit).toBe(true);
+          expect(j.dataLamp.pekaCount).toBe(1);
+        }
+      }
+    });
+
+    it.each(['big_cherry_single','reg_cherry_single','big_cherry_double','reg_cherry_double'] as const)(
+      'keeps a pre-announced %s off the bonus lines even when Center stops last', flag => {
+        for (const order of orders) for (const base of [18,19]) {
+          const { j, clock, spin, stop } = cabinet();
+          vi.spyOn(Math, 'random').mockReturnValue(0.99);
+          spin();
+          clock.flag = flag;
+          j.pendingBonus = flag.startsWith('big') ? 'big' : 'reg';
+          j.gogoLit = j.gogoPreAnnounced = true;
+          stop([19,15,base], order);
+          const [l,c,r] = j.reelStoppedIndex as number[];
+          const left = windowAt(JUGGLER_REELS.left, l), center = windowAt(JUGGLER_REELS.center, c);
+          const right = windowAt(JUGGLER_REELS.right, r);
+          for (const [x,y,z] of [[0,0,0],[1,1,1],[2,2,2],[0,1,2],[2,1,0]]) {
+            expect(left[x] === 'seven' && center[y] === 'seven' && ['seven','bar'].includes(right[z])).toBe(false);
+          }
+          expect(j.gogoLit).toBe(true);
+          expect(j.activeBonus).toBeNull();
+        }
+      });
+
+    it.each([['big',0,19,21,294,252], ['reg',0.0033,18,8,112,96]] as const)(
+      'aligns a solo %s immediately and accounts for every bonus medal', (bonus,roll,right,games,gross,net) => {
+        const { j, engine, clock, events, spin, stop } = cabinet();
+        vi.spyOn(Math,'random').mockReturnValueOnce(roll).mockReturnValue(0.99);
+        clock.hasPreviousBonus = true;
+        spin();
+        expect(j.gogoLit).toBe(false);
+        stop([9,19,right]);
+        expect(j).toMatchObject({ activeBonus: bonus, pendingBonus: null, bonusMedalsRemaining: gross,
+          premiumEffect: 'none', gogoLit: false, dataLamp: { pekaCount: 1 } });
+        expect(clock.hasPreviousBonus).toBe(true);
+        const balance = j.credit + j.trayMedals;
+        for (let i = 1; i <= games; i++) {
+          engine.bet(j, 1, events);
+          expect(j.betMedals).toBe(0);
+          spin(5 * i, i % 2 ? 2 : 3);
+          expect(j.betMedals).toBe(2);
+          stop([1,0,2]);
+          expect(j.payoutRemaining).toBe(14);
+          engine.update(j, 1.2, 5 * i + 1.2, events);
+          expect(j.activeBonus).toBe(i < games ? bonus : null);
+          expect(j.bonusMedalsRemaining).toBe(gross - i * 14);
+        }
+        expect(j.credit + j.trayMedals - balance).toBe(net);
+        expect(j.bonusMedalsWon).toBe(gross);
+        expect(j.bonusCountDisplay).toBe(gross);
+        expect(j.specialBgm).toBe(bonus === 'big' ? 'gunkan' : 'none');
+        spin(5 * games + 2);
+        expect(j.phase).toBe('waiting');
+        expect(j.bonusCountDisplay).toBe(gross);
+        engine.update(j, 2.1, 5 * games + 4.1, events);
+        expect(j.phase).toBe('spinning');
+        expect(j.bonusCountDisplay).toBe(0);
+        expect(j.specialBgm).toBe('none');
+      });
+
+    it('uses silent 25% pre-announcement and splits the remaining 75% evenly between GAKO and silence', () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      let pre = 0, gako = 0, silent = 0;
+      for (let i = 0; i < 100; i++) for (const soundRoll of [0.499,0.5]) {
+        const { j, events, spin, stop } = cabinet();
+        random.mockReturnValueOnce(0.0033).mockReturnValueOnce((i + 0.5) / 100).mockReturnValueOnce(soundRoll);
+        spin();
+        expect(sounds(events)).not.toContain('juggler_gako');
+        expect(j.gogoLit).toBe(j.gogoPreAnnounced);
+        stop([1,2,3]);
+        expect(j).toMatchObject({ gogoLit: true, pendingBonus: 'reg', premiumEffect: 'none', dataLamp: { pekaCount: 1 } });
+        if (j.gogoPreAnnounced) {
+          expect(sounds(events)).not.toContain('juggler_gako');
+          pre++;
+        } else if (sounds(events).includes('juggler_gako')) gako++;
+        else silent++;
+        random.mockReset().mockReturnValue(0);
+      }
+      expect([pre,gako,silent]).toEqual([50,75,75]);
+    });
+
+    it.each([['rainbow',0],['chance_only',0.25],['silent_start',0.5],['late_gako',0.75]] as const)(
+      'persists the BIG-only %s effect until alignment and respects its sound timing', (effect,choice) => {
+        const { j, events, clock, engine, spin, stop } = cabinet();
+        const random = vi.spyOn(Math,'random').mockReturnValueOnce(0).mockReturnValueOnce(0.1599)
+          .mockReturnValueOnce(choice).mockReturnValue(0);
+        spin();
+        expect(sounds(events).includes('juggler_lever')).toBe(effect !== 'silent_start');
+        expect(j.gogoPreAnnounced).toBe(effect === 'rainbow' || effect === 'chance_only');
+        expect(sounds(events)).not.toContain('juggler_gako');
+        stop([1,2,3]);
+        expect(j).toMatchObject({ premiumEffect: effect, pendingBonus: 'big', gogoLit: true, dataLamp: { pekaCount: 1 } });
+        if (effect === 'late_gako') {
+          expect(clock.lateGakoSec).toBe(0.45);
+          engine.update(j,0.449,0.449,events);
+          expect(sounds(events)).not.toContain('juggler_gako');
+          engine.update(j,0.001,0.45,events);
+          engine.update(j,1,1.45,events);
+          expect(sounds(events).filter(s => s === 'juggler_gako')).toHaveLength(1);
+          expect(clock.lateGakoSec).toBe(0);
+        }
+        random.mockReturnValue(0.99);
+        spin(5);
+        expect(j.premiumEffect).toBe(effect);
+        stop([9,19,19]);
+        expect(j).toMatchObject({ activeBonus: 'big', premiumEffect: 'none', gogoLit: false, dataLamp: { pekaCount: 1 } });
+      });
+
+    it('cancels a queued delayed GAKO if the bonus aligns before the delay expires', () => {
+      const { j, clock, engine, events, spin, stop } = cabinet();
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.1).mockReturnValueOnce(0.8).mockReturnValue(0.99);
+      spin();
+      engine.update(j, 5, 5, events);
+      stop([1,2,3]);
+      expect(clock.lateGakoSec).toBe(0.45);
+      spin(5.1);
+      stop([9,19,19]);
+      expect(j.activeBonus).toBe('big');
+      engine.update(j, 0.5, 5.6, events);
+      expect(sounds(events)).not.toContain('juggler_gako');
+    });
+
+    it.each([1,2,10,11,22,33,44,55,66,77,88,99,100,110])('selects the correct BIG fanfare on game %i', games => {
+      const { j, clock, events, spin, stop } = cabinet();
+      clock.hasPreviousBonus = true;
+      j.dataLamp.currentGames = games - 1;
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.16).mockReturnValue(0);
+      spin();
+      expect(j).toMatchObject({ premiumEffect: 'none', gogoPreAnnounced: true });
+      stop([9,19,19]);
+      const special = games === 1 ? 'gunkan' : games < 100 && games % 11 === 0 ? 'destiny' : 'none';
+      expect(j.specialBgm).toBe(special);
+      expect(sounds(events)).toContain('juggler_fanfare_' + (special === 'none' ? 'big' : special));
+      expect(j.dataLamp.pekaCount).toBe(1);
+    });
+
+    it('resets premium effects and previous bonus history on rollover, excluding the first BIG of a day', () => {
+      const { j, engine, events, clock, spin, stop } = cabinet();
+      clock.hasPreviousBonus = true;
+      j.premiumEffect = 'rainbow';
+      engine.rollover([j]);
+      expect(clock.hasPreviousBonus).toBe(false);
+      expect(j.premiumEffect).toBe('none');
+      vi.spyOn(Math,'random').mockReturnValueOnce(0).mockReturnValue(0.99);
+      spin();
+      stop([9,19,19]);
+      expect(j.specialBgm).toBe('none');
+      expect(sounds(events)).toContain('juggler_fanfare_big');
+    });
+
+    it('round-trips delayed GAKO and bonus history, and supplies defaults for old machines and clocks', () => {
+      const store = mockStorage();
+      const { g,j,stop } = machine();
+      j.credit = 10;
+      vi.spyOn(Math,'random').mockReturnValueOnce(0).mockReturnValueOnce(0.1).mockReturnValueOnce(0.8).mockReturnValue(0.99);
+      g.jugglerBet(3);
+      g.jugglerLever();
+      stop([1,2,3]);
+      g.manualSave();
+      const data = JSON.parse(store.get(saveKey)!);
+      const clock = data.spinClocks[0][1];
+      expect(clock.lateGakoSec).toBeCloseTo(0.4);
+      clock.hasPreviousBonus = true;
+      store.set(saveKey, JSON.stringify(data));
+      const restored = new GameSimulation();
+      restored.continueGame();
+      expect(sounds(run(restored, 0.35))).not.toContain('juggler_gako');
+      expect(sounds(frame(restored))).toContain('juggler_gako');
+      restored.manualSave();
+      expect(readSave()!.spinClocks![0][1]).toMatchObject({ lateGakoSec: 0, hasPreviousBonus: true });
+
+      delete clock.lateGakoSec;
+      delete clock.hasPreviousBonus;
+      delete data.world.casino.jugglerMachines[0].premiumEffect;
+      delete data.world.casino.jugglerMachines[0].specialBgm;
+      store.set(saveKey, JSON.stringify(data));
+      const legacy = new GameSimulation();
+      legacy.continueGame();
+      legacy.manualSave();
+      expect(legacy.getSnapshot().casino.jugglerMachines[0]).toMatchObject({ premiumEffect: 'none', specialBgm: 'none' });
+      expect(readSave()!.spinClocks![0][1]).toMatchObject({ lateGakoSec: 0, hasPreviousBonus: false });
+    });
+
     it('keeps all nine cabinets private, uses independent odds and resets today at midnight', () => {
       const storage = mockStorage();
       const { s, g, j } = machine();
@@ -1816,7 +2067,7 @@ describe('Golden Palm Casino', () => {
       g.jugglerBet(3);
       g.jugglerLever();
       for (const i of orders[0]) g.jugglerStop(i);
-      expect(j.pendingBonus).toBe('big');
+      expect(j.activeBonus).toBe('big');
     });
 
     it.each(CASINO_LAYOUT.jugglerMachines)('uses the correct seat, view and sand unit for $id', spec => {
@@ -1942,12 +2193,12 @@ describe('Golden Palm Casino', () => {
       j.credit = 50;
       g.jugglerBet(1);
       g.jugglerLever();
-      stop([6,17,3]);
+      stop([3,17,3]);
       expect(j.lastCherryKind).toBe(kind);
       expect(j.gogoLit).toBe(kind === 'single');
-      const [left,center,right] = j.reelStoppedIndex as number[];
+      const [left,center] = j.reelStoppedIndex as number[];
       expect([left-1,left+1].some(i => JUGGLER_REELS.left[i] === 'cherry')).toBe(true);
-      expect([center-1,center,center+1].includes(18) || [right-1,right,right+1].includes(4)).toBe(kind === 'double');
+      expect([-1,0,1].some(row => JUGGLER_REELS.center[(center + row + 21) % 21] === 'cherry')).toBe(kind === 'double');
       expect(j).toMatchObject({ phase: 'payout', payoutRemaining: 2, payoutDisplay: 2, credit: 49 });
       const events = g.step(0.035,idle);
       expect(sounds(events)).toEqual(['juggler_payout_tick']);
@@ -1957,7 +2208,7 @@ describe('Golden Palm Casino', () => {
       expect(p.cash).toBe(10000);
     });
 
-    it.each([['grape',0.1,[1,0,2],8],['bell',0.3358,[3,4,5],14],['pierrot',0.3368,[2,3,0],10]] as const)(
+    it.each([['grape',0.1,[1,0,2],8],['bell',0.3362,[20,7,5],14],['pierrot',0.3372,[8,0,2],10]] as const)(
       'pays the %s role on aligned reels', (_role,roll,bases,amount) => {
         const random = vi.spyOn(Math,'random').mockReturnValue(0);
         const { g,j,stop } = machine();
@@ -1978,7 +2229,7 @@ describe('Golden Palm Casino', () => {
         g.jugglerBet(2);
         expect(j).toMatchObject({ betMedals: 0, credit: 2 });
         j.activeBonus = bonus;
-        j.bonusMedalsRemaining = bonus === 'big' ? 252 : 96;
+        j.bonusMedalsRemaining = bonus === 'big' ? 294 : 112;
         g.jugglerBet(bet);
         expect(j).toMatchObject({ betMedals: 2, credit: 0 });
         g.jugglerLever();
@@ -2003,15 +2254,15 @@ describe('Golden Palm Casino', () => {
       j.dataLamp.currentGames = 123;
       g.jugglerBet(1);
       g.jugglerLever();
-      stop([6,19,bonus === 'big' ? 6 : 3]);
+      stop([9,19,bonus === 'big' ? 19 : 18]);
       expect(j.activeBonus).toBe(bonus);
       expect(j.dataLamp.bonusHistoryBars).toHaveLength(12);
       expect(j.dataLamp.bonusHistoryBars.at(-1)).toBe(124);
       run(g,4.1);
-      const target = bonus === 'big' ? 252 : 96;
+      const target = bonus === 'big' ? 294 : 112;
       j.bonusMedalsWon = j.bonusCountDisplay = target - 14;
       j.bonusMedalsRemaining = 14;
-      g.jugglerBet(1);
+      g.jugglerBet(2);
       g.jugglerLever();
       stop([1,0,2]);
       run(g,1.1);
@@ -2033,43 +2284,41 @@ describe('Golden Palm Casino', () => {
       g.jugglerBet(3);
       g.jugglerLever();
       expect(j.gogoLit).toBe(false);
-      const events = stop([6,17,3]);
+      const events = stop([3,17,3]);
       expect(j).toMatchObject({ lastCherryKind: kind, pendingBonus: bonus, gogoLit: true,
         payoutRemaining: 2, dataLamp: { pekaCount: 1 } });
-      expect(sounds(events).filter(s => s === 'juggler_gako')).toHaveLength(1);
+      expect(sounds(events)).not.toContain('juggler_gako');
     });
 
     it.each([
-      [1, 273.1, 439.8],
-      [2, 269.7, 399.6],
-      [3, 269.7, 331.0],
-      [4, 259.0, 315.1],
-      [5, 259.0, 255.0],
-      [6, 255.0, 255.0]
-    ] as const)('enforces 100% single cherry, 5% double cherry and exact BB/RB odds on setting %i', (setting, bbDenom, rbDenom) => {
-      const samples = 10000;
-      let singleTotal = 0, singleBonus = 0, singleMiss = 0;
-      let doubleTotal = 0, doubleBonus = 0;
-      let bbTotal = 0, rbTotal = 0;
-      for (let i = 0; i < samples; i++) {
-        const flag = drawJugglerFlag(setting, false, (i + 0.5) / samples);
-        if (flag === 'cherry_single') { singleTotal++; singleMiss++; }
-        else if (flag === 'big_cherry_single') { singleTotal++; singleBonus++; bbTotal++; }
-        else if (flag === 'reg_cherry_single') { singleTotal++; singleBonus++; rbTotal++; }
-        else if (flag === 'cherry_double') { doubleTotal++; }
-        else if (flag === 'big_cherry_double') { doubleTotal++; doubleBonus++; bbTotal++; }
-        else if (flag === 'reg_cherry_double') { doubleTotal++; doubleBonus++; rbTotal++; }
-        else if (flag === 'big_solo') { bbTotal++; }
-        else if (flag === 'reg_solo') { rbTotal++; }
-      }
-      expect(singleTotal).toBeGreaterThan(0);
-      expect(singleMiss).toBe(0);
-      expect(singleBonus).toBe(singleTotal);
-      expect(doubleTotal).toBeGreaterThan(0);
-      expect(Math.abs(doubleBonus / doubleTotal - 0.05)).toBeLessThan(0.004);
-      expect(Math.abs(bbTotal / samples - 1 / bbDenom)).toBeLessThan(0.0002);
-      expect(Math.abs(rbTotal / samples - 1 / rbDenom)).toBeLessThan(0.0002);
-    });
+      [1, 273.1, 439.8, 6.02, 2600],
+      [2, 269.7, 399.6, 6.02, 2300],
+      [3, 269.7, 331.0, 6.02, 1950],
+      [4, 259.0, 315.1, 6.02, 1700],
+      [5, 259.0, 255.0, 6.02, 1450],
+      [6, 255.0, 255.0, 5.78, 1350]
+    ] as const)('enforces exact BB/RB odds, 100% single and 5% double overlap on setting %i',
+      (setting, bb, rb, grape, singleDenom) => {
+        const total = 1 / bb + 1 / rb;
+        const bigShare = (1 / bb) / total;
+        const single = 1 / singleDenom, double = 1 / 35.5;
+        const solo = total - single - double * 0.05;
+        const intervals: [JugglerFlag, number][] = [
+          ['big_solo', solo * bigShare], ['reg_solo', solo * (1 - bigShare)],
+          ['big_cherry_single', single * bigShare], ['reg_cherry_single', single * (1 - bigShare)],
+          ['big_cherry_double', double * 0.05 * bigShare], ['reg_cherry_double', double * 0.05 * (1 - bigShare)],
+          ['cherry_double', double * 0.95], ['grape', 1 / grape], ['replay', 1 / 7.298],
+          ['bell', 1 / 1092.3], ['pierrot', 1 / 1092.3]
+        ];
+        // Check both sides of every rare-event boundary without Monte Carlo tolerance.
+        let edge = 0;
+        for (const [flag, width] of intervals) {
+          expect(drawJugglerFlag(setting, false, edge + 1e-12)).toBe(flag);
+          edge += width;
+          expect(drawJugglerFlag(setting, false, edge - 1e-12)).toBe(flag);
+        }
+        expect(drawJugglerFlag(setting, false, edge + 1e-12)).toBe('miss');
+      });
 
     it('falls back to non-bonus single cherry only when a bonus is already pending', () => {
       expect(drawJugglerFlag(1, true, 0.00425)).toBe('cherry_single');
@@ -2082,7 +2331,7 @@ describe('Golden Palm Casino', () => {
       singleAvoid.j.credit = 5;
       singleAvoid.g.jugglerBet(3);
       singleAvoid.g.jugglerLever();
-      singleAvoid.stop([6, 17, 3]);
+      singleAvoid.stop([3, 17, 3]);
       expect(singleAvoid.j.lastCherryKind).toBe('single');
       expect(singleAvoid.j.gogoLit).toBe(true);
       const [, sc, sr] = singleAvoid.j.reelStoppedIndex as number[];
@@ -2095,7 +2344,7 @@ describe('Golden Palm Casino', () => {
       singleAim.j.credit = 5;
       singleAim.g.jugglerBet(3);
       singleAim.g.jugglerLever();
-      singleAim.stop([6, 12, 3]);
+      singleAim.stop([3, 10, 3]);
       expect(singleAim.j.lastCherryKind).toBe('single');
       const [, ac] = singleAim.j.reelStoppedIndex as number[];
       expect(JUGGLER_REELS.center[ac]).toBe('bar');
@@ -2106,13 +2355,11 @@ describe('Golden Palm Casino', () => {
       doubleCase.j.credit = 5;
       doubleCase.g.jugglerBet(3);
       doubleCase.g.jugglerLever();
-      doubleCase.stop([6, 17, 3]);
+      doubleCase.stop([3, 17, 3]);
       expect(doubleCase.j.lastCherryKind).toBe('double');
-      const [, dc, dr] = doubleCase.j.reelStoppedIndex as number[];
-      const hasLinked =
-        [dc - 1, dc, dc + 1].includes(18) ||
-        [dr - 1, dr, dr + 1].includes(4);
-      expect(hasLinked).toBe(true);
+      const [dl, dc] = doubleCase.j.reelStoppedIndex as number[];
+      const row = JUGGLER_REELS.left[dl + 1] === 'cherry' ? 1 : -1;
+      expect([JUGGLER_REELS.center[dc], JUGGLER_REELS.center[(dc + row + 21) % 21]]).toContain('cherry');
     });
 
     it('preserves accumulated payout time and the wait deadline when continuing a save', () => {
@@ -2335,7 +2582,7 @@ describe('Golden Palm Casino', () => {
       resumed.jugglerStop(1);
       resumed.jugglerStop(2);
       expect(resumed.getSnapshot().casino.jugglerMachines[0]).toMatchObject({
-        pendingBonus: 'big', gogoLit: true, trayMedals: 49, id: j.id });
+        activeBonus: 'big', pendingBonus: null, gogoLit: false, trayMedals: 49, id: j.id });
     });
 
     it('migrates v7 nodes, medals, cabinet data, NPCs, controls and card tables', () => {

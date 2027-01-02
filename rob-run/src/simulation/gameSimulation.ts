@@ -1208,7 +1208,7 @@ export class GameSimulation implements IGameSimulation {
       const reel = m.reelSpinning.indexOf(true) as 0 | 1 | 2;
       // Time each press for a reachable bonus symbol, using the same slip logic as the player.
       if (m.pendingBonus) {
-        const target = [6, 19, m.pendingBonus === 'reg' ? 3 : 6][reel];
+        const target = [9, 19, m.pendingBonus === 'reg' ? 18 : 19][reel];
         const base = Math.ceil(m.reelAngles[reel] * 21 / (2 * Math.PI)) % 21;
         if ((target - base + 21) % 21 > 3) return;
       }
@@ -1224,7 +1224,7 @@ export class GameSimulation implements IGameSimulation {
       m.trayMedals -= refill;
       if (m.credit < 3) m.credit = 50;
     }
-    this.parlor.bet(m, m.pendingBonus || m.activeBonus ? 1 : 3, this.events);
+    this.parlor.bet(m, m.activeBonus ? 2 : m.pendingBonus ? 1 : 3, this.events);
     if (this.parlor.pull(m, now, this.events)) {
       state.spinsLeft--;
       state.stopAt = now + 0.85;

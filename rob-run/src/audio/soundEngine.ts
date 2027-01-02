@@ -2223,6 +2223,8 @@ class SoundEngine implements ISoundEngine {
       case 'juggler_replay':
       case 'juggler_fanfare_big':
       case 'juggler_fanfare_reg':
+      case 'juggler_fanfare_gunkan':
+      case 'juggler_fanfare_destiny':
       case 'juggler_wait':
       case 'juggler_medal_in':
       case 'juggler_eject':
@@ -2273,6 +2275,31 @@ class SoundEngine implements ISoundEngine {
     this.tone(to, 'square', freq * 0.998, freq * 0.998, at, len, level);
     this.tone(to, 'square', freq * 1.003, freq * 1.003, at, len, level * 0.8);
     this.tone(to, 'triangle', freq * 2, freq * 2, at, len * 0.8, level * 1.1);
+  }
+
+  /** Synth brass section: two detuned saws with their octave, darkened a little so it blares instead of buzzing. */
+  private brass(to: AudioNode, freq: number, at: number, len: number, level: number): void {
+    this.tone(to, 'sawtooth', freq * 0.997, freq * 0.997, at, len, level);
+    this.tone(to, 'sawtooth', freq * 1.004, freq * 1.004, at, len, level * 0.85);
+    this.tone(to, 'square', freq * 2, freq * 2, at, len * 0.85, level * 0.22);
+    this.tone(to, 'triangle', freq, freq, at, len, level * 0.9);
+  }
+
+  /** Lowpass the brass plays through. It hangs off the voice and goes with it. */
+  private mute(g: Graph, to: AudioNode, hz: number): AudioNode {
+    const f = g.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = hz;
+    f.Q.value = 0.8;
+    f.connect(to);
+    return f;
+  }
+
+  /** Marching snare: a crisp rattle of wires over a short skin. */
+  private snare(to: AudioNode, at: number, level: number): void {
+    this.burst(to, 'highpass', 2900, 2300, 0.8, at, 0.085, level);
+    this.burst(to, 'bandpass', 1500, 900, 1.1, at, 0.05, level * 0.7);
+    this.tone(to, 'triangle', 236, 168, at, 0.045, level * 0.55);
   }
 
   /** The pachislot cabinet: medal slot, micro-switches, stop solenoids, the lamp relay and its FM chip. */
@@ -2495,6 +2522,79 @@ class SoundEngine implements ISoundEngine {
         this.burst(o, 'highpass', 5200, 3400, 0.5, 2.5, 1.1, 0.16);
         for (const n of [523, 659, 784, 1047]) this.tone(o, 'triangle', n, n, 2.5, 1.35, 0.08);
         for (let i = 0; i < 18; i++) this.tone(o, 'sine', i % 2 ? 3136 : 4186, i % 2 ? 3136 : 4186, 2.5 + i * 0.062, 0.09, 0.05);
+        break;
+      }
+      case 'juggler_fanfare_gunkan': {
+        // A parlour march at a brisk two-step: bugle pick-up, the tune in brass, tuba and snare underneath
+        const o = voice(4.4, 0.9, 0.5);
+        const horns = this.mute(g, o, 3400);
+        const beat = 0.24;
+        // [note, start, length] in eighths
+        const tune: [number, number, number][] = [
+          [392, 0, 0.5], [392, 0.5, 0.5], [523, 1, 1], [523, 2, 1], [587, 3, 1], [587, 4, 1], [659, 5, 1.5], [587, 6.5, 0.5], [659, 7, 1],
+          [784, 8, 1.5], [880, 9.5, 0.5], [784, 10, 1], [659, 11, 1], [587, 12, 1], [784, 13, 0.5], [784, 13.5, 0.5], [1047, 14, 3]
+        ];
+        for (const [n, at, len] of tune) {
+          this.brass(horns, n, at * beat, len * beat * 0.94, 0.1);
+          this.chip(o, n * 2, at * beat, len * beat * 0.8, 0.018);
+          // Second trombones a diatonic third or fourth below
+          this.tone(horns, 'sawtooth', n * 0.749, n * 0.749, at * beat, len * beat * 0.9, 0.05);
+        }
+        const bass = [131, 196, 131, 196, 165, 196, 175, 196];
+        for (let i = 0; i < 14; i++) {
+          const at = (i + 1) * beat;
+          if (i % 2 === 0) {
+            const n = i >= 13 ? 131 : bass[(i / 2) % bass.length];
+            this.tone(o, 'triangle', n, n, at, beat * 0.9, 0.32);
+            this.tone(o, 'sine', 118, 46, at, 0.15, 0.5);
+          } else for (const n of [330, 392]) this.tone(horns, 'sawtooth', n, n, at, 0.1, 0.04);
+          // Tap, then tap-a-tap on the off-beat
+          this.snare(o, at, i % 2 ? 0.34 : 0.2);
+          if (i % 2) this.snare(o, at + beat / 2, 0.16);
+          if (i % 4 === 3) this.snare(o, at + beat * 0.75, 0.13);
+        }
+        for (let i = 0; i < 6; i++) this.snare(o, i * beat / 6, 0.08 + i * 0.025);
+        const end = 14 * beat;
+        this.burst(o, 'highpass', 5400, 3600, 0.5, end, 0.8, 0.2);
+        this.tone(o, 'sine', 112, 40, end, 0.3, 0.6);
+        for (const n of [262, 330, 392, 523]) this.brass(horns, n, end, 0.78, 0.045);
+        for (let i = 0; i < 9; i++) this.snare(o, end + i * 0.06, 0.11 + i * 0.012);
+        break;
+      }
+      case 'juggler_fanfare_destiny': {
+        // Fate knocks twice in C minor, then the cabinet laughs it off in C major
+        const o = voice(4.4, 0.92, 0.6);
+        const horns = this.mute(g, o, 2900);
+        const knock = (note: number, fall: number, at: number, hold: number): void => {
+          for (let i = 0; i < 4; i++) {
+            const n = i < 3 ? note : fall;
+            const t = at + i * 0.15;
+            const len = i < 3 ? 0.125 : hold;
+            for (const [k, level] of [[1, 0.13], [0.5, 0.12], [0.25, 0.09]]) this.brass(horns, n * k, t, len, level);
+            this.tone(o, 'sine', i < 3 ? 104 : 88, 44, t, i < 3 ? 0.12 : 0.5, i < 3 ? 0.4 : 0.75);
+            this.burst(o, 'lowpass', 900, 200, 0.8, t, i < 3 ? 0.06 : 0.2, i < 3 ? 0.25 : 0.5);
+          }
+        };
+        knock(784, 622, 0, 0.72);
+        knock(698, 587, 1.16, 0.72);
+        // Timpani roll carries it over
+        for (let i = 0; i < 8; i++) this.tone(o, 'sine', 98, 70, 1.98 + i * 0.045, 0.07, 0.14 + i * 0.03);
+        const start = 2.34;
+        const lead: [number, number, number][] = [
+          [1047, 0, 0.1], [1047, 0.12, 0.1], [1047, 0.24, 0.1], [1319, 0.36, 0.17], [1568, 0.54, 0.17], [1397, 0.72, 0.1], [1319, 0.84, 0.1], [1568, 0.96, 0.16], [2093, 1.14, 0.72]
+        ];
+        for (const [n, at, len] of lead) {
+          this.chip(o, n, start + at, len, 0.058);
+          this.brass(horns, n / 2, start + at, len, 0.06);
+        }
+        for (const [n, at] of [[131, 0], [196, 0.18], [165, 0.36], [196, 0.54], [175, 0.72], [196, 0.96], [131, 1.14]]) {
+          this.tone(o, 'triangle', n, n, start + at, 0.2, 0.3);
+          this.tone(o, 'sine', 128, 44, start + at, 0.13, 0.42);
+          this.snare(o, start + at + 0.09, 0.17);
+        }
+        this.burst(o, 'highpass', 5400, 3600, 0.5, start + 1.14, 0.7, 0.17);
+        for (const n of [523, 659, 784]) this.tone(o, 'triangle', n, n, start + 1.14, 0.74, 0.08);
+        for (let i = 0; i < 11; i++) this.tone(o, 'sine', i % 2 ? 3136 : 4186, i % 2 ? 3136 : 4186, start + 1.14 + i * 0.062, 0.09, 0.045);
         break;
       }
       case 'juggler_fanfare_reg': {

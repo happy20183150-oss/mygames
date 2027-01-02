@@ -10,16 +10,18 @@ const strips = [JUGGLER_REELS.left, JUGGLER_REELS.center, JUGGLER_REELS.right];
 const step = 2 * Math.PI / count;
 const lines = [[0, 0, 0], [1, 1, 1], [-1, -1, -1], [1, 0, -1], [-1, 0, 1]];
 const patterns: Record<Bonus, Pattern> = { big: ['seven','seven','seven'], reg: ['seven','seven','bar'] };
+const premiums = ['rainbow', 'chance_only', 'silent_start', 'late_gako'] as const;
+const gross = { big: 294, reg: 112 };
 const awards = { grape: 8, replay: 0, bell: 14, pierrot: 10 };
 
 // [BIG, REG, grape, singleCherry (bonus-guaranteed)] denominators for S I'm Juggler EX.
 const odds = [
-  [273.1, 439.8, 6.05, 2800],
-  [269.7, 399.6, 6.05, 2400],
-  [269.7, 331.0, 6.05, 2000],
-  [259.0, 315.1, 6.05, 1700],
-  [259.0, 255.0, 6.05, 1450],
-  [255.0, 255.0, 5.79, 1350]
+  [273.1, 439.8, 6.02, 2600],
+  [269.7, 399.6, 6.02, 2300],
+  [269.7, 331.0, 6.02, 1950],
+  [259.0, 315.1, 6.02, 1700],
+  [259.0, 255.0, 6.02, 1450],
+  [255.0, 255.0, 5.78, 1350]
 ] as const;
 
 export function drawJugglerFlag(level: Setting, pending: boolean, roll = Math.random()): JugglerFlag {
@@ -28,8 +30,8 @@ export function drawJugglerFlag(level: Setting, pending: boolean, roll = Math.ra
   // Partition total bonus probability cleanly without adding extra bonuses:
   // single cherry = 100% bonus-guaranteed (ペカ濃厚) during normal play;
   // double/linked cherry = exact 5% bonus overlap.
-  const single = 1 / singleDenom, double = 1 / 35;
-  const overlap = single * 1.0 + double * 0.05;
+  const single = 1 / singleDenom, double = 1 / 35.5;
+  const overlap = single + double * 0.05;
   const solo = 1 - overlap / (big + reg);
   if ((roll -= big * solo) < 0) return pending ? 'miss' : 'big_solo';
   if ((roll -= reg * solo) < 0) return pending ? 'miss' : 'reg_solo';
@@ -41,9 +43,9 @@ export function drawJugglerFlag(level: Setting, pending: boolean, roll = Math.ra
     roll -= probability;
   }
   if ((roll -= 1 / grape) < 0) return 'grape';
-  if ((roll -= 1 / 7.3) < 0) return 'replay';
-  if ((roll -= 1 / 1024) < 0) return 'bell';
-  if ((roll -= 1 / 1024) < 0) return 'pierrot';
+  if ((roll -= 1 / 7.298) < 0) return 'replay';
+  if ((roll -= 1 / 1092.3) < 0) return 'bell';
+  if ((roll -= 1 / 1092.3) < 0) return 'pierrot';
   return 'miss';
 }
 
@@ -62,7 +64,8 @@ export function createInitialJuggler(spec: JugglerMachineSpec): Machine {
     bonusCountDisplay: 0, payoutDisplay: 0, payoutRemaining: 0,
     betMedals: 0, isReplayBet: false, waitRemainingSec: 0,
     statusLamps: { start: false, wait: false, replay: false, insertMedals: true },
-    reelAngles: [6 * step, 19 * step, 6 * step], reelStoppedIndex: [6, 19, 6],
+    premiumEffect: 'none', specialBgm: 'none',
+    reelAngles: [9 * step, 19 * step, 19 * step], reelStoppedIndex: [9, 19, 19],
     reelSpinning: [false, false, false], reelSlipFrames: [0, 0, 0], buttonPress: [0, 0, 0],
     leverPull: 0, ejectButtonPress: 0, gogoLit: false, gogoPreAnnounced: false, gogoTriggerId: 0,
     pendingBonus: null, activeBonus: null, bonusMedalsRemaining: 0, bonusMedalsWon: 0,
@@ -89,28 +92,37 @@ function bonusFor(flag: JugglerFlag): Bonus | null {
   return flag.startsWith('big_') ? 'big' : flag.startsWith('reg_') ? 'reg' : null;
 }
 
-function announce(j: Machine, bonus: Bonus, pre: boolean, events: GameEvent[]) {
+function announce(j: Machine, clock: SpinClock, bonus: Bonus, pre: boolean, events: GameEvent[]) {
+  j.premiumEffect = clock.effect ?? 'none';
   j.pendingBonus = bonus;
   j.gogoLit = true;
   j.gogoPreAnnounced = pre;
   j.gogoTriggerId++;
   j.dataLamp.pekaCount++;
-  sound(j, events, 'juggler_gako');
+  if (pre) return;
+  if (j.premiumEffect === 'late_gako') clock.lateGakoSec = 0.45;
+  else if (Math.random() < 0.5) sound(j, events, 'juggler_gako');
 }
 
 const wrap = (i: number) => ((i % count) + count) % count;
 const at = (i: number, stop: number, row: number) => strips[i][wrap(stop + row)];
+const rows = [-1, 0, 1];
+const anyLeftCherry = (left: number | null) => left !== null && rows.some(row => at(0, left, row) === 'cherry');
+const middleLeftCherry = (left: number | null) => left !== null && at(0, left, 0) === 'cherry';
 const cornerCherry = (left: number | null) => left !== null &&
   (at(0, left, 1) === 'cherry' || at(0, left, -1) === 'cherry');
 const triple = (symbol: JugglerSymbol): Pattern => [symbol, symbol, symbol];
 
 const slips = [0, 1, 2, 3, 4];
-const baseIndex = (angle: number) => wrap(Math.ceil(angle / step));
+const baseIndex = (angle: number) => wrap(Math.ceil(angle / step - 1e-10));
 
 function matches(stops: Machine['reelStoppedIndex'], pattern: Pattern, bases?: number[]) {
   return lines.some(line => stops.every((stop, i) => {
     if (stop !== null) return at(i, stop, line[i]) === pattern[i];
-    return !bases || slips.some(slip => at(i, bases[i] + slip, line[i]) === pattern[i]);
+    return !bases || slips.some(slip => {
+      const candidate = bases[i] + slip;
+      return (i !== 0 || !anyLeftCherry(candidate)) && at(i, candidate, line[i]) === pattern[i];
+    });
   }));
 }
 
@@ -130,15 +142,29 @@ function strayWin(stops: Machine['reelStoppedIndex'], target: Pattern | null, bo
   });
 }
 
-// Five consecutive forced wins, including across the seam, would trap the last button.
-function trapsLastReel(stops: Machine['reelStoppedIndex']) {
+function linkedCherry(left: number | null, center: number) {
+  // The middle connects to either corner, even when Center is pressed first.
+  return at(1, center, 0) === 'cherry' || (left !== null &&
+    [-1, 1].some(row => at(0, left, row) === 'cherry' && at(1, center, row) === 'cherry'));
+}
+
+// Five consecutive blocked stops, including across the seam, trap the last button.
+// When Center is last the only clean single-cherry stop may itself be a seven.
+function trapsLastReel(stops: Machine['reelStoppedIndex'], cherry: 'single' | 'double' | null = null) {
   const last = stops.indexOf(null);
   if (last < 0 || last !== stops.lastIndexOf(null)) return false;
   const trial = [...stops] as Machine['reelStoppedIndex'];
   let blocked = 0;
   for (let i = 0; i < count + 4; i++) {
     trial[last] = i % count;
-    if (cornerCherry(trial[0]) || strayWin(trial, null, null)) blocked++;
+    const stray = strayWin(trial, null, null);
+    // A corner can be the only reachable cherry when Left is pressed last.
+    if (cherry && last === 0 && cornerCherry(i) && stray) return true;
+    let invalid = !cherry && anyLeftCherry(trial[0]);
+    if (cherry && last === 0) invalid = middleLeftCherry(i);
+    if (cherry && last === 1) invalid = cherry === 'double'
+      ? !linkedCherry(trial[0], i) : rows.some(row => at(1, i, row) === 'cherry');
+    if (invalid || stray) blocked++;
     else blocked = 0;
     if (blocked === 5) return true;
   }
@@ -147,7 +173,9 @@ function trapsLastReel(stops: Machine['reelStoppedIndex']) {
 
 function selectSlip(j: Machine, flag: JugglerFlag, reel: Reel, base: number) {
   const role = smallRole(flag);
-  const bonus = !bonusFor(flag) && j.pendingBonus ? patterns[j.pendingBonus] : null;
+  // Pre-announcement also sets pendingBonus. A new overlap must still land as a cherry.
+  const eligible = role === 'cherry' ? null : bonusFor(flag) ?? j.pendingBonus;
+  const bonus = eligible && patterns[eligible];
   const target = role && role !== 'cherry' ? triple(role) : null;
   const stops = [...j.reelStoppedIndex] as Machine['reelStoppedIndex'];
   const bases = j.reelAngles.map(baseIndex);
@@ -155,59 +183,75 @@ function selectSlip(j: Machine, flag: JugglerFlag, reel: Reel, base: number) {
   for (const slip of slips) {
     const candidate = wrap(base + slip);
     stops[reel] = candidate;
-    // Keep all five paths open until a button is pressed, independent of press order.
-    const align = bonus && matches(stops, bonus);
-    const cherry = cornerCherry(stops[0]);
-    const pull = target ? matches(stops, target) : role === 'cherry' && cherry;
-    const kick = strayWin(stops, target, bonus) || (!role && !bonus && trapsLastReel(stops));
-    const wrongBonus = bonus && reel === 2 && !align &&
-      [-1, 0, 1].some(row => at(2, candidate, row) === (j.pendingBonus === 'reg' ? 'seven' : 'bar'));
-    // Prefer lines reachable now, but keep an open path if the player waits to press again.
-    const aim = align ? (matches(stops, bonus, bases) ? 200 : 100) : 0;
-    const small = pull ? (target && matches(stops, target, bases) ? 40 : 20) : 0;
-    // A linked cherry pulls an adjacent cherry into the same payline.
-    // A single cherry avoids extra cherries and prefers center/diagonal 7/BAR reach-me stops.
-    // Respect four-stop slip even when no matching symbol is reachable.
-    const linked = role === 'cherry' && reel !== 0 && [-1, 1].some(row =>
-      (stops[0] === null || at(0, stops[0], row) === 'cherry') &&
-      (at(reel, candidate, row) === 'cherry' || at(reel, candidate, reel === 1 ? 0 : -row) === 'cherry'));
-    const extraCherry = role === 'cherry' && reel !== 0 && [-1, 0, 1].some(row => at(reel, candidate, row) === 'cherry');
-    const isBonusSym = (sym: JugglerSymbol) => sym === 'seven' || sym === 'bar';
-    const bonusCenterOrDiag = role === 'cherry' && reel !== 0 && (
-      reel === 1
-        ? isBonusSym(at(1, candidate, 0))
-        : [-1, 1].some(row => (stops[0] === null || at(0, stops[0], row) === 'cherry') && isBonusSym(at(2, candidate, -row)))
-    );
-    const pairScore = flag.endsWith('double')
-      ? (linked ? 30 : extraCherry ? 15 : (flag === 'cherry_double' && bonusCenterOrDiag ? -8 : 0))
-      : (extraCherry ? -40 : (bonusCenterOrDiag ? 18 : 0));
-    const rank = pairScore + aim + small - (kick ? 10 : 0) - (cherry && role !== 'cherry' ? 5 : 0) - (wrongBonus ? 1 : 0);
+    // Hard exclusions outrank even a reachable bonus. Each five-stop window has a clean left stop.
+    if (middleLeftCherry(stops[0]) || (role !== 'cherry' && anyLeftCherry(stops[0]))) continue;
+    let rank = 0;
+    if (bonus && matches(stops, bonus)) rank += matches(stops, bonus, bases) ? 200 : 100;
+    if (target && matches(stops, target)) rank += matches(stops, target, bases) ? 40 : 20;
+    if (role === 'cherry') {
+      if (cornerCherry(stops[0])) rank += 40;
+      if (trapsLastReel(stops, flag.endsWith('double') ? 'double' : 'single')) rank -= 24;
+      if (reel === 2 && stops[0] === null && stops[1] === null) {
+        // Right-first: keep the grape/replay pair off the rows forced by Center's cherry spacing.
+        const middle = at(2, candidate, 0);
+        const safeForSingle = middle === 'seven' || middle === 'bell' || middle === 'pierrot';
+        if (safeForSingle === flag.endsWith('single')) rank++;
+      }
+      if (reel === 1) {
+        const visible = rows.some(row => at(1, candidate, row) === 'cherry');
+        const middle = at(1, candidate, 0);
+        if (flag.endsWith('double')) {
+          rank += linkedCherry(stops[0], candidate) ? 50 : visible ? 25 : 0;
+        } else {
+          rank += visible ? -80 : middle === 'seven' || middle === 'bar' ? 20 : 0;
+        }
+      }
+    }
+    if (strayWin(stops, target, bonus) || (!role && !bonus && trapsLastReel(stops))) rank -= 24;
     if (rank > score) { score = rank; best = slip; }
   }
   return best;
 }
 
-function settle(j: Machine, flag: JugglerFlag, events: GameEvent[]) {
+function settle(j: Machine, clock: SpinClock, events: GameEvent[]) {
+  const { flag } = clock;
   const stops = j.reelStoppedIndex, d = j.dataLamp;
   const role = smallRole(flag), bonus = bonusFor(flag);
-  const hit = !bonus && j.pendingBonus && matches(stops, patterns[j.pendingBonus]) ? j.pendingBonus : null;
+  const eligible = role === 'cherry' ? null : bonus ?? j.pendingBonus;
+  const hit = eligible && matches(stops, patterns[eligible]) ? eligible : null;
   const cost = j.isReplayBet ? 0 : j.betMedals;
   j.isReplayBet = false;
   let medals = 0;
   if (j.activeBonus) {
     medals = 14;
   } else if (hit) {
+    if (bonus && !j.gogoPreAnnounced) d.pekaCount++;
     j.activeBonus = hit;
+    j.premiumEffect = 'none';
+    clock.lateGakoSec = 0;
     j.pendingBonus = null;
     j.gogoLit = j.gogoPreAnnounced = false;
-    j.bonusMedalsRemaining = hit === 'big' ? 252 : 96;
+    j.bonusMedalsRemaining = gross[hit];
     j.bonusMedalsWon = j.bonusCountDisplay = 0;
-    d.bonusHistoryBars.push(d.currentGames);
+    const games = d.currentGames;
+    let fanfare: Sound = hit === 'big' ? 'juggler_fanfare_big' : 'juggler_fanfare_reg';
+    j.specialBgm = 'none';
+    if (hit === 'big' && clock.hasPreviousBonus) {
+      if (games === 1) {
+        j.specialBgm = 'gunkan';
+        fanfare = 'juggler_fanfare_gunkan';
+      } else if (games >= 11 && games <= 99 && games % 11 === 0) {
+        j.specialBgm = 'destiny';
+        fanfare = 'juggler_fanfare_destiny';
+      }
+    }
+    sound(j, events, fanfare);
+    clock.hasPreviousBonus = true;
+    d.bonusHistoryBars.push(games);
     if (d.bonusHistoryBars.length > 12) d.bonusHistoryBars.shift();
     d.currentGames = 0;
     if (hit === 'big') d.bbCount++;
     else d.rbCount++;
-    sound(j, events, hit === 'big' ? 'juggler_fanfare_big' : 'juggler_fanfare_reg');
   } else if (role === 'cherry' && cornerCherry(stops[0])) {
     j.lastCherryKind = flag.endsWith('single') ? 'single' : 'double';
     medals = 2;
@@ -216,7 +260,7 @@ function settle(j: Machine, flag: JugglerFlag, events: GameEvent[]) {
     j.isReplayBet = role === 'replay';
     if (j.isReplayBet) sound(j, events, 'juggler_replay');
   }
-  if (bonus && !j.pendingBonus) announce(j, bonus, false, events);
+  if (bonus && !hit && !j.pendingBonus) announce(j, clock, bonus, false, events);
   if (medals) sound(j, events, 'juggler_payout');
   j.payoutDisplay = j.payoutRemaining = medals;
   if (!j.isReplayBet) j.betMedals = 0;
@@ -233,6 +277,9 @@ export interface SpinClock {
   lastSpinStartSec: number;
   flag: JugglerFlag;
   drainSec: number;
+  lateGakoSec: number;
+  hasPreviousBonus: boolean;
+  effect?: typeof premiums[number];
 }
 
 export class JugglerEngine {
@@ -242,8 +289,14 @@ export class JugglerEngine {
   constructor(machines: Machine[], saved?: [string, SpinClock][]) {
     for (const j of machines) {
       this.#settings.set(j.id, this.randomLevel());
-      this.clocks.set(j.id, saved?.find(([id]) => id === j.id)?.[1] ??
-        { lastSpinStartSec: -4.1, flag: 'miss', drainSec: 0 });
+      j.premiumEffect ??= 'none';
+      j.specialBgm ??= 'none';
+      if (j.activeBonus) j.bonusMedalsRemaining = gross[j.activeBonus] - j.bonusMedalsWon;
+      const prior = saved?.find(([id]) => id === j.id)?.[1];
+      this.clocks.set(j.id, {
+        lastSpinStartSec: -4.1, flag: 'miss', drainSec: 0, ...prior,
+        lateGakoSec: prior?.lateGakoSec ?? 0, hasPreviousBonus: prior?.hasPreviousBonus ?? false
+      });
     }
   }
 
@@ -252,6 +305,11 @@ export class JugglerEngine {
   rollover(machines: Machine[]) {
     for (const j of machines) {
       this.#settings.set(j.id, this.randomLevel());
+      const clock = this.clocks.get(j.id)!;
+      clock.hasPreviousBonus = false;
+      clock.lateGakoSec = 0;
+      clock.effect = undefined;
+      j.premiumEffect = 'none';
       const d = j.dataLamp;
       Object.assign(d, { prevDay2Peka: d.prevDay1Peka, prevDay1Peka: d.pekaCount,
         prevDay2Bb: d.prevDay1Bb, prevDay1Bb: d.bbCount,
@@ -262,8 +320,8 @@ export class JugglerEngine {
 
   bet(j: Machine, medals: 1 | 2 | 3, events: GameEvent[]) {
     if (j.phase !== 'idle' || j.isReplayBet || j.betMedals) return;
-    if (medals !== 1 && medals !== 3 && !(medals === 2 && j.activeBonus)) return;
-    const cost = j.activeBonus && medals === 3 ? 2 : medals;
+    if (j.activeBonus ? medals === 1 : medals === 2) return;
+    const cost = j.activeBonus ? 2 : medals;
     if (j.credit < cost) return;
     j.credit -= cost;
     j.betMedals = cost;
@@ -293,22 +351,30 @@ export class JugglerEngine {
     j.reelStoppedIndex.fill(null);
     j.reelSlipFrames.fill(0);
     j.buttonPress.fill(0);
-    sound(j, events, 'juggler_lever');
+    clock.effect = undefined;
     clock.flag = j.activeBonus ? 'bonus_grape' : draw(this.#settings.get(j.id)!, !!j.pendingBonus);
     if (!j.activeBonus) {
+      j.bonusCountDisplay = 0;
+      j.specialBgm = 'none';
       j.dataLamp.totalGames++;
       j.dataLamp.currentGames++;
       const bonus = bonusFor(clock.flag);
-      if (bonus && Math.random() < 0.25) announce(j, bonus, true, events);
+      if (bonus === 'big' && Math.random() < 0.16) {
+        clock.effect = premiums[Math.floor(Math.random() * premiums.length)];
+      }
+      if (bonus && clock.effect !== 'silent_start' && clock.effect !== 'late_gako' && Math.random() < 0.25) {
+        announce(j, clock, bonus, true, events);
+      }
     }
+    if (clock.effect !== 'silent_start') sound(j, events, 'juggler_lever');
     lamps(j);
   }
 
   stop(j: Machine, reel: Reel, events: GameEvent[]) {
     if (j.phase !== 'spinning' || !j.reelSpinning[reel]) return;
-    const { flag } = this.clocks.get(j.id)!;
+    const clock = this.clocks.get(j.id)!;
     const base = baseIndex(j.reelAngles[reel]);
-    const slip = selectSlip(j, flag, reel, base);
+    const slip = selectSlip(j, clock.flag, reel, base);
     const stop = wrap(base + slip);
     j.reelAngles[reel] = stop * step;
     j.reelStoppedIndex[reel] = stop;
@@ -316,13 +382,20 @@ export class JugglerEngine {
     j.reelSpinning[reel] = false;
     j.buttonPress[reel] = 1;
     sound(j, events, 'juggler_stop');
-    if (!j.reelSpinning.some(Boolean)) settle(j, flag, events);
+    if (!j.reelSpinning.some(Boolean)) settle(j, clock, events);
   }
 
   update(j: Machine, dt: number, now: number, events: GameEvent[]) {
     const clock = this.clocks.get(j.id)!;
     j.leverPull = Math.max(0, j.leverPull - dt * 3);
     j.ejectButtonPress = Math.max(0, j.ejectButtonPress - dt * 5);
+    if (clock.lateGakoSec > 0) {
+      clock.lateGakoSec -= dt;
+      if (clock.lateGakoSec <= 1e-9) {
+        clock.lateGakoSec = 0;
+        sound(j, events, 'juggler_gako');
+      }
+    }
     let spinTime = dt;
     if (j.phase === 'waiting') {
       j.waitRemainingSec -= dt;
@@ -332,7 +405,7 @@ export class JugglerEngine {
       }
     }
     for (let i = 0; i < 3; i++) {
-      if (j.reelSpinning[i]) j.reelAngles[i] += 8 * spinTime;
+      if (j.reelSpinning[i]) j.reelAngles[i] += 8.25 * spinTime;
       j.buttonPress[i] = Math.max(0, j.buttonPress[i] - dt * 5);
     }
     if (j.phase !== 'payout') return;
@@ -350,7 +423,10 @@ export class JugglerEngine {
       sound(j, events, 'juggler_payout_tick');
     }
     if (!j.payoutRemaining) {
-      if (j.activeBonus && j.bonusMedalsWon >= (j.activeBonus === 'big' ? 252 : 96)) j.activeBonus = null;
+      if (j.activeBonus && j.bonusMedalsWon > (j.activeBonus === 'big' ? 280 : 98)) {
+        clock.hasPreviousBonus = true;
+        j.activeBonus = null;
+      }
       j.phase = 'idle';
       clock.drainSec = 0;
       lamps(j);
@@ -359,6 +435,11 @@ export class JugglerEngine {
 
   leave(j: Machine, events: GameEvent[]) {
     if (j.phase === 'spinning') for (const reel of [0,1,2] as const) this.stop(j, reel, events);
+    const clock = this.clocks.get(j.id)!;
+    if (clock.lateGakoSec > 0) {
+      sound(j, events, 'juggler_gako');
+      clock.lateGakoSec = 0;
+    }
     if (j.phase === 'waiting' || j.phase === 'idle') {
       if (!j.isReplayBet) {
         const credit = j.credit + j.betMedals;

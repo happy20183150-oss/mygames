@@ -426,8 +426,6 @@
 @keyframes rr-shake { 25% { transform: translateX(-2px); } 75% { transform: translateX(2px); } }
 
 @keyframes rr-raid { from { opacity: 0; transform: translate(-50%, -20px) scale(1.06); } }
-@keyframes rr-scan { from { background-position: 200% 0; } to { background-position: -100% 0; } }
-@keyframes rr-flip { from { transform: rotateX(80deg); opacity: 0.2; } }
 
 /* ---- loot rarity ---- */
 .rr-hud .is-common { --r: #aab2bd; }
@@ -460,7 +458,9 @@
 .rr-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .rr-tools span { padding: 3px 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.1); font-size: 12.5px; font-weight: 700; }
 .rr-loot-list { flex: 1; min-height: 120px; overflow-y: auto; display: grid; align-content: start; gap: 6px; padding-right: 6px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.3) transparent; pointer-events: auto; }
-.rr-loot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px 14px; padding: 9px 13px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--r) 42%, transparent); background: linear-gradient(90deg, color-mix(in srgb, var(--r) 20%, transparent), rgba(255, 255, 255, 0.045) 60%); }
+.rr-loot { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 5px 14px; padding: 9px 13px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--r) 42%, transparent); background: linear-gradient(90deg, color-mix(in srgb, var(--r) 20%, transparent), rgba(255, 255, 255, 0.045) 60%); }
+.rr-loot-thumb { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--r) 55%, transparent); background: radial-gradient(circle, color-mix(in srgb, var(--r) 26%, #10141d), #0b0e15 85%); }
+.rr-loot-thumb .rr-loot-icon { width: 34px; height: 34px; object-fit: contain; }
 .rr-loot-actions { grid-column: 1 / -1; display: flex; gap: 7px; }
 .rr-empty { padding: 26px 16px; text-align: center; font-size: 13.5px; color: var(--dim); }
 .rr-vault { padding: 12px 15px 14px; display: grid; gap: 9px; border-radius: 10px; background: rgba(249, 185, 52, 0.1); border: 1px solid rgba(249, 185, 52, 0.36); }
@@ -475,27 +475,47 @@
 .rr-repair .rr-bar { --c: #ffb93e; }
 
 /* ---- container search ---- */
-.rr-search { position: absolute; left: calc(50% + 56px); top: 50%; transform: translateY(-50%); width: 326px; max-height: 78vh; padding: 15px 17px 16px; display: flex; flex-direction: column; gap: 11px; border-radius: 14px; border: 1px solid var(--line); background: rgba(12, 14, 21, 0.68); backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); pointer-events: auto; outline: none; }
+.rr-search { position: absolute; left: calc(50% + 56px); top: 50%; transform: translateY(-50%); width: 352px; max-height: 78vh; padding: 15px 17px 16px; display: flex; flex-direction: column; gap: 11px; border-radius: 14px; border: 1px solid var(--line); background: rgba(10, 12, 18, 0.8); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); pointer-events: auto; outline: none; }
 .rr-search h2 { font-size: 18px; font-weight: 800; line-height: 1.3; }
 .rr-search header p { font-size: 12.5px; color: var(--dim); }
-.rr-search-list { display: grid; gap: 6px; overflow-y: auto; perspective: 700px; scrollbar-width: thin; }
+/* Padding leaves room for glows and focus rings inside the scroller */
+.rr-search-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin: -5px; padding: 5px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.3) transparent; }
 .rr-search footer { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .rr-search footer .rr-btn { padding: 8px 12px; font-size: 14px; }
 .rr-search > .rr-bar { --c: #ff9f5a; flex: none; }
-.rr-slotcard { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 54px; padding: 7px 13px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: var(--ink); font: inherit; pointer-events: auto; }
-.rr-slotcard.is-hidden { flex-direction: column; align-items: stretch; justify-content: center; gap: 7px; }
-.rr-slotcard .rr-bar { height: 4px; }
-.rr-scan { font: 700 13px/1.2 Menlo, Consolas, "Hiragino Sans", monospace; color: var(--dim); text-align: left; }
-.rr-slotcard.is-scanning { border-color: rgba(110, 190, 255, 0.6); background: linear-gradient(100deg, rgba(110, 190, 255, 0.08) 40%, rgba(110, 190, 255, 0.36) 50%, rgba(110, 190, 255, 0.08) 60%) 0 0 / 200% 100%; animation: rr-scan 1.1s linear infinite; }
-.rr-slotcard.is-scanning .rr-scan { color: #cfe7ff; }
-.rr-slotcard.is-scanning .rr-bar { --c: #7cc4ff; }
-.rr-slotcard.is-open { cursor: pointer; border-color: var(--r); background: linear-gradient(90deg, color-mix(in srgb, var(--r) 36%, transparent), rgba(14, 16, 24, 0.66) 72%); animation: rr-flip 0.32s ease-out; }
-.rr-slotcard.is-open.is-epic, .rr-slotcard.is-open.is-legendary { box-shadow: 0 0 20px color-mix(in srgb, var(--r) 52%, transparent); }
-.rr-slotcard.is-open:hover { background: linear-gradient(90deg, color-mix(in srgb, var(--r) 58%, transparent), rgba(30, 34, 46, 0.8) 72%); }
-.rr-slotcard:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
-.rr-slotcard.is-toobig .rr-loot-value { color: #ff97a3; }
-.rr-slotcard.is-taken { opacity: 0.5; }
-.rr-slotcard.is-taken .rr-loot-value { font-size: 12.5px; }
+.rr-tile { position: relative; aspect-ratio: 1; min-width: 0; padding: 0; display: grid; place-items: center; overflow: hidden; border-radius: 10px; border: 1.5px solid rgba(255, 255, 255, 0.14); background: #0c0f16; color: var(--ink); font: inherit; pointer-events: auto; }
+.rr-tile:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.rr-tile .rr-loot-icon { width: 84%; height: 84%; object-fit: contain; filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.6)); transition: transform 0.14s ease-out; pointer-events: none; }
+/* Not searched yet: a sealed box */
+.rr-tile.is-hidden { background: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.035) 0 6px, transparent 6px 12px), radial-gradient(circle at 50% 42%, #202736, #0b0e15 78%); }
+.rr-tile-mystery { font-size: 36px; font-weight: 800; line-height: 1; color: rgba(210, 222, 240, 0.3); }
+.rr-tile .rr-bar { position: absolute; left: 9px; right: 9px; bottom: 8px; height: 4px; opacity: 0; }
+.rr-tile.is-scanning { border-color: rgba(124, 196, 255, 0.75); }
+.rr-tile.is-scanning .rr-tile-mystery { color: #a9dbff; animation: rr-probe 0.95s ease-in-out infinite alternate; }
+.rr-tile.is-scanning .rr-bar { --c: #7cc4ff; opacity: 1; }
+/* Found: the picture does the talking, lit from behind in its rarity */
+.rr-tile.is-open { cursor: pointer; border-color: color-mix(in srgb, var(--r) 78%, transparent); background: linear-gradient(315deg, color-mix(in srgb, var(--r) 34%, transparent), transparent 46%), radial-gradient(circle at 50% 46%, color-mix(in srgb, var(--r) 30%, #10141d), #0b0e15 82%); animation: rr-reveal 0.26s ease-out; }
+.rr-tile.is-open.is-epic, .rr-tile.is-open.is-legendary { box-shadow: 0 0 16px color-mix(in srgb, var(--r) 46%, transparent); }
+.rr-tile.is-open:hover { border-color: var(--r); box-shadow: 0 0 0 1px var(--r), 0 0 20px color-mix(in srgb, var(--r) 50%, transparent); }
+.rr-tile.is-open:hover .rr-loot-icon { transform: scale(1.07); }
+.rr-tile-value { position: absolute; right: 5px; bottom: 5px; padding: 1px 6px; border-radius: 6px; background: rgba(6, 8, 13, 0.84); font-size: 11.5px; font-weight: 800; line-height: 1.45; }
+.rr-tile-weight { display: none; position: absolute; left: 5px; top: 5px; padding: 1px 5px; border-radius: 5px; background: #c5203a; color: #fff; font-size: 10.5px; font-weight: 800; line-height: 1.45; }
+.rr-tile.is-toobig .rr-tile-weight { display: block; }
+.rr-tile.is-toobig .rr-tile-value { color: #ff97a3; }
+.rr-tile.is-taken { border-color: rgba(255, 255, 255, 0.1); }
+.rr-tile.is-taken .rr-loot-icon { opacity: 0.3; filter: grayscale(1); }
+.rr-tile-check { position: absolute; right: 5px; bottom: 5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: rgba(63, 224, 160, 0.2); color: var(--mint); font-size: 12px; font-weight: 900; }
+@keyframes rr-probe { from { opacity: 0.45; transform: scale(0.94); } to { opacity: 1; transform: scale(1.06); } }
+@keyframes rr-reveal { from { opacity: 0.2; transform: scale(0.88); } }
+
+.rr-item-tip { position: fixed; left: 0; top: 0; z-index: 60; width: max-content; max-width: min(280px, calc(100vw - 20px)); padding: 11px 14px 12px; display: grid; gap: 7px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--r) 65%, transparent); background: linear-gradient(160deg, color-mix(in srgb, var(--r) 18%, transparent), transparent 55%), #090b11; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6); pointer-events: none; }
+.rr-item-tip strong { font-size: 16.5px; font-weight: 800; line-height: 1.3; }
+.rr-item-tip-kind, .rr-item-tip-facts { display: flex; align-items: baseline; gap: 9px; font-size: 12.5px; color: var(--dim); }
+.rr-item-tip em { padding: 1px 8px; border-radius: 5px; background: var(--r); color: #10131b; font-size: 11.5px; font-weight: 800; }
+.rr-item-tip b { font-size: 17px; font-weight: 800; color: #ffd36b; }
+.rr-item-tip-facts { justify-content: space-between; gap: 22px; }
+.rr-item-tip-facts span { font-size: 13px; font-weight: 700; color: var(--ink); }
+.rr-item-tip p { font-size: 12.5px; font-weight: 800; color: #ff8795; }
 
 /* ---- casino: a low bar, the tables themselves are the show ---- */
 .rr-casino { position: absolute; inset: auto 12px clamp(8px, 1.4vh, 18px); display: grid; justify-items: center; gap: 10px; outline: none; }
@@ -813,7 +833,7 @@
   .rr-legend { gap: 2px 10px; padding: 6px 9px; font-size: 10.5px; }
   .rr-wheel-card { width: 210px; }
   .rr-stamina { width: 155px; }
-  .rr-search { left: 50%; width: 290px; }
+  .rr-search { left: 50%; width: 322px; }
   .rr-speed-row strong { font-size: 44px; }
   .rr-minimap { zoom: 0.76; }
   .rr-lead { margin: 12px 0 14px; }
@@ -876,6 +896,7 @@
   .rr-papers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rr-board { place-items: start center; }
 }
+@media (max-width: 680px) { .rr-search { left: auto; right: 10px; } }
 @media (max-width: 480px) {
   .rr-setting.is-quality { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
