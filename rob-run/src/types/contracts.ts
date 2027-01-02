@@ -55,6 +55,8 @@ export interface WallSegment {
   isGlass?: boolean;
   glassId?: string;
   hasWindow?: boolean;
+  /** If set, physics filters this collider out when the matching id is in `open`. */
+  dynamicId?: string;
 }
 
 export type InteriorPropKind =
@@ -77,7 +79,14 @@ export type InteriorPropKind =
   | 'juggler_bank'
   | 'bj_table'
   | 'roulette_table'
-  | 'bar_counter';
+  | 'poker_table'
+  | 'baccarat_table'
+  | 'prize_exchange'
+  | 'settlement_machine'
+  | 'bar_counter'
+  | 'bar_booth'
+  | 'neon_stage'
+  | 'bottle_shelf';
 
 export interface InteriorPropSpec {
   kind: InteriorPropKind;
@@ -97,7 +106,9 @@ export type ExteriorPropKind =
   | 'fence_van'
   | 'fence_booth'
   | 'casino_pillar'
-  | 'gate_pylon';
+  | 'gate_pylon'
+  | 'tuc_booth'
+  | 'wanted_board';
 
 export interface ExteriorPropSpec {
   id: string;
@@ -131,7 +142,8 @@ export type EnterableBuildingId =
   | 'art_gallery'
   | 'bank'
   | 'laundromat'
-  | 'shell_office';
+  | 'shell_office'
+  | 'girls_bar';
 
 export interface VaultDoorSpec {
   id: string;
@@ -228,6 +240,13 @@ export type HeistNodeType =
   | 'casino_juggler'
   | 'casino_blackjack'
   | 'casino_roulette'
+  | 'casino_poker'
+  | 'casino_baccarat'
+  | 'casino_prize_exchange'
+  | 'casino_settlement'
+  | 'tuc_exchange'
+  | 'girls_bar_seat'
+  | 'wanted_board'
   | 'fence'
   | 'fence_premium'
   | 'extract_gate';
@@ -261,7 +280,7 @@ export interface SecurityCameraSpec {
   fovHalfAngle: number;
 }
 
-export type NpcRole = 'clerk' | 'civilian' | 'police' | 'raider' | 'dealer';
+export type NpcRole = 'clerk' | 'civilian' | 'police' | 'raider' | 'dealer' | 'cast';
 
 export interface NpcSpawnSpec {
   id: string;
@@ -300,6 +319,8 @@ export type UpgradeId =
   | 'home_safe_mk2'
   | 'house_tier_1'
   | 'house_tier_2'
+  | 'garage_expand_1'
+  | 'garage_expand_2'
   | 'barricade_wood'
   | 'barricade_steel'
   | 'auto_turret'
@@ -521,6 +542,21 @@ export const SHOP_CATALOG: ShopItemSpec[] = [
     price: 45000,
     requires: ['house_tier_1']
   },
+  {
+    id: 'garage_expand_1',
+    category: 'home',
+    name: 'ガレージ拡張リフォーム (2台増設・計3台収容)',
+    description: 'おうちの東側に駐車場を2台分増設。盗んだ車やバイクを自宅に保管できる！',
+    price: 28000
+  },
+  {
+    id: 'garage_expand_2',
+    category: 'home',
+    name: '大型ショールーム駐車場 (計5台収容・ガラス屋根)',
+    description: 'さらに2台分拡張した豪華ショールーム駐車場。計5台を自宅に並べて保管可能！',
+    price: 75000,
+    requires: ['garage_expand_1']
+  },
   // Home Defense (Midnight 00:00 Raids)
   {
     id: 'barricade_wood',
@@ -676,8 +712,93 @@ export interface RaidState {
   lastSummary: string | null;
 }
 
-export type CasinoGameKind = 'slots' | 'juggler' | 'blackjack' | 'roulette';
+export type CasinoGameKind = 'slots' | 'juggler' | 'blackjack' | 'roulette' | 'poker' | 'baccarat';
 export type RouletteBetType = 'red' | 'black' | 'even' | 'odd' | 'green' | 'low12' | 'mid12' | 'high12';
+export type BaccaratBetSide = 'player' | 'banker' | 'tie';
+
+export type JugglerDenom = 20 | 100 | 500;
+
+export interface JugglerMachineSpec {
+  id: string;
+  machineNumber: number;
+  denom: JugglerDenom;
+  pos: Vec3;
+  seatPos: Vec3;
+  seatYaw: number;
+}
+
+export interface JugglerDataLampState {
+  totalGames: number;
+  currentGames: number;
+  bbCount: number;
+  rbCount: number;
+  pekaCount: number;
+  prevDay1Peka: number;
+  prevDay2Peka: number;
+  prevDay1Bb: number;
+  prevDay2Bb: number;
+  /** Last 12 bonus game-interval lengths for the bar graph. */
+  bonusHistoryBars: number[];
+  /** Net medal trajectory checkpoints every ~10 games (up to 48 points) for the slump line graph. */
+  slumpPoints: number[];
+}
+
+export interface JugglerStatusLamps {
+  start: boolean;
+  replay: boolean;
+  wait: boolean;
+  insertMedals: boolean;
+}
+
+export interface JugglerMachineState {
+  id: string;
+  machineNumber: number;
+  denom: JugglerDenom;
+  pos: Vec3;
+  seatPos: Vec3;
+  seatYaw: number;
+  phase: 'idle' | 'waiting' | 'spinning' | 'payout';
+  /** 0..50 hard cap inside the machine. */
+  credit: number;
+  /** 3-digit COUNT display: medals acquired during current BIG/REG. */
+  bonusCountDisplay: number;
+  /** 2-digit PAYOUT display: remaining medals draining on current payout. */
+  payoutDisplay: number;
+  /** Internal drain counter for 1-by-1 payout. */
+  payoutRemaining: number;
+  /** Lower tray medal count. */
+  trayMedals: number;
+  /** Medals stored in this machine's Dolubako sitting between cabinet and Data Lamp. */
+  dolubakoMedals: number;
+  /** $0 or $1,000..$10,000 loaded on this machine's sand unit IC card. */
+  icCardBalance: number;
+  betMedals: 0 | 1 | 3;
+  isReplayBet: boolean;
+  /** 4.1s regulation countdown before reels start spinning. */
+  waitRemainingSec: number;
+  statusLamps: JugglerStatusLamps;
+  reelAngles: [number, number, number];
+  reelStoppedIndex: [number | null, number | null, number | null];
+  reelSpinning: [boolean, boolean, boolean];
+  reelSlipFrames: [number, number, number];
+  leverPull: number;
+  buttonPress: [number, number, number];
+  ejectButtonPress: number;
+  gogoLit: boolean;
+  gogoPreAnnounced: boolean;
+  pendingBonus: 'big' | 'reg' | null;
+  activeBonus: 'big' | 'reg' | null;
+  bonusMedalsRemaining: number;
+  bonusMedalsWon: number;
+  lastCherryKind: 'none' | 'single' | 'double';
+  gogoTriggerId: number;
+  /** NPC currently seated and playing this machine, or null. */
+  occupantNpcId: string | null;
+  /** True when the player left medals/credit/dolubako on this machine. */
+  playerOwnedMedals: boolean;
+  /** Public Data Lamp stats (NEVER contains machine setting!). */
+  dataLamp: JugglerDataLampState;
+}
 
 export const SLOT_SYMBOLS = ['🍒', '🍋', '🔔', '💎', '7️⃣'] as const;
 /** Each 3D reel drum repeats the 5 symbols twice evenly every 2π / 10 rad. */
@@ -691,13 +812,16 @@ export type JugglerFlag =
   | 'miss'
   | 'replay'
   | 'grape'
-  | 'cherry'
+  | 'cherry_single'
+  | 'cherry_double'
   | 'bell'
   | 'pierrot'
   | 'big_solo'
   | 'reg_solo'
-  | 'big_cherry'
-  | 'reg_cherry'
+  | 'big_cherry_single'
+  | 'reg_cherry_single'
+  | 'big_cherry_double'
+  | 'reg_cherry_double'
   | 'bonus_grape';
 
 /**
@@ -778,26 +902,71 @@ export const EUROPEAN_ROULETTE_WHEEL = [
   5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26
 ] as const;
 
+export interface PokerState {
+  phase: 'idle' | 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
+  pot: number;
+  currentBet: number;
+  playerBet: number;
+  dealerBet: number;
+  ante: number;
+  playerCards: PlayingCard[];
+  dealerCards: PlayingCard[];
+  dealerCardsHidden: boolean;
+  communityCards: PlayingCard[];
+  playerHandName: string;
+  dealerHandName: string;
+  resultText: string;
+  lastDelta: number;
+  canCheck: boolean;
+  callAmount: number;
+  minRaise: number;
+  dealAnim: number;
+}
+
+export interface BaccaratState {
+  phase: 'idle' | 'dealing' | 'settled';
+  bet: number;
+  betSide: BaccaratBetSide | null;
+  playerCards: PlayingCard[];
+  bankerCards: PlayingCard[];
+  playerTotal: number;
+  bankerTotal: number;
+  winner: BaccaratBetSide | null;
+  lastDelta: number;
+  resultText: string;
+  dealAnim: number;
+}
+
 export const CASINO_STATIONS: Record<CasinoGameKind, { playerPos: Vec3; playerYaw: number; focus: Vec3 }> = {
   slots: {
-    playerPos: { x: -11.45, y: 0, z: -2.0 },
-    playerYaw: Math.PI / 2,
-    focus: { x: -12.85, y: 1.42, z: -2.0 }
+    playerPos: { x: -11.0, y: 0, z: -15.4 },
+    playerYaw: 0,
+    focus: { x: -11.0, y: 1.42, z: -17.5 }
   },
   juggler: {
-    playerPos: { x: -11.45, y: 0, z: 7.2 },
+    playerPos: { x: -20.15, y: 0, z: -12.5 },
     playerYaw: Math.PI / 2,
-    focus: { x: -12.85, y: 1.40, z: 7.2 }
+    focus: { x: -22.2, y: 1.42, z: -12.5 }
   },
   blackjack: {
-    playerPos: { x: 0, y: 0, z: -4.45 },
+    playerPos: { x: 0, y: 0, z: -8.8 },
     playerYaw: 0,
-    focus: { x: 0, y: 1.05, z: -6.55 }
+    focus: { x: 0, y: 1.05, z: -11.0 }
+  },
+  poker: {
+    playerPos: { x: -6.5, y: 0, z: 4.4 },
+    playerYaw: 0,
+    focus: { x: -6.5, y: 1.02, z: 2.0 }
+  },
+  baccarat: {
+    playerPos: { x: 6.5, y: 0, z: 4.4 },
+    playerYaw: 0,
+    focus: { x: 6.5, y: 1.02, z: 2.0 }
   },
   roulette: {
-    playerPos: { x: 9.95, y: 0, z: -2.0 },
+    playerPos: { x: 16.8, y: 0, z: -8.0 },
     playerYaw: -Math.PI / 2,
-    focus: { x: 12.35, y: 1.08, z: -2.4 }
+    focus: { x: 19.5, y: 1.08, z: -8.0 }
   }
 };
 
@@ -852,8 +1021,12 @@ export interface CasinoState {
   bjDealerVisibleTotal: number;
   bjDealerReach: number;
   bjStatus: 'idle' | 'playing' | 'win' | 'blackjack' | 'lose' | 'push';
-  // Authentic 21-koma Juggler pachislot
-  juggler: JugglerState;
+  // Authentic 9-machine 21-koma Juggler parlor (20/100/500 x 3 each)
+  activeJugglerId: string | null;
+  jugglerMachines: JugglerMachineState[];
+  // Poker (Texas Hold'em) & Baccarat (Punto Banco)
+  poker: PokerState;
+  baccarat: BaccaratState;
 }
 
 export type GraphicsQuality = 'ultra' | 'high' | 'standard';
@@ -862,11 +1035,15 @@ export type KeyAction =
   | 'moveForward' | 'moveBack' | 'moveLeft' | 'moveRight'
   | 'sprint' | 'jump' | 'crouch'
   | 'interact' | 'vehicle' | 'mask'
+  | 'fire' | 'aim' | 'meleePunch' | 'meleeKick'
   | 'shout' | 'subdue' | 'suppressor' | 'smoke' | 'medkit'
   | 'reload' | 'firstPerson' | 'inventory'
   | 'weapon1' | 'weapon2' | 'weapon3' | 'weapon4'
   | 'mute'
-  | 'jugglerLever' | 'jugglerStop1' | 'jugglerStop2' | 'jugglerStop3';
+  | 'casinoLeave'
+  | 'jugglerLever' | 'jugglerStop1' | 'jugglerStop2' | 'jugglerStop3'
+  | 'jugglerInsertMedal' | 'jugglerMaxBet' | 'jugglerSingleBet' | 'jugglerEject'
+  | 'jugglerCashIn1k' | 'jugglerCashIn10k' | 'jugglerDispense' | 'jugglerCardEject' | 'jugglerDolubako';
 
 export type KeybindMap = Record<KeyAction, string>;
 
@@ -881,6 +1058,10 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   interact: 'KeyE',
   vehicle: 'KeyF',
   mask: 'KeyM',
+  fire: 'Mouse0',
+  aim: 'Mouse2',
+  meleePunch: 'KeyZ',
+  meleeKick: 'KeyK',
   shout: 'KeyQ',
   subdue: 'KeyT',
   suppressor: 'KeyX',
@@ -894,10 +1075,20 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   weapon3: 'Digit3',
   weapon4: 'Digit4',
   mute: 'KeyU',
+  casinoLeave: 'KeyL',
   jugglerLever: 'Space',
   jugglerStop1: 'KeyA',
   jugglerStop2: 'KeyS',
-  jugglerStop3: 'KeyD'
+  jugglerStop3: 'KeyD',
+  jugglerInsertMedal: 'KeyF',
+  jugglerMaxBet: 'KeyB',
+  jugglerSingleBet: 'KeyV',
+  jugglerEject: 'KeyR',
+  jugglerCashIn1k: 'Digit1',
+  jugglerCashIn10k: 'Digit2',
+  jugglerDispense: 'Digit3',
+  jugglerCardEject: 'Digit4',
+  jugglerDolubako: 'KeyG'
 };
 
 export function formatKeyCode(code: string): string {
@@ -905,6 +1096,11 @@ export function formatKeyCode(code: string): string {
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   if (/^Numpad[0-9]$/.test(code)) return `Num${code.slice(6)}`;
   const special: Record<string, string> = {
+    Mouse0: '左クリック',
+    Mouse1: '中クリック',
+    Mouse2: '右クリック',
+    Mouse3: 'サイド戻',
+    Mouse4: 'サイド進',
     ShiftLeft: 'Shift',
     ShiftRight: 'RShift',
     ControlLeft: 'Ctrl',
@@ -999,6 +1195,30 @@ export interface PlayerState {
   weaponState: WeaponRuntimeState;
   /** Unified carried money — usable anywhere, at risk when busted/KO'd in the city! */
   cash: number;
+  /** Pocket Juggler medals grouped by denomination (20 / 100 / 500). */
+  medals: Record<JugglerDenom, number>;
+  /** $1,000 large gold special prizes obtained at Casino Prize Exchange. */
+  goldPrizesLarge: number;
+  /** $200 small gold special prizes obtained at Casino Prize Exchange. */
+  goldPrizesSmall: number;
+  /** Ejected IC card cash waiting to be refunded at the Settlement Machine. */
+  icCardBalance: number;
+  /** If time.dayCount <= persuasionDebuffUntilDay, persuasion checks are severely penalized. */
+  persuasionDebuffUntilDay: number;
+  meleeAnim: 'none' | 'punch' | 'kick';
+  meleeAnimTimer: number;
+  activeBrawlNpcId: string | null;
+  activeBrawlOrigin: 'none' | 'bribe' | 'persuade' | 'fight' | 'thief';
+  activeBrawlBribeAmount: number;
+  activeJugglerId: string | null;
+  nearbyDolubakoMachineId: string | null;
+  nearbyConfrontNpcId: string | null;
+  /** Silently flipped to true once police sightings/notoriety pass threshold (NO HUD notification!). */
+  isWantedCriminal: boolean;
+  policeSightings: number;
+  notorietyScore: number;
+  garageTier: 0 | 1 | 2;
+  storedVehicles: Array<{ kind: 'civilian' | 'motorcycle'; colorHex: number; bayIndex: number }>;
   /** Safe money stored inside the Home Safe — protected from street busts! */
   vaultCash: number;
   hasHomeSafe: boolean;
@@ -1023,7 +1243,7 @@ export interface PlayerState {
   totalClerkCountInBuilding: number;
 }
 
-export type VehicleKind = 'getaway' | 'police' | 'civilian';
+export type VehicleKind = 'getaway' | 'police' | 'civilian' | 'motorcycle' | 'tank';
 
 export interface VehicleState {
   id: string;
@@ -1043,7 +1263,12 @@ export interface VehicleState {
   hp: number;
   maxHp: number;
   driver: 'none' | 'player' | 'ai';
+  turretYaw?: number;
+  leanAngle?: number;
+  storedInHome?: boolean;
 }
+
+export type NpcArchetype = 'bruiser' | 'agile_elder' | 'weak_elder' | 'average';
 
 export type NpcAnimState =
   | 'idle'
@@ -1055,11 +1280,16 @@ export type NpcAnimState =
   | 'tied'
   | 'seated'
   | 'subdued'
+  | 'melee_punch'
+  | 'melee_kick'
+  | 'hurt'
   | 'down';
 
 export interface NpcState {
   id: string;
   role: NpcRole;
+  archetype: NpcArchetype;
+  displayName: string;
   buildingId?: EnterableBuildingId;
   pos: Vec3;
   yaw: number;
@@ -1074,8 +1304,26 @@ export interface NpcState {
   subdued: boolean;
   seatedInVehicleId: string | null;
   assignedVehicleId?: string;
+  occupiedJugglerId: string | null;
+  stolenMedals: { denom: JugglerDenom; count: number } | null;
+  brawlActive: boolean;
+  meleeAnim: 'none' | 'punch' | 'kick' | 'hurt';
+  meleeAnimTimer: number;
+  harassWinCount: number;
   alive: boolean;
   variant: number;
+}
+
+export interface ActiveConfrontation {
+  npcId: string;
+  npcName: string;
+  archetype: NpcArchetype;
+  context: 'casino_seat' | 'casino_thief' | 'street';
+  machineId: string | null;
+  message: string;
+  persuasionDebuffed: boolean;
+  bribeAvailable: boolean;
+  persuadeAvailable: boolean;
 }
 
 export interface SecurityCameraState {
@@ -1133,8 +1381,67 @@ export type GamePhase =
   | 'inventory'
   | 'looting'
   | 'casino'
+  | 'confront'
+  | 'exchange'
+  | 'settlement'
+  | 'girls_bar'
+  | 'wanted_board'
   | 'caught'
   | 'gameover';
+
+export type GirlsBarGirlId = 'reina' | 'miyu' | 'karen';
+export type GirlsBarDrinkId = 'cast_drink' | 'cocktail' | 'champagne' | 'dom_perignon' | 'champagne_tower';
+export type GirlsBarEnding = 'none' | 'customer_only' | 'tease_friendzone' | 'take_home_success';
+
+export interface GirlsBarChoice {
+  id: string;
+  text: string;
+}
+
+export interface GirlsBarGirlProgress {
+  id: GirlsBarGirlId;
+  name: string;
+  title: string;
+  visits: number;
+  lastVisitDay: number;
+  affection: number;
+  trust: number;
+  totalSpent: number;
+  conquered: boolean;
+}
+
+export interface GirlsBarState {
+  activeGirlId: GirlsBarGirlId | null;
+  turnIndex: number;
+  maxTurnsPerVisit: number;
+  dialogue: string;
+  choices: GirlsBarChoice[];
+  girls: Record<GirlsBarGirlId, GirlsBarGirlProgress>;
+  visitedToday: Record<GirlsBarGirlId, boolean>;
+  lastEnding: GirlsBarEnding;
+  endingMessage: string | null;
+  canInviteAfter: boolean;
+}
+
+export interface WantedBoardState {
+  visible: boolean;
+  playerListed: boolean;
+  bountyAmount: number;
+  charges: string[];
+  sightingsCount: number;
+  otherFugitives: Array<{ name: string; bounty: number; crime: string }>;
+}
+
+export interface HelicopterState {
+  active: boolean;
+  pos: Vec3;
+  yaw: number;
+  rotorAngle: number;
+  spotlightTarget: Vec3;
+  hp: number;
+  maxHp: number;
+  firing: boolean;
+}
 
 export interface GameStats {
   heistsCompleted: number;
@@ -1205,9 +1512,24 @@ export type GameEvent =
         | 'juggler_payout'
         | 'juggler_replay'
         | 'juggler_fanfare_big'
-        | 'juggler_fanfare_reg';
+        | 'juggler_fanfare_reg'
+        | 'juggler_wait'
+        | 'juggler_medal_in'
+        | 'juggler_eject'
+        | 'juggler_dolubako'
+        | 'juggler_sand_dispense'
+        | 'juggler_card_eject'
+        | 'juggler_payout_tick'
+        | 'poker_chip'
+        | 'baccarat_deal';
       pos: Vec3;
     }
+  | { type: 'melee_swing'; pos: Vec3; kind: 'punch' | 'kick'; hit: boolean; fromPlayer: boolean }
+  | { type: 'brawl_result'; victory: boolean; fine: number; message: string }
+  | { type: 'tank_cannon'; from: Vec3; to: Vec3; explosionPos: Vec3 }
+  | { type: 'heli_fire'; from: Vec3; to: Vec3 }
+  | { type: 'roadkill'; pos: Vec3; role: NpcRole }
+  | { type: 'girls_bar_sfx'; kind: 'pour' | 'champagne_pop' | 'heart' | 'awkward' }
   | { type: 'medkit_used'; healed: number }
   | { type: 'income_paid'; amount: number; day: number }
   | { type: 'player_damaged'; amount: number; source: 'bullet' | 'tackle' | 'crash' }
@@ -1241,6 +1563,11 @@ export interface GameSnapshot {
   activeContainer: ActiveContainerState | null;
   inventoryHomeAccess: boolean;
   casino: CasinoState;
+  activeConfrontation: ActiveConfrontation | null;
+  exchangeMode: 'casino_prize' | 'tuc_cash' | 'ic_settlement' | null;
+  helicopter: HelicopterState | null;
+  girlsBar: GirlsBarState;
+  wantedBoard: WantedBoardState | null;
   activeInteraction: ActiveInteraction | null;
   vehiclePrompt: string | null;
   caughtOffer: CaughtOffer | null;
@@ -1266,6 +1593,10 @@ export interface InputState {
   suppressorTogglePressed: boolean;
   smokePressed: boolean;
   medkitPressed: boolean;
+  meleePunchPressed: boolean;
+  meleeKickPressed: boolean;
+  jugglerInsertHeld: boolean;
+  jugglerInsertPressed: boolean;
   fireHeld: boolean;
   firePressed: boolean;
   aimHeld: boolean;
@@ -1301,18 +1632,43 @@ export interface HudCallbacks {
   onRepairBarricade: () => void;
   onSleepToHour: (hour: number) => void;
   onCloseCasino: () => void;
-  onSelectCasinoGame: (game: CasinoGameKind) => void;
   onPlaySlots: (bet: number) => void;
+  onJugglerCashIn: (amount: 1000 | 10000) => void;
+  onJugglerDispenseMedals: () => void;
+  onJugglerEjectCard: () => void;
+  onJugglerInsertMedalStep: () => void;
   onJugglerBet: (medals: 1 | 3) => void;
   onJugglerLever: () => void;
   onJugglerStop: (reelIndex: 0 | 1 | 2) => void;
-  onJugglerSetCoinValue: (value: number) => void;
-  onJugglerSetMode: (mode: JugglerSettingMode) => void;
+  onJugglerEjectCredits: () => void;
+  onJugglerTransferTrayToDolubako: (machineId: string) => void;
+  onJugglerPickupDolubako: (machineId: string) => void;
+  onJugglerCollectTray: (machineId: string) => void;
   onPlayRoulette: (bet: number, betType: RouletteBetType) => void;
   onBjStart: (bet: number) => void;
   onBjHit: () => void;
   onBjStand: () => void;
   onBjDouble: () => void;
+  onPokerStart: (ante: number) => void;
+  onPokerCheckCall: () => void;
+  onPokerRaise: (amount: number) => void;
+  onPokerFold: () => void;
+  onBaccaratPlay: (bet: number, side: BaccaratBetSide) => void;
+  onCloseExchange: () => void;
+  onExchangeMedalsForPrizes: (denom?: JugglerDenom) => void;
+  onExchangePrizesForCash: () => void;
+  onSettleIcCard: () => void;
+  onConfrontPersuade: () => void;
+  onConfrontBribe: (amount: number) => void;
+  onConfrontFight: () => void;
+  onCloseConfrontation: () => void;
+  onStreetConfrontExtort: () => void;
+  onGirlsBarSelectGirl: (girlId: GirlsBarGirlId) => void;
+  onGirlsBarChoose: (choiceId: string) => void;
+  onGirlsBarOrderDrink: (drinkId: GirlsBarDrinkId) => void;
+  onGirlsBarInviteAfter: () => void;
+  onCloseGirlsBar: () => void;
+  onCloseWantedBoard: () => void;
   onCaughtChoice: (choice: 'surrender' | 'bribe' | 'fight') => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleMute: () => void;
@@ -1350,18 +1706,43 @@ export interface IGameSimulation {
   repairBarricade(): void;
   sleepToHour(hour: number): void;
   closeCasino(): void;
-  selectCasinoGame(game: CasinoGameKind): void;
   playSlots(bet: number): void;
+  jugglerCashIn(amount: 1000 | 10000): void;
+  jugglerDispenseMedals(): void;
+  jugglerEjectCard(): void;
+  jugglerInsertMedalStep(): void;
   jugglerBet(medals: 1 | 3): void;
   jugglerLever(): void;
   jugglerStop(reelIndex: 0 | 1 | 2): void;
-  jugglerSetCoinValue(value: number): void;
-  jugglerSetMode(mode: JugglerSettingMode): void;
+  jugglerEjectCredits(): void;
+  jugglerTransferTrayToDolubako(machineId: string): void;
+  jugglerPickupDolubako(machineId: string): void;
+  jugglerCollectTray(machineId: string): void;
   playRoulette(bet: number, betType: RouletteBetType): void;
   bjStart(bet: number): void;
   bjHit(): void;
   bjStand(): void;
   bjDouble(): void;
+  pokerStart(ante: number): void;
+  pokerCheckCall(): void;
+  pokerRaise(amount: number): void;
+  pokerFold(): void;
+  baccaratPlay(bet: number, side: BaccaratBetSide): void;
+  closeExchange(): void;
+  exchangeMedalsForPrizes(denom?: JugglerDenom): void;
+  exchangePrizesForCash(): void;
+  settleIcCard(): void;
+  confrontPersuade(): void;
+  confrontBribe(amount: number): void;
+  confrontFight(): void;
+  closeConfrontation(): void;
+  streetConfrontExtort(): void;
+  girlsBarSelectGirl(girlId: GirlsBarGirlId): void;
+  girlsBarChoose(choiceId: string): void;
+  girlsBarOrderDrink(drinkId: GirlsBarDrinkId): void;
+  girlsBarInviteAfter(): void;
+  closeGirlsBar(): void;
+  closeWantedBoard(): void;
   resolveCaught(choice: 'surrender' | 'bribe' | 'fight'): void;
   resetSave(): void;
   hasSaveData(): boolean;
@@ -1378,6 +1759,7 @@ export interface LoadingOverlayState {
 export interface IWorldRenderer {
   update(snapshot: GameSnapshot, events: GameEvent[], dt: number): void;
   prepareView?(snapshot: GameSnapshot): void;
+  pickCasinoObject?(ndcX: number, ndcY: number): { kind: 'dolubako' | 'juggler_eject'; machineId: string } | null;
   resize(width: number, height: number): void;
   dispose(): void;
 }
@@ -1385,6 +1767,7 @@ export interface IWorldRenderer {
 export interface IHudController {
   update(snapshot: GameSnapshot, events: GameEvent[], isMuted: boolean): void;
   setLoading?(state: LoadingOverlayState): void;
+  openDolubakoPrompt?(machineId: string): void;
   isCapturingKeybind?(): boolean;
   dispose(): void;
 }

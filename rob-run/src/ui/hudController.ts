@@ -4,16 +4,20 @@ import {
   SHOP_CATALOG,
   formatKeyCode,
   type ActiveInteraction,
+  type BaccaratBetSide,
   type CasinoGameKind,
   type EnterableBuildingId,
   type GameEvent,
   type GamePhase,
   type GameSettings,
   type GameSnapshot,
+  type GirlsBarDrinkId,
+  type GirlsBarGirlId,
+  type GirlsBarState,
   type GraphicsQuality,
   type HudCallbacks,
   type IHudController,
-  type JugglerSettingMode,
+  type JugglerDenom,
   type KeyAction,
   type KeybindMap,
   type LoadingOverlayState,
@@ -21,16 +25,19 @@ import {
   type LootItem,
   type LootRarity,
   type MapId,
+  type NpcArchetype,
   type PlayerState,
+  type PokerState,
   type RouletteBetType,
   type ShopCategory,
   type ShopItemSpec,
   type ToastTone,
   type ToolId,
+  type WantedBoardState,
   type WeaponId
 } from '../types/contracts';
 import { rouletteStake } from '../visuals/cityBuilder';
-import { Minimap, pinnedBuilding } from './minimap';
+import { Minimap } from './minimap';
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers – every write is diffed so per-frame updates stay cheap  */
@@ -152,14 +159,17 @@ function meter(label: string, cls: string): Meter {
 
 const CONTROLS: Array<[string, string]> = [
   ['[W] [A] [S] [D]', '移動・運転'],
-  ['[マウス]', '視点／左クリックで射撃・右クリックで構え'],
+  ['[マウス]', '視点'],
+  ['[左クリック]', '射撃'],
+  ['[右クリック]', '構え'],
+  ['[Z] [K]', 'パンチ・キック'],
   ['[M]', 'マスクの着脱'],
   ['[E]', '盗む・調べる（長押し）'],
   ['[Q]', '大声で威嚇（店員を制圧）'],
   ['[T]', '結束バンドで拘束／背後から制圧'],
   ['[X]', 'サプレッサーの着脱'],
   ['[G]', 'スモークグレネード'],
-  ['[F]', '車の乗り降り'],
+  ['[F]', '車・バイクの乗り降り'],
   ['[Shift]', 'ダッシュ・ブースト'],
   ['[Space]', 'ジャンプ・ハンドブレーキ'],
   ['[C]', 'しゃがむ'],
@@ -187,9 +197,9 @@ const LOADING_TIPS = [
   'バッグが重いほど足は遅くなる。欲張る前に故買屋へ',
   '[G] の煙幕は警官の視線を切る。追われたら路地へ',
   '深夜0時には襲撃隊が来る。現金は家の金庫へ移しておこう',
-  'エメラルドに光る屋上看板がハーバー社。標的バーからレーダーに固定できる',
-  'ジャグラーはランプが光れば大当たり。1枚掛けで7を狙おう',
-  '操作キーは設定の「キー配置」で変更できる'
+  '地図に店の名前は載っていない。看板を見て街を覚えよう',
+  'メダルは下皿とドル箱に残る。席を離れる前に回収しよう',
+  '操作キーは設定の「キー配置」で変更できる。マウスのボタンも使える'
 ];
 
 /** One hold at a fence counts out at most this much; mirrors the simulation. */
@@ -214,9 +224,9 @@ const BUILDING_LABEL: Record<EnterableBuildingId, string> = {
   art_gallery: '美術館',
   bank: '中央銀行',
   laundromat: 'コインランドリー',
-  shell_office: 'ハーバー社'
+  shell_office: 'ハーバー社',
+  girls_bar: 'ガールズバー'
 };
-const TARGETS: EnterableBuildingId[] = ['corner_store', 'pharmacy', 'pawn_shop', 'jewelry_store', 'art_gallery', 'shell_office', 'bank'];
 const LOOT_LABEL: Record<LootCategory, string> = { consumables: '商品', medical: '医薬品', electronics: '電子機器', jewelry: '宝飾品', art: '美術品', bullion: '金塊' };
 
 type ShopTab = 'all' | 'combat' | 'gear' | 'garage' | 'home' | 'luxury';
@@ -230,7 +240,7 @@ const SHOP_TABS: Array<{ id: ShopTab; label: string; holds: ShopCategory[] }> = 
 ];
 /** Short names for "XX が必要" hints. */
 const REQUIRE_LABEL: Partial<Record<ShopItemSpec['id'], string>> = {
-  mini_drill: 'ミニドリル', car_engine_1: 'スポーツエンジン', car_engine_2: 'V8ツインターボ', home_safe: '小型金庫', house_tier_1: '中級ハウス', barricade_wood: '木製バリケード'
+  mini_drill: 'ミニドリル', car_engine_1: 'スポーツエンジン', car_engine_2: 'V8ツインターボ', home_safe: '小型金庫', house_tier_1: '中級ハウス', barricade_wood: '木製バリケード', garage_expand_1: 'ガレージ拡張'
 };
 /** The two sleeps offered at the bed. Keys work while the pointer is captured, clicks once it is free. */
 const BED_OPTIONS: Array<{ code: string; key: string; hour: number; label: string }> = [
@@ -305,6 +315,8 @@ function describeEvent(e: GameEvent): { message: string; tone: ToastTone } | nul
       return { message: `購入完了！ ${e.name}`, tone: 'success' };
     case 'mask_toggle':
       return { message: e.isMasked ? 'マスク装着' : 'マスクを外した', tone: 'info' };
+    case 'brawl_result':
+      return { message: e.fine > 0 ? `${e.message}　−${money(e.fine)}` : e.message, tone: e.victory && e.fine <= 0 ? 'success' : 'danger' };
     case 'player_busted':
       return e.method === 'bribe' ? { message: '買収成功！', tone: 'success' } : { message: '逮捕された！', tone: 'danger' };
     default:
@@ -343,6 +355,7 @@ const KEY_GROUPS: Array<{ title: string; keys: Array<[KeyAction, string]> }> = [
     ['jump', 'ジャンプ・ハンドブレーキ'], ['crouch', 'しゃがむ'], ['interact', '盗む・調べる'], ['vehicle', '車の乗り降り']
   ] },
   { title: 'ステルス・戦闘', keys: [
+    ['fire', '射撃'], ['aim', '構え'], ['meleePunch', 'パンチ'], ['meleeKick', 'キック'],
     ['mask', 'マスクの着脱'], ['shout', '大声で威嚇'], ['subdue', '拘束・背後から制圧'], ['suppressor', 'サプレッサー'], ['smoke', 'スモーク'],
     ['reload', 'リロード'], ['firstPerson', '一人称ADS']
   ] },
@@ -350,14 +363,19 @@ const KEY_GROUPS: Array<{ title: string; keys: Array<[KeyAction, string]> }> = [
     ['weapon1', 'ピストル'], ['weapon2', 'SMG'], ['weapon3', 'ショットガン'], ['weapon4', 'ライフル'], ['medkit', '救急キット'],
     ['inventory', 'インベントリ'], ['mute', 'サウンドのオン・オフ']
   ] },
-  { title: 'ジャグラー', keys: [['jugglerLever', 'レバーON'], ['jugglerStop1', '左停止'], ['jugglerStop2', '中停止'], ['jugglerStop3', '右停止']] }
+  { title: 'カジノ・ジャグラー', keys: [
+    ['jugglerInsertMedal', 'メダル投入'], ['jugglerMaxBet', 'MAX BET'], ['jugglerSingleBet', '1 BET'], ['jugglerLever', 'レバー'],
+    ['jugglerStop1', '左停止'], ['jugglerStop2', '中停止'], ['jugglerStop3', '右停止'], ['jugglerEject', '精算（赤ボタン）'],
+    ['jugglerCashIn1k', '$1,000投入'], ['jugglerCashIn10k', '$10,000投入'], ['jugglerDispense', 'メダル貸出'], ['jugglerCardEject', 'カード返却'],
+    ['jugglerDolubako', 'ドル箱'], ['casinoLeave', '席を立つ']
+  ] }
 ];
-/** The cabinet only listens while seated, so its keys may repeat walking keys. All others are live together. */
-const keyContext = (a: KeyAction): boolean => a.startsWith('juggler');
+/** Casino keys only listen while seated, so they may repeat walking keys. All others are live together. */
+const keyContext = (a: KeyAction): boolean => a.startsWith('juggler') || a === 'casinoLeave';
 /** System and browser keys that would be lost or dangerous as controls. */
 const UNBINDABLE = /^(Meta|OS|F\d|ContextMenu|PrintScreen|Power|Sleep|WakeUp|Unidentified)/;
 
-/** Click a cap, press a key. A key already taken trades places, so nothing is ever left unbound. */
+/** Click a cap, press a key or mouse button. One already taken trades places, so nothing is ever left unbound. */
 class KeybindPanel {
   readonly root = h('div', 'rr-binds');
   private readonly caps = new Map<KeyAction, HTMLButtonElement>();
@@ -365,13 +383,13 @@ class KeybindPanel {
   private readonly resetBtn: HTMLButtonElement;
   private current: KeybindMap = { ...DEFAULT_KEYBINDS };
   private capturing: KeyAction | null = null;
+  /** The button just captured is still down: its click and menu belong to the capture, not to the page. */
+  private held = false;
+  private menuUntil = 0;
   private readonly onKey = (e: KeyboardEvent): void => {
-    const action = this.capturing;
-    if (!action) return;
+    if (!this.capturing) return;
     // Ahead of every other listener on the page: the key is being named, not used
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
+    KeybindPanel.swallow(e);
     if (e.repeat) return;
     if (e.code === 'Escape') {
       this.stop('変更をキャンセルしました');
@@ -381,16 +399,38 @@ class KeybindPanel {
       setText(this.note, 'このキーは割り当てできません。別のキーを押してください');
       return;
     }
-    const next = { ...this.current, [action]: e.code };
-    const taken = (Object.keys(this.current) as KeyAction[]).find((a) => a !== action && keyContext(a) === keyContext(action) && this.current[a] === e.code);
-    if (taken) next[taken] = this.current[action];
-    this.current = next;
-    this.stop(taken ? `「${KeybindPanel.label(taken)}」と入れ替えました` : `「${KeybindPanel.label(action)}」を ${formatKeyCode(e.code)} に変更しました`);
-    this.cb.onUpdateSettings({ keybinds: next });
+    this.assign(e.code);
   };
+  private readonly onMouseDown = (e: MouseEvent): void => {
+    this.held = false;
+    if (!this.capturing) return;
+    KeybindPanel.swallow(e);
+    if (e.button > 4) return;
+    this.held = true;
+    this.menuUntil = Infinity;
+    this.assign(`Mouse${e.button}`);
+  };
+  private readonly onMouseUp = (e: MouseEvent): void => {
+    if (!this.held) return;
+    KeybindPanel.swallow(e);
+    this.menuUntil = performance.now() + 400;
+    // The click follows its release at once
+    window.setTimeout(() => (this.held = false), 0);
+  };
+  private readonly onClick = (e: MouseEvent): void => {
+    if (this.held) KeybindPanel.swallow(e);
+  };
+  private readonly onMenu = (e: MouseEvent): void => {
+    if (this.capturing || performance.now() < this.menuUntil) KeybindPanel.swallow(e);
+  };
+  /** Keeps a press from reaching the page. Its default stays, or no mouse event would follow. */
   private readonly onPointer = (e: PointerEvent): void => {
-    if (this.capturing && !(e.target instanceof Node && this.caps.get(this.capturing)?.contains(e.target))) this.stop('');
+    if (this.capturing) e.stopImmediatePropagation();
   };
+  private readonly listeners: Array<[string, EventListener]> = [
+    ['keydown', this.onKey], ['mousedown', this.onMouseDown], ['mouseup', this.onMouseUp], ['click', this.onClick], ['auxclick', this.onClick],
+    ['contextmenu', this.onMenu], ['pointerdown', this.onPointer]
+  ] as Array<[string, EventListener]>;
 
   constructor(private readonly cb: HudCallbacks) {
     for (const group of KEY_GROUPS) {
@@ -398,7 +438,10 @@ class KeybindPanel {
       for (const [action, label] of group.keys) {
         const b = h('button', 'rr-bind-key');
         b.type = 'button';
-        b.addEventListener('click', () => (this.capturing === action ? this.stop('') : this.capture(action)));
+        b.addEventListener('click', () => {
+          b.blur();
+          this.capture(action);
+        });
         this.caps.set(action, b);
         list.append(h('div', 'rr-bind', h('span', '', label), b));
       }
@@ -411,8 +454,7 @@ class KeybindPanel {
       cb.onUpdateSettings({ keybinds: { ...DEFAULT_KEYBINDS } });
     });
     this.paint();
-    window.addEventListener('keydown', this.onKey, true);
-    window.addEventListener('pointerdown', this.onPointer, true);
+    for (const [type, fn] of this.listeners) window.addEventListener(type, fn, true);
   }
 
   get foot(): HTMLElement {
@@ -428,9 +470,27 @@ class KeybindPanel {
     return action;
   }
 
+  private static swallow(e: Event): void {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
+  /** Gives the awaited action `code`; whatever held it takes over the old one. */
+  private assign(code: string): void {
+    const action = this.capturing;
+    if (!action) return;
+    const next = { ...this.current, [action]: code };
+    const taken = (Object.keys(this.current) as KeyAction[]).find((a) => a !== action && keyContext(a) === keyContext(action) && this.current[a] === code);
+    if (taken) next[taken] = this.current[action];
+    this.current = next;
+    this.stop(taken ? `「${KeybindPanel.label(taken)}」と入れ替えました` : `「${KeybindPanel.label(action)}」を ${formatKeyCode(code)} に変更しました`);
+    this.cb.onUpdateSettings({ keybinds: next });
+  }
+
   private capture(action: KeyAction): void {
     this.capturing = action;
-    setText(this.note, 'Escでキャンセル。使用中のキーは入れ替わります');
+    setText(this.note, 'キーかマウスボタンを押す。Escでキャンセル');
     this.paint();
   }
 
@@ -444,7 +504,7 @@ class KeybindPanel {
     for (const [action, b] of this.caps) {
       const on = this.capturing === action;
       toggle(b, 'is-capturing', on);
-      setText(b, on ? 'キーを押してください…' : formatKeyCode(this.current[action]));
+      setText(b, on ? 'キー / ボタンを押す…' : formatKeyCode(this.current[action]));
       b.setAttribute('aria-label', `${KeybindPanel.label(action)}：${on ? 'キー入力待ち' : formatKeyCode(this.current[action])}`);
     }
   }
@@ -458,8 +518,7 @@ class KeybindPanel {
 
   dispose(): void {
     this.capturing = null;
-    window.removeEventListener('keydown', this.onKey, true);
-    window.removeEventListener('pointerdown', this.onPointer, true);
+    for (const [type, fn] of this.listeners) window.removeEventListener(type, fn, true);
   }
 }
 
@@ -891,12 +950,8 @@ class SearchPanel {
 /* ------------------------------------------------------------------ */
 
 const CHIPS = [100, 500, 2000, 10000, 50000];
-const GAMES: Array<{ id: CasinoGameKind; label: string }> = [
-  { id: 'juggler', label: 'ジャグラー' },
-  { id: 'slots', label: 'スロット' },
-  { id: 'blackjack', label: 'ブラックジャック' },
-  { id: 'roulette', label: 'ルーレット' }
-];
+type TableGame = Exclude<CasinoGameKind, 'juggler'>;
+const GAME_LABEL: Record<TableGame, string> = { slots: 'スロット', blackjack: 'ブラックジャック', roulette: 'ルーレット', poker: 'ポーカー', baccarat: 'バカラ' };
 const ROULETTE_BETS: Array<{ type: RouletteBetType; label: string; pays: string }> = [
   { type: 'red', label: '赤', pays: '2x' },
   { type: 'black', label: '黒', pays: '2x' },
@@ -907,11 +962,30 @@ const ROULETTE_BETS: Array<{ type: RouletteBetType; label: string; pays: string 
   { type: 'high12', label: '25-36', pays: '3x' },
   { type: 'green', label: '緑0', pays: '14x' }
 ];
-/** Price of one medal. */
-const COIN_RATES = [20, 100, 500];
-const JUGGLER_MODES: Array<{ id: JugglerSettingMode; label: string; title: string }> = [
-  { id: 'vip', label: 'VIP高設定', title: 'VIP専用の甘い抽選' },
-  { id: 'real6', label: '実機設定6', title: '実機の最高設定と同じ確率' }
+const BACCARAT_BETS: Array<{ side: BaccaratBetSide; label: string; pays: string }> = [
+  { side: 'player', label: 'PLAYER', pays: '2x' },
+  { side: 'banker', label: 'BANKER', pays: '1.95x' },
+  { side: 'tie', label: 'TIE', pays: '9x' }
+];
+const POKER_HAND: Record<string, string> = {
+  'High Card': 'ハイカード', 'One Pair': 'ワンペア', 'Two Pair': 'ツーペア', 'Three of a Kind': 'スリーカード', Straight: 'ストレート', Flush: 'フラッシュ',
+  'Full House': 'フルハウス', 'Four of a Kind': 'フォーカード', 'Straight Flush': 'ストレートフラッシュ', 'Royal Flush': 'ロイヤルフラッシュ'
+};
+const POKER_STREET: Record<PokerState['phase'], string> = { idle: '', preflop: 'プリフロップ', flop: 'フロップ', turn: 'ターン', river: 'リバー', showdown: 'ショーダウン' };
+/** Everything the seated player can press, in the order hands use it. */
+const JUGGLER_LEGEND: Array<[keys: KeyAction[], label: string]> = [
+  [['jugglerInsertMedal'], 'メダル投入'],
+  [['jugglerMaxBet'], 'MAX BET'],
+  [['jugglerSingleBet'], '1 BET'],
+  [['jugglerLever'], 'レバー'],
+  [['jugglerStop1', 'jugglerStop2', 'jugglerStop3'], '左/中/右停止'],
+  [['jugglerEject'], '精算(赤)'],
+  [['jugglerCashIn1k'], '$1,000投入'],
+  [['jugglerCashIn10k'], '$10,000投入'],
+  [['jugglerDispense'], '貸出'],
+  [['jugglerCardEject'], 'カード返却'],
+  [['jugglerDolubako'], 'ドル箱'],
+  [['casinoLeave'], '席を立つ']
 ];
 /** Seconds a result ribbon stays above the bar. */
 const RIBBON_SEC = 4.2;
@@ -919,9 +993,12 @@ const RIBBON_SEC = 4.2;
 /** Low bar along the bottom edge. The machines, cards and wheel in the world tell the story; this only takes the bets. */
 class CasinoBar {
   readonly root = h('section', 'rr-casino');
+  private readonly bar = h('div', 'rr-casino-bar');
   private readonly cash = h('strong');
-  private readonly tabs = new Map<CasinoGameKind, HTMLButtonElement>();
-  private readonly pages: Record<CasinoGameKind, HTMLElement> = { slots: h('div', 'rr-play'), blackjack: h('div', 'rr-play'), roulette: h('div', 'rr-play is-roulette'), juggler: h('div', 'rr-juggler') };
+  private readonly title = h('strong', 'rr-casino-title');
+  private readonly pages: Record<TableGame, HTMLElement> = {
+    slots: h('div', 'rr-play'), blackjack: h('div', 'rr-play'), roulette: h('div', 'rr-play is-roulette'), poker: h('div', 'rr-play'), baccarat: h('div', 'rr-play')
+  };
   private readonly chips = new Map<number, HTMLButtonElement>();
   private readonly ribbon = h('p', 'rr-ribbon');
   private readonly leverBtn: HTMLButtonElement;
@@ -934,21 +1011,31 @@ class CasinoBar {
   private readonly doubleBtn: HTMLButtonElement;
   private readonly zones = new Map<RouletteBetType, HTMLButtonElement>();
   private readonly spinBtn: HTMLButtonElement;
+  private readonly trayLabel = h('span', 'rr-tray-label');
   private readonly tray = h('div', 'rr-chiptray');
-  /* pachislot */
-  private readonly counters: Record<'total' | 'big' | 'reg' | 'since', HTMLElement> = { total: h('b'), big: h('b'), reg: h('b'), since: h('b') };
-  private readonly bonusLeft = h('span', 'rr-jg-left');
-  private readonly lamp = h('strong', 'rr-jg-lamp');
-  private readonly lampHint = h('span', 'rr-jg-hint', '1枚掛け推奨');
-  private readonly role = h('span', 'rr-jg-role');
-  private readonly rates = new Map<number, HTMLButtonElement>();
-  private readonly modes = new Map<JugglerSettingMode, HTMLButtonElement>();
-  private readonly oneBet: HTMLButtonElement;
-  private readonly maxBet: HTMLButtonElement;
-  private readonly jugglerLever: HTMLButtonElement;
-  private readonly leverText = h('span');
-  private readonly stops: HTMLButtonElement[] = [];
+  /* poker */
+  private readonly hand = h('b');
+  private readonly rival = h('b');
+  private readonly rivalRow = h('span', '', 'ディーラー: ', this.rival);
+  private readonly pot = h('b');
+  private readonly pokerInfo = h('div', 'rr-score', h('span', '', '役: ', this.hand), this.rivalRow, h('span', '', 'ポット: ', this.pot));
+  private readonly anteBtn: HTMLButtonElement;
+  private readonly callBtn: HTMLButtonElement;
+  private readonly raiseBtn: HTMLButtonElement;
+  private readonly foldBtn: HTMLButtonElement;
+  /* baccarat */
+  private readonly punto = h('b');
+  private readonly banco = h('b');
+  private readonly baccaratInfo = h('div', 'rr-score', h('span', '', 'PLAYER ', this.punto), h('span', '', 'BANKER ', this.banco));
+  private readonly sides = new Map<BaccaratBetSide, HTMLButtonElement>();
+  /* pachislot: the cabinet shows everything else */
+  private readonly seat = h('div', 'rr-seat');
+  private readonly seatCash = h('b');
+  private readonly seatMedals = h('b');
+  private readonly seatRate = h('small');
+  private readonly seatCard = h('b');
   private bet = CHIPS[0];
+  private raise = 0;
   private zone: RouletteBetType = 'red';
   private ribbonUntil = 0;
 
@@ -956,26 +1043,12 @@ class CasinoBar {
     dialog(this.root, 'ゴールデンパームカジノ');
     // The world stays visible and live behind the bar
     this.root.removeAttribute('aria-modal');
-    const nav = h('div', 'rr-pills');
-    nav.setAttribute('role', 'tablist');
-    for (const g of GAMES) {
-      const b = h('button', 'rr-pill', g.label);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.addEventListener('click', () => {
-        b.blur();
-        cb.onSelectCasinoGame(g.id);
-      });
-      this.tabs.set(g.id, b);
-      nav.append(b);
-    }
     const { tray } = this;
     tray.setAttribute('role', 'group');
-    tray.setAttribute('aria-label', 'ベット額');
     CHIPS.forEach((v, i) => {
       const b = h('button', `rr-chip is-c${i}`, v >= 1000 ? `$${v / 1000}K` : `$${v}`);
       b.type = 'button';
-      b.setAttribute('aria-label', `ベット ${money(v)}`);
+      b.setAttribute('aria-label', money(v));
       b.title = money(v);
       b.addEventListener('click', () => {
         b.blur();
@@ -1009,76 +1082,58 @@ class CasinoBar {
     this.spinBtn = button('スピン', 'is-gold', () => cb.onPlayRoulette(this.bet, this.zone));
     this.pages.roulette.append(bets, this.spinBtn);
 
-    const count = (label: string, value: HTMLElement): HTMLElement => h('span', '', label, value);
-    const c = this.counters;
-    const group = (label: string, ...buttons: HTMLButtonElement[]): HTMLElement => {
-      const g = h('div', 'rr-jg-seg', ...buttons);
-      g.setAttribute('role', 'group');
-      g.setAttribute('aria-label', label);
-      return g;
-    };
-    const option = (label: string, title: string, pick: () => void): HTMLButtonElement => {
-      const b = h('button', '', label);
-      b.type = 'button';
-      b.title = title;
-      b.addEventListener('click', () => {
-        b.blur();
-        pick();
-      });
-      return b;
-    };
-    for (const v of COIN_RATES) this.rates.set(v, option(`$${v}`, `メダル1枚 ${money(v)}`, () => cb.onJugglerSetCoinValue(v)));
-    for (const m of JUGGLER_MODES) this.modes.set(m.id, option(m.label, m.title, () => cb.onJugglerSetMode(m.id)));
-    this.oneBet = button('1枚BET', '', () => cb.onJugglerBet(1));
-    this.maxBet = button('MAX BET (3枚)', '', () => cb.onJugglerBet(3));
-    this.jugglerLever = button('', 'is-gold is-lever', cb.onJugglerLever);
-    this.jugglerLever.append(this.leverText, keyCap('jugglerLever'));
-    (['左停止', '中停止', '右停止'] as const).forEach((label, i) => {
-      const b = button(label, 'rr-jg-stop', () => cb.onJugglerStop(i as 0 | 1 | 2));
-      b.append(keyCap(`jugglerStop${i + 1}` as KeyAction));
-      this.stops.push(b);
-    });
-    this.lamp.setAttribute('role', 'status');
-    this.pages.juggler.append(
-      h('div', 'rr-jg-data',
-        h('div', 'rr-jg-counter', count('総G', c.total), count('BB', c.big), count('RB', c.reg), count('現在G', c.since)),
-        this.lamp, this.lampHint, this.bonusLeft, this.role),
-      h('div', 'rr-jg-controls',
-        group('メダル1枚の値段', ...this.rates.values()),
-        group('設定', ...this.modes.values()),
-        this.oneBet, this.maxBet, this.jugglerLever, ...this.stops)
+    this.anteBtn = button('', 'is-gold', () => cb.onPokerStart(this.bet));
+    this.callBtn = button('チェック', 'is-gold', cb.onPokerCheckCall);
+    this.raiseBtn = button('レイズ', '', () => cb.onPokerRaise(this.raise));
+    this.foldBtn = button('フォールド', '', cb.onPokerFold);
+    this.pages.poker.append(this.pokerInfo, this.anteBtn, this.callBtn, this.raiseBtn, this.foldBtn);
+
+    this.pages.baccarat.append(this.baccaratInfo);
+    for (const o of BACCARAT_BETS) {
+      const b = button(o.label, `rr-zone is-${o.side}`, () => cb.onBaccaratPlay(this.bet, o.side));
+      b.append(h('small', '', o.pays));
+      this.sides.set(o.side, b);
+      this.pages.baccarat.append(b);
+    }
+
+    const legend = h('dl', 'rr-legend');
+    for (const [keys, label] of JUGGLER_LEGEND) legend.append(h('div', '', h('dt', '', ...keys.map(keyCap)), h('dd', '', label)));
+    this.seat.append(
+      h('div', 'rr-seat-funds',
+        h('span', '', '所持金', this.seatCash),
+        h('span', '', '手持ちメダル', this.seatMedals, this.seatRate),
+        h('span', '', 'ICカード', this.seatCard)),
+      legend
     );
 
     this.ribbon.setAttribute('role', 'status');
     this.ribbon.hidden = true;
     const close = button('席を立つ', 'is-ghost', cb.onCloseCasino);
-    close.append(' ', h('kbd', '', 'Esc'));
-    this.root.append(
-      this.ribbon,
-      h('div', 'rr-casino-bar',
-        h('div', 'rr-casino-row', nav, h('div', 'rr-bank', h('span', '', '所持金'), this.cash), close),
-        h('div', 'rr-casino-row', tray, ...Object.values(this.pages)))
-    );
+    close.append(' ', keyCap('casinoLeave'));
+    this.bar.append(
+      h('div', 'rr-casino-row', this.title, h('div', 'rr-bank', h('span', '', '所持金'), this.cash), close),
+      h('div', 'rr-casino-row', this.trayLabel, tray, ...Object.values(this.pages)));
+    this.root.append(this.ribbon, this.bar, this.seat);
   }
 
   open(): void {
     this.ribbonUntil = 0;
   }
 
-  /** The verdict in the machine's own words; the simulation only sends it once everything has come to rest. */
+  /** The verdict in the table's own words; the simulation only sends it once everything has come to rest. */
   announce(e: Extract<GameEvent, { type: 'casino_result' }>, s: GameSnapshot): void {
+    // The pachislot says it with its own counters
+    if (e.game === 'juggler') return;
     const c = s.casino;
-    // Most pachislot games lose a few medals; only what the player aimed for earns a ribbon
-    if (e.game === 'juggler' && e.delta <= 0 && c.juggler.activeBonus === null) return;
     const sum = e.delta === 0 ? '±$0' : `${e.delta > 0 ? '+' : '−'}${money(Math.abs(e.delta))}`;
     let word = e.delta > 0 ? 'WIN!' : e.delta < 0 ? 'ハズレ' : '引き分け';
-    if (e.game === 'juggler') word = c.juggler.lastRoleLabel || word;
-    else if (e.jackpot) word = 'JACKPOT!';
+    if (e.jackpot) word = 'JACKPOT!';
     else if (e.game === 'blackjack' && c.bjStatus !== 'idle' && c.bjStatus !== 'playing') {
       word = { win: 'YOU WIN!', blackjack: 'BLACKJACK!', lose: c.bjPlayerTotal > 21 ? 'BUST' : 'ディーラーの勝ち', push: 'PUSH' }[c.bjStatus];
     } else if (e.game === 'roulette' && c.rouletteNumber !== null && c.rouletteColor) word = `${c.rouletteNumber} ${c.rouletteColor.toUpperCase()}`;
+    else if (e.game === 'poker') word = c.poker.resultText || word;
+    else if (e.game === 'baccarat' && c.baccarat.winner) word = c.baccarat.winner === 'tie' ? 'TIE' : `${c.baccarat.winner.toUpperCase()} の勝ち`;
     this.ribbon.replaceChildren(h('b', '', word), h('span', '', sum));
-    if (e.game === 'juggler' && e.delta <= 0) this.ribbon.replaceChildren(h('b', '', word));
     const big = e.jackpot === true || (e.game === 'blackjack' && c.bjStatus === 'blackjack');
     this.ribbon.className = `rr-ribbon ${e.delta > 0 ? 'is-win' : e.delta < 0 ? 'is-lose' : ''}${big ? ' is-big' : ''}`;
     // Restart the entrance when two results follow each other
@@ -1090,23 +1145,34 @@ class CasinoBar {
   update(s: GameSnapshot): void {
     const c = s.casino;
     const p = s.player;
-    const locked = c.busy || c.bjActive;
-    if (c.busy) this.ribbonUntil = 0;
+    const game = c.activeGame;
+    const seated = game === 'juggler';
+    show(this.bar, !seated);
+    show(this.seat, seated);
+    if (c.busy || seated) this.ribbonUntil = 0;
     show(this.ribbon, performance.now() < this.ribbonUntil);
+    if (game === 'juggler') {
+      const m = c.jugglerMachines.find((j) => j.id === c.activeJugglerId);
+      setText(this.seatCash, money(p.cash));
+      setText(this.seatMedals, `${m ? p.medals[m.denom] : 0}枚`);
+      setText(this.seatRate, m ? `${m.denom}スロ` : '');
+      setText(this.seatCard, money(p.icCardBalance));
+      return;
+    }
+
+    const hand = c.poker;
+    const inHand = game === 'poker' && hand.phase !== 'idle' && hand.phase !== 'showdown';
+    const dealing = game === 'baccarat' && c.baccarat.phase === 'dealing';
+    const locked = c.busy || c.bjActive || dealing;
     setText(this.cash, money(p.cash));
+    setText(this.title, GAME_LABEL[game]);
+    setText(this.trayLabel, game !== 'poker' ? 'ベット額' : inHand ? 'レイズ額' : 'アンティ選択');
 
     // The chips on the 3D felt follow whatever is picked here
     rouletteStake.zone = this.zone;
     rouletteStake.bet = this.bet;
 
-    for (const [id, b] of this.tabs) {
-      const active = id === c.activeGame;
-      toggle(b, 'is-active', active);
-      b.setAttribute('aria-selected', String(active));
-      enable(b, active || !locked);
-    }
-    for (const g of GAMES) show(this.pages[g.id], g.id === c.activeGame);
-    show(this.tray, c.activeGame !== 'juggler');
+    for (const [id, page] of Object.entries(this.pages)) show(page, id === game);
     for (const [v, b] of this.chips) {
       toggle(b, 'is-on', v === this.bet);
       b.setAttribute('aria-pressed', String(v === this.bet));
@@ -1115,11 +1181,10 @@ class CasinoBar {
     const poor = !locked && p.cash < this.bet;
     const ready = !locked && !poor;
 
-    if (c.activeGame === 'juggler') this.updateJuggler(s);
-    else if (c.activeGame === 'slots') {
+    if (game === 'slots') {
       setText(this.leverBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'レバーを引く');
       enable(this.leverBtn, ready);
-    } else if (c.activeGame === 'blackjack') {
+    } else if (game === 'blackjack') {
       const turn = c.bjPhase === 'player_turn';
       const offer = c.bjPhase === 'idle' || c.bjPhase === 'settled';
       show(this.score, c.bjPlayerHand.length > 0);
@@ -1133,7 +1198,7 @@ class CasinoBar {
       setText(this.dealBtn, offer ? (poor ? '所持金不足' : 'ディール') : c.bjPhase === 'dealing' ? '配っています…' : 'ディーラーの番…');
       enable(this.dealBtn, offer && ready);
       enable(this.doubleBtn, turn && !c.busy && c.bjPlayerHand.length === 2 && p.cash >= c.bjBet);
-    } else {
+    } else if (game === 'roulette') {
       for (const [type, b] of this.zones) {
         toggle(b, 'is-on', type === this.zone);
         b.setAttribute('aria-pressed', String(type === this.zone));
@@ -1141,48 +1206,551 @@ class CasinoBar {
       }
       setText(this.spinBtn, c.busy ? '回転中…' : poor ? '所持金不足' : 'スピン');
       enable(this.spinBtn, ready);
+    } else if (game === 'poker') {
+      const over = hand.phase === 'showdown';
+      show(this.pokerInfo, hand.phase !== 'idle');
+      setText(this.hand, POKER_HAND[hand.playerHandName] ?? (hand.playerHandName || POKER_STREET[hand.phase]));
+      show(this.rivalRow, over && !hand.dealerCardsHidden);
+      setText(this.rival, POKER_HAND[hand.dealerHandName] ?? hand.dealerHandName);
+      setText(this.pot, money(hand.pot));
+      show(this.anteBtn, !inHand);
+      for (const b of [this.callBtn, this.raiseBtn, this.foldBtn]) show(b, inHand);
+      setText(this.anteBtn, poor ? '所持金不足' : `アンティ ${money(this.bet)} で配る`);
+      enable(this.anteBtn, ready);
+      // A chip below the table minimum still raises by the minimum
+      this.raise = Math.max(hand.minRaise, this.bet);
+      setText(this.callBtn, hand.callAmount > 0 ? `コール ${money(hand.callAmount)}` : 'チェック');
+      enable(this.callBtn, hand.callAmount <= p.cash);
+      setText(this.raiseBtn, `レイズ ${money(this.raise)}`);
+      enable(this.raiseBtn, hand.callAmount + this.raise <= p.cash);
+    } else {
+      // Totals wait for the last card to land
+      const settled = c.baccarat.phase === 'settled';
+      show(this.baccaratInfo, c.baccarat.phase !== 'idle');
+      setText(this.punto, settled ? String(c.baccarat.playerTotal) : '–');
+      setText(this.banco, settled ? String(c.baccarat.bankerTotal) : '–');
+      for (const [side, b] of this.sides) {
+        toggle(b, 'is-on', dealing && side === c.baccarat.betSide);
+        enable(b, ready);
+      }
     }
   }
+}
 
-  private updateJuggler(s: GameSnapshot): void {
-    const j = s.casino.juggler;
-    setText(this.counters.total, String(j.totalGames));
-    setText(this.counters.big, String(j.bigCount));
-    setText(this.counters.reg, String(j.regCount));
-    setText(this.counters.since, String(j.gamesSinceBonus));
+/* ------------------------------------------------------------------ */
+/* Medal box, exchange counters, confrontation                         */
+/* ------------------------------------------------------------------ */
 
-    const lit = j.gogoLit && j.activeBonus === null;
-    setText(this.lamp, j.activeBonus ? 'BONUS消化中' : lit ? 'ペカッ! 7揃い目押し' : '通常時：左BAR狙い');
-    toggle(this.lamp, 'is-lit', lit);
-    toggle(this.lamp, 'is-bonus', j.activeBonus !== null);
-    show(this.lampHint, lit && j.phase === 'idle');
-    show(this.bonusLeft, j.activeBonus !== null);
-    if (j.activeBonus) setText(this.bonusLeft, `${j.activeBonus === 'big' ? 'BIG' : 'REG'} 残り ${j.bonusMedalsRemaining}枚`);
-    const idle = j.phase === 'idle';
-    setText(this.role, j.phase === 'spinning' ? '' : j.isReplayBet && idle ? 'リプレイ：次は無料' : j.lastRoleLabel);
+/** Small card beside the machine for moving medals between the lower tray, the box and the pocket. */
+class DolubakoPrompt {
+  readonly root = h('section', 'rr-dolubako');
+  machineId: string | null = null;
+  private readonly name = h('strong');
+  private readonly tray = h('small');
+  private readonly box = h('small');
+  private readonly fill: HTMLButtonElement;
+  private readonly take: HTMLButtonElement;
 
-    const free = idle && !j.activeBonus && !j.pendingBonus && !j.isReplayBet;
-    for (const [v, b] of this.rates) {
-      b.setAttribute('aria-pressed', String(v === j.coinValue));
-      enable(b, free || v === j.coinValue);
+  constructor(cb: HudCallbacks) {
+    dialog(this.root, 'ドル箱');
+    this.root.removeAttribute('aria-modal');
+    this.root.hidden = true;
+    this.fill = button('下皿のメダルをドル箱に入れる', 'is-small', () => this.machineId && cb.onJugglerTransferTrayToDolubako(this.machineId));
+    this.take = button('ドル箱のメダルを回収する', 'is-small', () => this.machineId && cb.onJugglerPickupDolubako(this.machineId));
+    this.fill.append(this.tray);
+    this.take.append(this.box);
+    this.root.append(this.name, this.fill, this.take, button('閉じる', 'is-small is-ghost', () => this.close()));
+  }
+
+  open(machineId: string): void {
+    this.machineId = machineId;
+  }
+
+  close(): void {
+    this.machineId = null;
+    show(this.root, false);
+  }
+
+  update(s: GameSnapshot): void {
+    const near = s.phase === 'casino' || s.phase === 'playing';
+    const m = this.machineId && near && s.currentMap === 'casino' ? s.casino.jugglerMachines.find((j) => j.id === this.machineId) : undefined;
+    // Walking off puts the box out of reach
+    if (!m || (s.phase === 'playing' && Math.hypot(s.player.pos.x - m.seatPos.x, s.player.pos.z - m.seatPos.z) > 3.2)) {
+      if (this.machineId) this.close();
+      return;
     }
-    for (const [id, b] of this.modes) {
-      b.setAttribute('aria-pressed', String(id === j.mode));
-      enable(b, free || id === j.mode);
+    setText(this.name, `${m.machineNumber}番台`);
+    setText(this.tray, `${m.trayMedals}枚`);
+    setText(this.box, `${m.dolubakoMedals}枚`);
+    enable(this.fill, m.trayMedals > 0);
+    enable(this.take, m.dolubakoMedals > 0);
+    show(this.root, true);
+  }
+}
+
+const DENOMS: readonly JugglerDenom[] = [20, 100, 500];
+const PRIZE_LARGE = 1000;
+const PRIZE_SMALL = 200;
+type ExchangeMode = NonNullable<GameSnapshot['exchangeMode']>;
+
+/** One sheet for the three windows medals pass through on their way to cash. */
+class ExchangePanel {
+  readonly root = h('section', 'rr-modal rr-counter');
+  private readonly title = h('h2');
+  private readonly cash = h('strong');
+  private readonly pages: Record<ExchangeMode, HTMLElement> = { casino_prize: h('div', 'rr-counter-page'), tuc_cash: h('div', 'rr-counter-page'), ic_settlement: h('div', 'rr-counter-page') };
+  private readonly medals = new Map<JugglerDenom, { count: HTMLElement; value: HTMLElement; btn: HTMLButtonElement }>();
+  private readonly allBtn: HTMLButtonElement;
+  private readonly held: Array<{ large: HTMLElement; small: HTMLElement }> = [];
+  private readonly prizeValue = h('strong');
+  private readonly sellBtn: HTMLButtonElement;
+  private readonly card = h('strong');
+  private readonly settleBtn: HTMLButtonElement;
+
+  constructor(cb: HudCallbacks) {
+    dialog(this.root, '交換窓口');
+    const { casino_prize: prize, tuc_cash: tuc, ic_settlement: ic } = this.pages;
+    const list = h('div', 'rr-medal-list');
+    for (const d of DENOMS) {
+      const count = h('b');
+      const value = h('span', 'rr-medal-value');
+      const btn = button('交換', 'is-small', () => cb.onExchangeMedalsForPrizes(d));
+      this.medals.set(d, { count, value, btn });
+      list.append(h('div', `rr-medal is-d${d}`, h('i'), h('span', '', `${d}スロ`), count, value, btn));
     }
-    // Same price the simulation takes: replays ride free, bonus games cost two medals
-    const price = (medals: number): number => (j.isReplayBet ? 0 : (j.activeBonus ? 2 : medals) * j.coinValue);
-    const cash = s.player.cash;
-    enable(this.oneBet, idle && j.pendingBonus !== null && cash >= price(1));
-    enable(this.maxBet, idle && cash >= price(3));
-    const auto = price(j.pendingBonus ? 1 : 3);
-    const broke = idle && cash < auto;
-    setText(this.leverText, broke ? '所持金不足' : 'レバーON');
-    enable(this.jugglerLever, j.phase === 'ready' || (idle && !broke));
-    this.stops.forEach((b, i) => {
-      enable(b, j.reelSpinning[i]);
-      toggle(b, 'is-live', j.reelSpinning[i]);
+    this.allBtn = button('すべて交換', 'is-gold', () => cb.onExchangeMedalsForPrizes());
+    prize.append(list, this.shelf('手持ちの金景品'), this.allBtn);
+    this.sellBtn = button('現金に換える', 'is-gold', cb.onExchangePrizesForCash);
+    tuc.append(this.shelf('買い取る金景品'), h('div', 'rr-sum', h('span', '', '買取額'), this.prizeValue), this.sellBtn);
+    this.settleBtn = button('残高を精算する', 'is-gold', cb.onSettleIcCard);
+    ic.append(h('div', 'rr-ic-card', h('span', '', 'IC CARD'), this.card, h('small', '', 'カード残高')), this.settleBtn);
+    this.root.append(h('div', 'rr-sheet',
+      h('header', 'rr-sheet-head', this.title, h('div', 'rr-wallet', h('span', '', '所持金'), this.cash)),
+      prize, tuc, ic,
+      h('footer', '', button('閉じる', 'is-ghost', cb.onCloseExchange))));
+  }
+
+  private shelf(label: string): HTMLElement {
+    const held = { large: h('b'), small: h('b') };
+    this.held.push(held);
+    return h('div', 'rr-shelf', h('span', 'rr-shelf-label', label),
+      h('div', 'rr-prize is-large', h('i'), h('span', '', `大 ${money(PRIZE_LARGE)}`), held.large),
+      h('div', 'rr-prize is-small', h('i'), h('span', '', `小 ${money(PRIZE_SMALL)}`), held.small));
+  }
+
+  update(s: GameSnapshot): void {
+    const mode = s.exchangeMode;
+    if (!mode) return;
+    const p = s.player;
+    setText(this.title, { casino_prize: '景品交換所', tuc_cash: 'TUC 質屋', ic_settlement: '精算機' }[mode]);
+    setText(this.cash, money(p.cash));
+    for (const [id, page] of Object.entries(this.pages)) show(page, id === mode);
+    let total = 0;
+    for (const [d, row] of this.medals) {
+      const worth = p.medals[d] * d;
+      total += worth;
+      setText(row.count, `${p.medals[d].toLocaleString('en-US')}枚`);
+      setText(row.value, money(worth));
+      enable(row.btn, worth >= PRIZE_SMALL);
+    }
+    enable(this.allBtn, total >= PRIZE_SMALL);
+    for (const { large, small } of this.held) {
+      setText(large, `×${p.goldPrizesLarge}`);
+      setText(small, `×${p.goldPrizesSmall}`);
+    }
+    const worth = p.goldPrizesLarge * PRIZE_LARGE + p.goldPrizesSmall * PRIZE_SMALL;
+    setText(this.prizeValue, money(worth));
+    enable(this.sellBtn, worth > 0);
+    setText(this.card, money(p.icCardBalance));
+    enable(this.settleBtn, p.icCardBalance > 0);
+  }
+}
+
+/** Bust outline per build: shoulder half-width, shoulder height, head radius, forward lean. */
+const SILHOUETTE: Record<NpcArchetype, [width: number, top: number, head: number, lean: number]> = {
+  bruiser: [30, 35, 10.5, 0],
+  average: [23, 38, 10.5, 0],
+  agile_elder: [19, 37, 10, 0],
+  weak_elder: [18, 42, 10, 5]
+};
+
+function svg(box: string, ...paths: string[]): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = document.createElementNS(ns, 'svg');
+  el.setAttribute('viewBox', box);
+  el.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    el.append(path);
+  }
+  return el;
+}
+
+/** Face to face with someone: talk, pay, fight or walk away. */
+class ConfrontPanel {
+  readonly root = h('section', 'rr-modal rr-confront');
+  private readonly portrait = h('div', 'rr-portrait');
+  private readonly name = h('h2');
+  private readonly line = h('p');
+  private readonly persuade: HTMLButtonElement;
+  private readonly wary = h('span', 'rr-wary', svg('0 0 16 16', 'M8 1.5 15 14H1Z', 'M7.2 5.6h1.6v4H7.2zM7.2 10.8h1.6v1.6H7.2z'));
+  private readonly amount = h('input');
+  private readonly bribe: HTMLButtonElement;
+  private readonly offerRow: HTMLElement;
+  private readonly extort: HTMLButtonElement;
+  private shown = '';
+
+  constructor(cb: HudCallbacks) {
+    dialog(this.root, '話し合い');
+    this.persuade = button('話術で説得', '', cb.onConfrontPersuade);
+    this.wary.title = '警戒されている';
+    this.persuade.append(this.wary);
+    const { amount } = this;
+    amount.type = 'text';
+    amount.inputMode = 'numeric';
+    amount.autocomplete = 'off';
+    amount.maxLength = 9;
+    amount.setAttribute('aria-label', '渡す金額');
+    amount.addEventListener('input', () => {
+      const digits = amount.value.normalize('NFKC').replace(/\D/g, '');
+      if (digits !== amount.value) amount.value = digits;
     });
+    const pay = (): void => {
+      if (this.offer > 0 && !this.bribe.disabled) cb.onConfrontBribe(this.offer);
+    };
+    // Typing a sum must not reach the game's own keys
+    for (const type of ['keydown', 'keyup'] as const) amount.addEventListener(type, (e) => {
+      e.stopPropagation();
+      if (type === 'keydown' && e.code === 'Enter' && !e.isComposing) pay();
+    });
+    this.bribe = button('賄賂を渡す', '', pay);
+    this.offerRow = h('div', 'rr-bribe', h('label', '', h('span', '', '$'), amount), this.bribe);
+    this.extort = button('威嚇・カツアゲ', 'is-gold', cb.onStreetConfrontExtort);
+    this.root.append(h('div', 'rr-sheet',
+      h('header', '', this.portrait, h('div', '', this.name, this.line)),
+      this.persuade,
+      this.offerRow,
+      this.extort,
+      button('喧嘩を売る', 'is-danger', cb.onConfrontFight),
+      button('立ち去る', 'is-ghost', cb.onCloseConfrontation)));
+  }
+
+  private get offer(): number {
+    return Number(this.amount.value) || 0;
+  }
+
+  close(): void {
+    this.shown = '';
+  }
+
+  update(s: GameSnapshot): void {
+    const c = s.activeConfrontation;
+    if (!c) return;
+    const key = `${c.npcId}:${c.context}`;
+    if (key !== this.shown) {
+      this.shown = key;
+      this.amount.value = '';
+      const [w, top, r, lean] = SILHOUETTE[c.archetype];
+      const x = 32 + lean;
+      const y = top - r - 5;
+      this.portrait.replaceChildren(svg('0 0 64 64',
+        `M${x - r} ${y}a${r} ${r * 1.15} 0 1 0 ${r * 2} 0a${r} ${r * 1.15} 0 1 0 ${-r * 2} 0Z`,
+        `M${x - 5} ${top - 6}h10v6c${w * 0.5} 1 ${w - 6} 4 ${w - 5 - lean} 14V64H${32 - w}V${top + 14}c1-10 ${w * 0.5 - 4}-13 ${w - 5 + lean}-14Z`));
+    }
+    // On the pavement there is no seat to bargain over, only nerve
+    const street = c.context === 'street';
+    show(this.persuade, !street);
+    show(this.offerRow, !street);
+    show(this.extort, street);
+    setText(this.name, c.npcName);
+    setText(this.line, c.message);
+    enable(this.persuade, c.persuadeAvailable);
+    show(this.wary, c.persuasionDebuffed);
+    enable(this.bribe, c.bribeAvailable && this.offer > 0 && this.offer <= s.player.cash);
+    if (this.amount.disabled === c.bribeAvailable) this.amount.disabled = !c.bribeAvailable;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Velvet Palm                                                         */
+/* ------------------------------------------------------------------ */
+
+const CAST_ORDER: readonly GirlsBarGirlId[] = ['reina', 'miyu', 'karen'];
+/** Flat bust per cast member, painted back to front: hair behind, skin, outfit, fringe. */
+const CAST_BUST: Record<GirlsBarGirlId, string[]> = {
+  reina: [
+    'M16 27C16 12 24 6 32 6s16 6 16 21v27H16Z',
+    'M22 26c0-9 4-13 10-13s10 4 10 13-5 15-10 15-10-6-10-15ZM28 38h8v10h-8Z',
+    'M27 46h10c9 2 14 6 15 18H12c1-12 6-16 15-18Z',
+    'M20 27c0-11 5-16 12-16s12 5 12 16l-3-5c-4 1-14 1-18 0Z'
+  ],
+  miyu: [
+    'M18 24C18 12 24 7 32 7s14 5 14 17ZM17 16C5 15 5 30 9 44c4 2 7 0 8-3 1-9-1-15 2-21ZM47 16c12-1 12 14 8 28-4 2-7 0-8-3-1-9 1-15-2-21Z',
+    'M22 26c0-9 4-13 10-13s10 4 10 13-5 15-10 15-10-6-10-15ZM28 38h8v10h-8Z',
+    'M25 47h14c9 0 14 6 14 17H11c0-11 5-17 14-17Z',
+    'M19 27c0-11 5-17 13-17s13 6 13 17l-4-6-3 3-4-3-3 3-4-3-4 3Z'
+  ],
+  karen: [
+    'M32 2a8 7 0 0 1 7 10H25A8 7 0 0 1 32 2ZM18 28c-1-13 6-19 14-19s15 6 14 19l3 16c-3 3-6 1-7-3H22c-1 5-5 6-7 2Z',
+    'M22 27c0-9 4-13 10-13s10 4 10 13-5 15-10 15-10-6-10-15ZM28 39h8v10h-8Z',
+    'M26 47h12c9 2 14 7 15 17H11c1-10 6-15 15-17Z',
+    'M20 29c-1-12 5-18 13-18 7 0 12 5 11 17-2-6-6-9-10-11-3 5-8 8-14 12Z'
+  ]
+};
+const DRINKS: Array<{ id: GirlsBarDrinkId; label: string; price: number; icon: string }> = [
+  { id: 'cast_drink', label: 'キャストドリンク', price: 300, icon: 'M7 3h10l-1.3 18H8.3ZM8.6 9h6.8l-.8 10H9.4Z' },
+  { id: 'cocktail', label: 'カクテル', price: 800, icon: 'M3 4h18l-8 9v6h4v2H7v-2h4v-6Z' },
+  { id: 'champagne', label: 'シャンパン', price: 3500, icon: 'M8 2h8l-.6 8a3.6 3.6 0 0 1-2.4 3.2V20h3v2H8v-2h3v-6.800A3.600 3.600 0 0 1 8.600 10Z' },
+  { id: 'dom_perignon', label: 'ドンペリ', price: 12000, icon: 'M10.200 2h3.600v5c0 2.500 3 3.500 3 7v8H7.200v-8c0-3.500 3-4.500 3-7Z' },
+  { id: 'champagne_tower', label: 'シャンパンタワー', price: 35000, icon: 'M9.500 2h5l-1.600 4v1.500h-1.800V6ZM6 9h5l-1.600 4v1.500H7.600V13ZM13 9h5l-1.600 4v1.500h-1.800V13ZM2.500 16h5L5.900 20v2H4.100v-2ZM9.500 16h5l-1.600 4v2h-1.800v-2ZM16.500 16h5l-1.600 4v2h-1.800v-2Z' }
+];
+const ENDINGS: Record<Exclude<GirlsBarState['lastEnding'], 'none'>, { title: string; kicker: string }> = {
+  customer_only: { title: 'ただの客扱い', kicker: 'また次の夜に' },
+  tease_friendzone: { title: '思わせぶり', kicker: '脈は…あるのか？' },
+  take_home_success: { title: 'お持ち帰り成功！', kicker: '朝まで語り明かした' }
+};
+const HEART = 'M8 14.200S1.500 10.300 1.500 5.800A3.400 3.400 0 0 1 8 4.300a3.400 3.400 0 0 1 6.500 1.500C14.500 10.300 8 14.200 8 14.200Z';
+
+/** How close the two have become, in words. */
+function bond(g: GirlsBarState['girls'][GirlsBarGirlId]): string {
+  if (g.conquered) return '特別な人';
+  if (g.visits === 0) return 'はじめまして';
+  const warmth = (g.affection + g.trust) / 2;
+  return warmth >= 65 ? '気になる存在' : warmth >= 40 ? 'お気に入り' : warmth >= 18 ? '顔なじみ' : '顔見知り';
+}
+
+interface CastCard {
+  root: HTMLButtonElement;
+  name: HTMLElement;
+  title: HTMLElement;
+  bond: HTMLElement;
+  visits: HTMLElement;
+  hearts: SVGSVGElement[];
+}
+
+/** An evening at the counter: cast on the left, the bottle list on the right, talk along the bottom. */
+class GirlsBarPanel {
+  readonly root = h('section', 'rr-modal rr-velvet');
+  private readonly cash = h('strong');
+  private readonly cards = new Map<GirlsBarGirlId, CastCard>();
+  private readonly drinks: Array<{ button: HTMLButtonElement; price: number }> = [];
+  private readonly speaker = h('strong', 'rr-velvet-name');
+  private readonly turn = h('span', 'rr-velvet-turn');
+  private readonly line = h('p', 'rr-velvet-line');
+  private readonly choices = h('div', 'rr-velvet-choices');
+  private readonly invite: HTMLButtonElement;
+  private readonly inviteNote = h('small');
+  private readonly ending = h('div', 'rr-ending');
+  private readonly endingKicker = h('span');
+  private readonly endingTitle = h('h2');
+  private readonly endingLine = h('p');
+  /** Card for the morning after, shown once the evening has already moved on to the safehouse. */
+  readonly dawn = h('div', 'rr-dawn');
+  private readonly dawnLine = h('p');
+  private dawnTimer = 0;
+  private state: GirlsBarState | null = null;
+  private shownChoices = '';
+  private dismissed = false;
+  private lastEnding: GirlsBarState['lastEnding'] | null = null;
+
+  constructor(private readonly cb: HudCallbacks) {
+    dialog(this.root, 'VELVET PALM');
+    const castList = h('div', 'rr-velvet-cast');
+    for (const id of CAST_ORDER) {
+      const name = h('strong');
+      const title = h('small');
+      const feel = h('span', 'rr-cast-bond');
+      const visits = h('span', 'rr-cast-visits');
+      const hearts = Array.from({ length: 5 }, () => svg('0 0 16 16', HEART));
+      const root = button('', `rr-cast is-${id}`, () => cb.onGirlsBarSelectGirl(id));
+      const meta = h('span', 'rr-cast-hearts');
+      meta.append(...hearts);
+      root.append(h('span', 'rr-cast-face', svg('0 0 64 64', ...CAST_BUST[id])), h('span', 'rr-cast-text', h('span', 'rr-cast-head', name, title), meta, h('span', 'rr-cast-foot', feel, visits)));
+      this.cards.set(id, { root, name, title, bond: feel, visits, hearts });
+      castList.append(root);
+    }
+    const drawer = h('div', 'rr-velvet-drinks', h('h3', '', 'ドリンクメニュー'));
+    for (const d of DRINKS) {
+      const b = button('', 'rr-drink', () => cb.onGirlsBarOrderDrink(d.id));
+      b.append(svg('0 0 24 24', d.icon), h('span', '', d.label), h('b', '', money(d.price)));
+      this.drinks.push({ button: b, price: d.price });
+      drawer.append(b);
+    }
+    this.invite = button('アフターに誘う', 'rr-invite', cb.onGirlsBarInviteAfter);
+    this.invite.append(this.inviteNote);
+    this.line.setAttribute('aria-live', 'polite');
+    this.ending.append(h('div', 'rr-ending-card', this.endingKicker, this.endingTitle, this.endingLine, h('div', 'rr-ending-actions',
+      button('店に残る', 'is-ghost', () => {
+        this.dismissed = true;
+        this.render();
+      }),
+      button('退店する', 'rr-invite', cb.onCloseGirlsBar))));
+    this.dawn.append(h('span', '', ENDINGS.take_home_success.kicker), h('h2', '', ENDINGS.take_home_success.title), this.dawnLine);
+    this.dawn.setAttribute('role', 'status');
+    this.dawn.hidden = true;
+    const leave = button('退店する', 'is-ghost rr-leave', cb.onCloseGirlsBar);
+    leave.append(h('kbd', '', 'Esc'));
+    this.root.append(
+      h('header', 'rr-velvet-top', h('span', 'rr-velvet-logo', 'Velvet Palm'), h('span', 'rr-velvet-cash', '所持金', this.cash)),
+      castList,
+      drawer,
+      h('div', 'rr-velvet-talk', h('div', 'rr-velvet-say', h('div', 'rr-velvet-who', this.speaker, this.turn), this.line, h('div', 'rr-velvet-actions', this.invite, leave)), this.choices),
+      this.ending);
+  }
+
+  /** Digits answer the conversation, or pick who to sit with before it starts. Returns whether the key was used. */
+  press(digit: number): boolean {
+    const b = this.state;
+    if (!b || !this.ending.hidden) return false;
+    const choice = b.choices[digit - 1];
+    if (choice) this.cb.onGirlsBarChoose(choice.id);
+    else if (!b.activeGirlId && CAST_ORDER[digit - 1]) this.cb.onGirlsBarSelectGirl(CAST_ORDER[digit - 1]);
+    else return false;
+    return true;
+  }
+
+  greets(message: string): boolean {
+    return !this.dawn.hidden && this.dawnLine.textContent === message;
+  }
+
+  /** Runs ahead of every phase change: a successful evening ends in another place, with the card still to show. */
+  track(s: GameSnapshot): void {
+    const b = s.girlsBar;
+    if (this.lastEnding !== null && b.lastEnding !== this.lastEnding) {
+      this.dismissed = false;
+      if (b.lastEnding === 'take_home_success' && s.phase !== 'girls_bar' && !this.root.hidden) this.greetMorning(b);
+    }
+    this.lastEnding = b.lastEnding;
+    // Any other window takes its place
+    if (s.phase !== 'playing') show(this.dawn, false);
+  }
+
+  private greetMorning(b: GirlsBarState): void {
+    setText(this.dawnLine, b.endingMessage ?? '');
+    show(this.dawn, true);
+    window.clearTimeout(this.dawnTimer);
+    this.dawnTimer = window.setTimeout(() => show(this.dawn, false), 7000);
+  }
+
+  update(s: GameSnapshot): void {
+    this.state = s.girlsBar;
+    setText(this.cash, money(s.player.cash));
+    const seated = s.girlsBar.activeGirlId !== null && s.girlsBar.lastEnding === 'none';
+    for (const { button: b, price } of this.drinks) enable(b, seated && s.player.cash >= price);
+    this.render();
+  }
+
+  private render(): void {
+    const b = this.state;
+    if (!b) return;
+    for (const [id, card] of this.cards) {
+      const g = b.girls[id];
+      const active = id === b.activeGirlId;
+      setText(card.name, g.name);
+      setText(card.title, g.title);
+      setText(card.bond, bond(g));
+      setText(card.visits, g.visits > 0 ? `来店 ${g.visits}回` : '初来店');
+      const lit = g.conquered ? 5 : Math.round((g.affection + g.trust) / 40);
+      card.hearts.forEach((el, i) => toggle(el, 'is-on', i < lit));
+      toggle(card.root, 'is-active', active);
+      if (card.root.getAttribute('aria-pressed') !== String(active)) card.root.setAttribute('aria-pressed', String(active));
+      // Calling the same person over again would restart the chat
+      enable(card.root, !active);
+    }
+    const girl = b.activeGirlId ? b.girls[b.activeGirlId] : null;
+    if (this.root.dataset.cast !== (b.activeGirlId ?? '')) this.root.dataset.cast = b.activeGirlId ?? '';
+    setText(this.speaker, girl?.name ?? 'VELVET PALM');
+    setText(this.turn, girl && b.choices.length > 0 ? `会話 ${Math.min(b.turnIndex + 1, b.maxTurnsPerVisit)} / ${b.maxTurnsPerVisit}` : '');
+    setText(this.line, b.dialogue);
+
+    const key = b.choices.length > 0 ? b.choices.map((c) => c.id).join('|') : girl ? (b.lastEnding === 'none' ? 'last-call' : 'over') : 'pick';
+    if (key !== this.shownChoices) {
+      this.shownChoices = key;
+      this.choices.replaceChildren(...(b.choices.length > 0
+        ? b.choices.map((c, i) => {
+          const el = button('', 'rr-choice', () => this.cb.onGirlsBarChoose(c.id));
+          el.append(h('kbd', '', String(i + 1)), h('span', '', c.text));
+          return el;
+        })
+        : [h('p', 'rr-velvet-idle', key === 'pick' ? '左のカードから話したいキャストを選ぼう' : key === 'last-call' ? '最後の一杯を贈るか、アフターに誘うか。' : '別のキャストと話すか、今夜はここまで。')]));
+    }
+    enable(this.invite, b.canInviteAfter);
+    setText(this.inviteNote, b.canInviteAfter ? '今がチャンス' : b.lastEnding !== 'none' ? '今夜はここまで' : '会話のあとで');
+
+    const over = b.lastEnding !== 'none' && !this.dismissed;
+    show(this.ending, over);
+    if (b.lastEnding === 'none') return;
+    const card = ENDINGS[b.lastEnding];
+    this.ending.dataset.kind = b.lastEnding;
+    setText(this.endingKicker, card.kicker);
+    setText(this.endingTitle, card.title);
+    setText(this.endingLine, b.endingMessage ?? '');
+  }
+
+  dispose(): void {
+    window.clearTimeout(this.dawnTimer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Street bulletin board                                               */
+/* ------------------------------------------------------------------ */
+
+/** Booking photo outlines: head, hair and shoulders, in paint order. */
+const MUGSHOTS: string[][] = [
+  ['M24 38h16v12H24ZM32 12c8 0 12 6 12 14s-5 18-12 18-12-10-12-18 4-14 12-14Z', 'M19 25c-1-11 5-16 13-16s14 5 13 16l-3-6c-6 1-14 1-20 0Z', 'M8 72c0-15 7-20 17-23 4 4 10 4 14 0 10 3 17 8 17 23Z'],
+  ['M25 38h14v12H25ZM32 13c7 0 11 6 11 14s-5 16-11 16-11-8-11-16 4-14 11-14Z', 'M17 48C15 22 20 8 32 8s17 14 15 40c-3 1-5 0-6-2 3-9 2-18-1-24-5 2-12 2-17-1-3 7-4 16-1 25-1 2-3 3-5 2Z', 'M10 72c0-14 7-19 16-22 4 3 8 3 12 0 9 3 16 8 16 22Z'],
+  ['M23 38h18v12H23ZM32 12c9 0 13 6 13 14s-6 18-13 18-13-10-13-18 4-14 13-14Z', 'M20 20c2-8 7-11 12-11s10 3 12 11c-7-3-17-3-24 0ZM20 30c2 16 22 16 24 0 1 12-4 18-12 18s-13-6-12-18Z', 'M5 72c0-16 8-20 19-23 4 4 12 4 16 0 11 3 19 7 19 23Z']
+];
+/** The protagonist in black against the height chart: cropped hair, broad shoulders, chain. */
+const MUGSHOT_PLAYER = [
+  'M32 8c8 0 12.500 5.500 12.500 14 0 2 1 2 1 4.500s-1.500 4-2.200 4C42 36 40 39 39 40v6c9 2.500 18 5 20 26H5c2-21 11-23.500 20-26v-6c-1-1-3-4-4.300-9.500-.7 0-2.200-1.500-2.200-4s1-2.500 1-4.500C19.500 13.500 24 8 32 8Z',
+  'M22 50c2 9 6 13 10 13s8-4 10-13l-1.600-.5c-2 7-5 11-8.400 11s-6.400-4-8.400-11Z'
+];
+
+/** Weathered cork and paper. What is pinned up is all it says. */
+class WantedBoardPanel {
+  readonly root = h('section', 'rr-modal rr-board');
+  private readonly cork = h('div', 'rr-cork');
+  private shown = '';
+
+  constructor(cb: HudCallbacks) {
+    dialog(this.root, '掲示板');
+    const close = button('閉じる', 'rr-board-close', cb.onCloseWantedBoard);
+    close.append(h('kbd', '', 'Esc'));
+    this.root.append(h('div', 'rr-board-frame', h('header', '', h('h2', '', '掲示板'), h('span', '', 'PALM BAY POLICE DEPT.'), close), this.cork));
+  }
+
+  update(b: WantedBoardState): void {
+    const key = JSON.stringify(b);
+    if (key === this.shown) return;
+    this.shown = key;
+    const chart = (): HTMLElement => h('i', 'rr-chart');
+    const papers = b.otherFugitives.map((f, i) => h('article', 'rr-poster',
+      h('strong', 'rr-poster-head', 'WANTED'),
+      h('div', `rr-mug is-${i % MUGSHOTS.length}`, chart(), svg('0 0 64 72', ...MUGSHOTS[i % MUGSHOTS.length])),
+      h('h3', '', f.name),
+      h('b', '', money(f.bounty)),
+      h('p', '', f.crime)));
+    const note = (title: string, body: string, cls: string): HTMLElement => h('article', `rr-note ${cls}`, h('h3', '', title), h('p', '', body));
+    const notes = [note('迷い猫をさがしています', '茶トラ、右耳に切れ込み。ビーチ通り付近で見かけた方は交番まで。', 'is-white'),
+      note('防犯パトロール', '毎週土曜 19時、広場集合。戸締まりは二度確認を。', 'is-blue'), note('フリーマーケット', '日曜の朝、遊歩道にて。出店者募集中。', 'is-yellow')];
+    toggle(this.cork, 'is-listed', b.playerListed);
+    this.cork.replaceChildren(...(b.playerListed ? [this.poster(b)] : []), h('div', 'rr-papers', ...papers, ...notes));
+  }
+
+  private poster(b: WantedBoardState): HTMLElement {
+    const charges = h('ul');
+    charges.append(...b.charges.map((c) => h('li', '', c)));
+    return h('article', 'rr-poster is-you',
+      h('i', 'rr-tape'), h('i', 'rr-tape'),
+      h('strong', 'rr-poster-head', 'WANTED', h('span', '', '指名手配')),
+      h('div', 'rr-mug', h('i', 'rr-chart'), svg('0 0 64 72', ...MUGSHOT_PLAYER)),
+      h('span', 'rr-poster-label', '懸賞金'),
+      h('b', '', money(b.bountyAmount)),
+      charges,
+      h('p', '', `目撃情報 ${b.sightingsCount}件　心当たりのある方は最寄りの警察署へ`));
   }
 }
 
@@ -1264,8 +1832,6 @@ class HudController implements IHudController {
     const pick = this.bedReady && !e.repeat ? BED_OPTIONS.find((o) => o.code === e.code) : undefined;
     if (pick) this.cb.onSleepToHour(pick.hour);
   };
-  private readonly targets = h('div', 'rr-panel rr-targets');
-  private readonly targetRows = new Map<EnterableBuildingId, HTMLButtonElement[]>();
   private readonly muteBtns: HTMLButtonElement[] = [];
   private readonly crosshair = h('div', 'rr-crosshair', h('i'), h('i'), h('i'), h('i'), h('b'));
   private readonly clerk = h('div', 'rr-clerk');
@@ -1313,6 +1879,34 @@ class HudController implements IHudController {
   private readonly inventory: InventoryPanel;
   private readonly search: SearchPanel;
   private readonly casino: CasinoBar;
+  private readonly dolubako: DolubakoPrompt;
+  private readonly counter: ExchangePanel;
+  private readonly confront: ConfrontPanel;
+  private readonly velvet: GirlsBarPanel;
+  private readonly board: WantedBoardPanel;
+  /** The machine the player sits at, if any. */
+  private seat: string | null = null;
+  /** Ahead of the game's own keys: the box opens by key, and Esc closes the topmost card only. */
+  private readonly onPanelKey = (e: KeyboardEvent): void => {
+    if (e.repeat || this.isCapturingKeybind()) return;
+    if (e.code === binds.jugglerDolubako && this.seat) this.openDolubakoPrompt(this.seat);
+    if (this.phase === 'girls_bar') {
+      const digit = /^(?:Digit|Numpad)([1-5])$/.exec(e.code);
+      if (digit && this.velvet.press(Number(digit[1]))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }
+    if (e.code !== 'Escape') return;
+    if (this.dolubako.machineId) this.dolubako.close();
+    else if (this.phase === 'confront') this.cb.onCloseConfrontation();
+    else if (this.phase === 'girls_bar') this.cb.onCloseGirlsBar();
+    else if (this.phase === 'wanted_board') this.cb.onCloseWantedBoard();
+    else if (this.phase === 'exchange' || this.phase === 'settlement') this.cb.onCloseExchange();
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
   private readonly shop = h('section', 'rr-modal rr-shop');
   private readonly shopCash = h('strong');
   private readonly shopTitle = h('h2');
@@ -1330,8 +1924,6 @@ class HudController implements IHudController {
   private readonly pause = h('section', 'rr-modal rr-pause');
   private readonly resetBtn: HTMLButtonElement;
   private readonly savedAt = h('small');
-  /** The cursor is free here, so the pins are offered a second time. */
-  private readonly pausePins = h('div', 'rr-pins');
   private readonly over = h('section', 'rr-modal rr-over');
 
   /* loading */
@@ -1353,6 +1945,11 @@ class HudController implements IHudController {
     this.inventory = new InventoryPanel(cb);
     this.search = new SearchPanel(cb);
     this.casino = new CasinoBar(cb);
+    this.dolubako = new DolubakoPrompt(cb);
+    this.counter = new ExchangePanel(cb);
+    this.confront = new ConfrontPanel(cb);
+    this.velvet = new GirlsBarPanel(cb);
+    this.board = new WantedBoardPanel(cb);
     this.pausePanel = new SettingsPanel(cb);
     const slot = (key: KeyAction, label: string): StealthSlot => {
       const value = h('b');
@@ -1389,9 +1986,10 @@ class HudController implements IHudController {
     this.toasts.setAttribute('role', 'status');
     this.toasts.setAttribute('aria-live', 'polite');
     this.root.lang = 'ja';
-    this.root.append(this.vignetteEl, this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.shop, this.caught, this.pause, this.over, this.toasts);
-    for (const el of [this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.shop, this.caught, this.pause, this.over]) el.hidden = true;
+    this.root.append(this.vignetteEl, this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.dolubako.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over, this.velvet.dawn, this.toasts);
+    for (const el of [this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over]) el.hidden = true;
     for (const [el, label] of [[this.shop, '闇市場'], [this.caught, '警察に包囲された'], [this.pause, 'ポーズメニュー'], [this.over, 'ゲームオーバー']] as const) dialog(el, label);
+    window.addEventListener('keydown', this.onPanelKey, true);
     window.addEventListener('keydown', this.onBedKey);
     window.addEventListener('keydown', this.onEscape);
     this.buildLoading();
@@ -1400,6 +1998,10 @@ class HudController implements IHudController {
 
   isCapturingKeybind(): boolean {
     return this.titlePanel.isCapturing || this.pausePanel.isCapturing;
+  }
+
+  openDolubakoPrompt(machineId: string): void {
+    this.dolubako.open(machineId);
   }
 
   /* ----------------------------- loading ------------------------------ */
@@ -1477,7 +2079,7 @@ class HudController implements IHudController {
     const steps = h('ol', 'rr-steps');
     for (const [n, title, body] of [
       ['①', '下見して盗む', '[M] でマスク、[Q] で威嚇。商品から金塊まで奪う'],
-      ['②', '故買屋で売る', '盗品は $ の印へ。装備・家・事業に投資しよう'],
+      ['②', '故買屋で売る', '盗品は路地裏の故買屋で現金に。装備・家・事業に投資しよう'],
       ['③', 'おうちを守る', '深夜0時に襲撃隊が来る。金庫と防壁で備えよう']
     ]) {
       const p = h('p');
@@ -1527,11 +2129,8 @@ class HudController implements IHudController {
     const bagPill = h('div', 'rr-pill');
     setKeyed(bagPill, '[Tab] インベントリ');
     this.bag.append(h('div', 'rr-row', h('span', '', 'バッグ'), this.bagValue, this.bagWeight), this.bagBar, bagPill);
-    this.targets.append(h('span', 'rr-targets-title', 'TARGETS'), ...TARGETS.map((id) => this.targetChip(id)));
-    this.targets.setAttribute('role', 'group');
-    this.targets.setAttribute('aria-label', 'レーダーに固定する標的');
     const purse = h('div', 'rr-panel rr-purse', h('div', 'rr-row is-cash', h('span', '', '所持金'), this.cash), this.vaultRow, this.bag);
-    const topRight = h('div', 'rr-corner is-tr', this.clock, purse, this.targets);
+    const topRight = h('div', 'rr-corner is-tr', this.clock, purse);
 
     const cell = (label: string, value: HTMLElement, bar: HTMLElement | null = null): HTMLElement => h('div', '', h('span', '', label), value, bar);
     this.raid.setAttribute('role', 'status');
@@ -1571,30 +2170,6 @@ class HudController implements IHudController {
     );
     const centre = h('div', 'rr-centre', this.exchange, this.prompt, this.bed, this.vehiclePrompt, this.stealth);
     this.game.append(this.crosshair, h('div', 'rr-focus', this.subdue, this.clerk), centre, this.raid, topLeft, topRight, bottomLeft, bottomRight);
-  }
-
-  /** Pins its building on the radar; pressing the pinned one again clears it. */
-  private targetChip(id: EnterableBuildingId): HTMLButtonElement {
-    const b = h('button', 'rr-target', BUILDING_LABEL[id]);
-    b.type = 'button';
-    b.title = 'クリックでレーダーに固定';
-    b.addEventListener('click', () => {
-      b.blur();
-      pinnedBuilding.id = pinnedBuilding.id === id ? null : id;
-      this.paintPins();
-      this.pushToast(pinnedBuilding.id ? `${BUILDING_LABEL[id]}をレーダーに固定` : 'レーダーの固定を解除', 'info');
-    });
-    this.targetRows.set(id, [...(this.targetRows.get(id) ?? []), b]);
-    return b;
-  }
-
-  private paintPins(): void {
-    for (const [id, chips] of this.targetRows) for (const el of chips) {
-      const on = String(pinnedBuilding.id === id);
-      if (el.getAttribute('aria-pressed') === on) continue;
-      el.setAttribute('aria-pressed', on);
-      toggle(el, 'is-pinned', on === 'true');
-    }
   }
 
   private buildShop(): void {
@@ -1672,13 +2247,11 @@ class HudController implements IHudController {
   private buildPause(): void {
     const save = button('セーブする', '', this.cb.onManualSave);
     save.append(this.savedAt);
-    this.pausePins.append(h('span', '', 'レーダーに固定'), ...TARGETS.map((id) => this.targetChip(id)));
     this.pause.append(
       h(
         'div',
         'rr-sheet is-wide',
         h('header', 'rr-sheet-head', h('h2', '', 'ポーズ中'), h('div', 'rr-pause-actions', button('ゲームに戻る', 'is-primary', this.cb.onResume), save, button('タイトルに戻る', 'is-ghost', this.cb.onReturnToTitle))),
-        this.pausePins,
         h('div', 'rr-columns', h('section', '', h('h3', '', '設定'), this.pausePanel.root), h('section', '', h('h3', '', '操作方法'), controlsList(), tipsList())),
         h('footer', '', this.resetBtn)
       )
@@ -1742,7 +2315,8 @@ class HudController implements IHudController {
     for (const e of events) {
       if (e.type === 'fence_sold') this.payOut(e.earned);
       if (e.type === 'toast') {
-        if (!(autosave && e.message === 'セーブしました')) this.pushToast(e.message, e.tone);
+        // The morning card already carries this line
+        if (!this.velvet.greets(e.message) && !(autosave && e.message === 'セーブしました')) this.pushToast(e.message, e.tone);
       }
       else if (e.type === 'player_damaged') this.vignette = Math.min(1, this.vignette + 0.3 + e.amount / 60);
       else if (e.type === 'gunshot' && e.fromPlayer) this.crossKick = Math.min(16, this.crossKick + (e.suppressed ? 5 : e.weapon === 'shotgun' ? 13 : 7));
@@ -1761,6 +2335,7 @@ class HudController implements IHudController {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
+    this.velvet.track(s);
     if (s.phase !== this.phase) this.enterPhase(s.phase, s.shopMode);
     this.handleEvents(events);
     for (const e of events) if (e.type === 'casino_result') this.casino.announce(e, s);
@@ -1799,6 +2374,13 @@ class HudController implements IHudController {
     if (s.phase === 'inventory') this.inventory.update(s);
     if (s.phase === 'looting') this.search.update(s);
     if (s.phase === 'casino') this.casino.update(s);
+    this.seat = s.phase === 'casino' ? s.casino.activeJugglerId : null;
+    toggle(this.toasts, 'is-seated', this.seat !== null);
+    this.dolubako.update(s);
+    if (s.exchangeMode) this.counter.update(s);
+    if (s.phase === 'confront') this.confront.update(s);
+    if (s.phase === 'girls_bar') this.velvet.update(s);
+    if (s.phase === 'wanted_board' && s.wantedBoard) this.board.update(s.wantedBoard);
     if (s.phase === 'shop') this.updateShop(s);
     if (s.phase === 'caught') this.updateCaught(s);
   }
@@ -1808,26 +2390,33 @@ class HudController implements IHudController {
     show(this.titleSettings, false);
     this.titlePanel.rest();
     this.pausePanel.rest();
-    if (phase === 'title') pinnedBuilding.id = null;
     if (phase === 'shop') this.selectTab(shopMode === 'garage' ? 'garage' : 'all');
     show(this.titleScreen, phase === 'title');
     // At the tables only the bar remains: the machines are the interface
-    show(this.game, phase !== 'title' && phase !== 'casino');
+    const lounge = phase === 'girls_bar';
+    show(this.game, phase !== 'title' && phase !== 'casino' && !lounge && phase !== 'wanted_board');
     show(this.search.root, phase === 'looting');
     show(this.inventory.root, phase === 'inventory');
     show(this.casino.root, phase === 'casino');
     if (phase === 'casino') this.casino.open();
+    show(this.counter.root, phase === 'exchange' || phase === 'settlement');
+    show(this.confront.root, phase === 'confront');
+    if (phase !== 'confront') this.confront.close();
+    show(this.velvet.root, lounge);
+    show(this.board.root, phase === 'wanted_board');
+    if (phase === 'title') this.dolubako.close();
     show(this.shop, phase === 'shop');
     show(this.caught, phase === 'caught');
     show(this.pause, phase === 'paused');
     show(this.over, phase === 'gameover');
     const live = phase === 'playing' || phase === 'looting';
     toggle(this.game, 'is-dimmed', !live);
-    toggle(this.toasts, 'is-low', !live && phase !== 'title' && phase !== 'casino');
+    toggle(this.toasts, 'is-low', !live && phase !== 'title' && phase !== 'casino' && !lounge);
     if (this.resetArmed) this.disarmReset();
     // Focus the dialog itself, never a button: a held Space or E must not pick a choice.
     const sheet = {
-      shop: this.shop, caught: this.caught, paused: this.pause, gameover: this.over, inventory: this.inventory.root, looting: this.search.root, casino: this.casino.root, title: null, playing: null
+      shop: this.shop, caught: this.caught, paused: this.pause, gameover: this.over, inventory: this.inventory.root, looting: this.search.root, casino: this.casino.root,
+      confront: this.confront.root, exchange: this.counter.root, settlement: this.counter.root, girls_bar: this.velvet.root, wanted_board: this.board.root, title: null, playing: null
     }[phase];
     sheet?.focus({ preventScroll: true });
   }
@@ -1855,7 +2444,6 @@ class HudController implements IHudController {
     toggle(this.mapBadge, 'is-casino', map === 'casino');
     setText(this.rank, s.stats.rankTitle);
     this.rank.title = s.stats.nextRankCash === null ? 'キャリア称号' : `キャリア称号　次は累計 ${money(s.stats.nextRankCash)}`;
-    show(this.targets, map === 'city');
   }
 
   private updateStealth(s: GameSnapshot): void {
@@ -1895,12 +2483,6 @@ class HudController implements IHudController {
     setText(this.bagValue, load >= 0.98 ? '満杯！' : load >= 0.7 ? '重い！' : p.lootValue > 0 ? money(p.lootValue) : '');
     setVar(this.bagBar, '--v', pct(p.lootWeight, p.maxLootWeight));
     toggle(this.bag, 'is-heavy', load >= 0.7);
-    this.paintPins();
-    for (const [id, chips] of this.targetRows) for (const el of chips) {
-      toggle(el, 'is-done', s.stats.buildingsHit[id]);
-      toggle(el, 'is-alarm', s.alarms[id]);
-      toggle(el, 'is-here', p.activeBuildingId === id);
-    }
   }
 
   /** Clock badge, warning from nine in the evening, and the banner while the raid is on. */
@@ -2049,11 +2631,11 @@ class HudController implements IHudController {
     if (p.barBuffRemainingSec > 0) setText(this.buff, `バー効果　スタミナ +25%　${Math.floor(p.barBuffRemainingSec / 60)}:${String(Math.floor(p.barBuffRemainingSec % 60)).padStart(2, '0')}`);
     const car = p.inVehicleId ? s.vehicles.find((v) => v.id === p.inVehicleId) : undefined;
     show(this.speedo, Boolean(car));
-    show(this.weapon, !car);
+    show(this.weapon, !car && s.currentMap !== 'casino');
     if (car) {
       const kmh = Math.abs(car.speed) * 3.6;
       setText(this.speed, String(Math.round(kmh)));
-      setVar(this.speedBar, '--v', pct(kmh, car.tuning.isSupercar ? 150 : [80, 104, 134][car.tuning.engineTier]));
+      setVar(this.speedBar, '--v', pct(kmh, car.kind === 'motorcycle' ? 101 : car.tuning.isSupercar ? 150 : [80, 104, 134][car.tuning.engineTier]));
       toggle(this.boost, 'is-on', car.boosting);
       show(this.turbo, car.hasTurbo);
       return;
@@ -2081,6 +2663,7 @@ class HudController implements IHudController {
     const funds = p.cash + (p.hasHomeSafe ? p.vaultCash : 0);
     setText(this.shopCash, money(funds));
     const have = new Set<string>([...p.ownedTools, ...p.ownedWeapons, ...p.upgrades, ...p.ownedBusinesses]);
+    for (let t = 1; t <= p.garageTier; t++) have.add(`garage_expand_${t}`);
     for (const { item, root, buy, stock, hint } of this.cards) {
       const charges = item.id === 'zip_ties' ? p.zipTieCount : item.id === 'smoke_grenade' ? p.smokeCount : item.id === 'medkit' ? p.medkitCount : null;
       const cap = item.maxCharges ?? 0;
@@ -2120,7 +2703,9 @@ class HudController implements IHudController {
     window.clearInterval(this.tipTimer);
     this.loading.remove();
     window.removeEventListener('keydown', this.onEscape);
+    window.removeEventListener('keydown', this.onPanelKey, true);
     window.removeEventListener('keydown', this.onBedKey);
+    this.velvet.dispose();
     this.titlePanel.dispose();
     this.pausePanel.dispose();
     this.minimap.dispose();

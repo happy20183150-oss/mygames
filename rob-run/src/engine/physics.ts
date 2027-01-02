@@ -1,4 +1,4 @@
-import type { AABB, SmokeCloudState, Vec2, Vec3 } from '../types/contracts';
+import type { AABB, SmokeCloudState, Vec2, Vec3, VehicleKind } from '../types/contracts';
 
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 export const distance = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -15,6 +15,14 @@ export const direction = (a: Vec3, b: Vec3): Vec3 => {
   const length = Math.hypot(x, y, z) || 1;
   return { x: x / length, y: y / length, z: z / length };
 };
+
+// Each hull is a capsule sampled at the axle centers and midpoint.
+function hull(halfWidth: number, halfLength: number) {
+  const axle = halfLength - halfWidth;
+  return { halfWidth, halfLength, discs: [-axle, 0, axle] };
+}
+const sedan = hull(1.08, 2.23), motorcycle = hull(0.45, 1.15), tank = hull(1.9, 3.1);
+export const vehicleHull = (kind: VehicleKind) => kind === 'motorcycle' ? motorcycle : kind === 'tank' ? tank : sedan;
 
 export const PLAYER_RADIUS = 0.39;
 export const NPC_RADIUS = 0.34;

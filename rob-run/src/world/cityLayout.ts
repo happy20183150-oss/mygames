@@ -6,6 +6,7 @@ import type {
   ExteriorPropSpec,
   HeistNodeSpec,
   HomeDynamicPropSpec,
+  JugglerMachineSpec,
   MapId,
   NpcSpawnSpec,
   RoadRect,
@@ -22,7 +23,7 @@ import type {
 
 export const HOME_WORLD_BOUNDS = {
   minX: -24,
-  maxX: 24,
+  maxX: 34,
   minZ: -20,
   maxZ: 22
 } as const;
@@ -36,6 +37,14 @@ export const HOME_CAR_SPAWN = {
   pos: { x: 8, y: 0, z: -2.5 } as Vec3,
   yaw: Math.PI
 };
+
+export const HOME_GARAGE_BAYS: Array<{ bayIndex: number; pos: Vec3; yaw: number; minTier: 0 | 1 | 2 }> = [
+  { bayIndex: 0, pos: { x: 8, y: 0, z: -2.5 }, yaw: Math.PI, minTier: 0 },
+  { bayIndex: 1, pos: { x: 16.5, y: 0, z: -2.5 }, yaw: Math.PI, minTier: 1 },
+  { bayIndex: 2, pos: { x: 20.5, y: 0, z: -2.5 }, yaw: Math.PI, minTier: 1 },
+  { bayIndex: 3, pos: { x: 25.5, y: 0, z: -2.5 }, yaw: Math.PI, minTier: 2 },
+  { bayIndex: 4, pos: { x: 29.5, y: 0, z: -2.5 }, yaw: Math.PI, minTier: 2 }
+];
 
 /** Front yard defensive barricade (blocks raiders while barricadeHp > 0; dynamicId: 'home_barricade'). */
 export const HOME_BARRICADE_SPEC = {
@@ -61,8 +70,14 @@ const HOME_HOUSE_WALLS: WallSegment[] = [
   { x1: -14, z1: -10, x2: 14, z2: -10, height: 4.4, thickness: 0.5, hasWindow: true },
   // West exterior wall
   { x1: -14, z1: -10, x2: -14, z2: 4, height: 4.4, thickness: 0.5, hasWindow: true },
-  // East exterior wall
-  { x1: 14, z1: -10, x2: 14, z2: 4, height: 4.4, thickness: 0.5, hasWindow: true },
+  // East exterior wall (opens when garageTier >= 1)
+  { x1: 14, z1: -10, x2: 14, z2: 4, height: 4.4, thickness: 0.5, hasWindow: true, dynamicId: 'garage_wall_tier0' },
+  // Lv.1 Garage Extension walls (active when garageTier >= 1; east opens when garageTier >= 2)
+  { x1: 14, z1: -10, x2: 22.5, z2: -10, height: 4.4, thickness: 0.5, dynamicId: 'garage_ext1_north' },
+  { x1: 22.5, z1: -10, x2: 22.5, z2: 4, height: 4.4, thickness: 0.5, dynamicId: 'garage_ext1_east' },
+  // Lv.2 Garage Showroom Extension walls (active when garageTier >= 2)
+  { x1: 22.5, z1: -10, x2: 31.5, z2: -10, height: 4.4, thickness: 0.5, dynamicId: 'garage_ext2_north' },
+  { x1: 31.5, z1: -10, x2: 31.5, z2: 4, height: 4.4, thickness: 0.5, dynamicId: 'garage_ext2_east' },
   // South exterior wall: living-room door X in [-8, -4], garage bay X in [4, 12]
   { x1: -14, z1: 4, x2: -8, z2: 4, height: 4.4, thickness: 0.5, hasWindow: true },
   { x1: -4, z1: 4, x2: 4, z2: 4, height: 4.4, thickness: 0.5 },
@@ -227,6 +242,7 @@ export const HOME_LAYOUT = {
   worldBounds: HOME_WORLD_BOUNDS,
   playerSpawn: HOME_PLAYER_SPAWN,
   getawayCarSpawn: HOME_CAR_SPAWN,
+  garageBays: HOME_GARAGE_BAYS,
   barricadeSpec: HOME_BARRICADE_SPEC,
   raiderSpawns: HOME_RAIDER_SPAWNS,
   roads: [{ id: 'home_driveway', minX: 4, maxX: 12, minZ: 4, maxZ: 22, orientation: 'NS' }] as RoadRect[],
@@ -237,29 +253,44 @@ export const HOME_LAYOUT = {
 } as const;
 
 /* ============================================================================
- * MAP 2: GOLDEN PALM CASINO (Dedicated 3rd Map — Gambling Hall!)
- * Playable: X in [-24, 24], Z in [-20, 20]
+ * MAP 2: GOLDEN PALM CASINO (Expanded Parlor — 9 Jugglers + Poker + Baccarat + 3-Point Exchange)
+ * Playable: X in [-32, 32], Z in [-24, 26]
  * ============================================================================ */
 
 export const CASINO_WORLD_BOUNDS = {
-  minX: -24,
-  maxX: 24,
-  minZ: -20,
-  maxZ: 20
+  minX: -32,
+  maxX: 32,
+  minZ: -24,
+  maxZ: 26
 } as const;
 
 export const CASINO_PLAYER_SPAWN = {
-  pos: { x: 0, y: 0, z: 12 } as Vec3,
+  pos: { x: 0, y: 0, z: 17 } as Vec3,
   yaw: 0
 };
 
+export const JUGGLER_MACHINE_SPECS: JugglerMachineSpec[] = [
+  // 20スロ ($20 / medal)
+  { id: 'juggler_20_1', machineNumber: 101, denom: 20, pos: { x: -22.2, y: 0, z: -12.5 }, seatPos: { x: -20.15, y: 0, z: -12.5 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_20_2', machineNumber: 102, denom: 20, pos: { x: -22.2, y: 0, z: -10.0 }, seatPos: { x: -20.15, y: 0, z: -10.0 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_20_3', machineNumber: 103, denom: 20, pos: { x: -22.2, y: 0, z: -7.5 }, seatPos: { x: -20.15, y: 0, z: -7.5 }, seatYaw: Math.PI / 2 },
+  // 100スロ ($100 / medal)
+  { id: 'juggler_100_1', machineNumber: 201, denom: 100, pos: { x: -22.2, y: 0, z: -2.0 }, seatPos: { x: -20.15, y: 0, z: -2.0 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_100_2', machineNumber: 202, denom: 100, pos: { x: -22.2, y: 0, z: 0.5 }, seatPos: { x: -20.15, y: 0, z: 0.5 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_100_3', machineNumber: 203, denom: 100, pos: { x: -22.2, y: 0, z: 3.0 }, seatPos: { x: -20.15, y: 0, z: 3.0 }, seatYaw: Math.PI / 2 },
+  // 500スロ ($500 / medal)
+  { id: 'juggler_500_1', machineNumber: 301, denom: 500, pos: { x: -22.2, y: 0, z: 8.5 }, seatPos: { x: -20.15, y: 0, z: 8.5 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_500_2', machineNumber: 302, denom: 500, pos: { x: -22.2, y: 0, z: 11.0 }, seatPos: { x: -20.15, y: 0, z: 11.0 }, seatYaw: Math.PI / 2 },
+  { id: 'juggler_500_3', machineNumber: 303, denom: 500, pos: { x: -22.2, y: 0, z: 13.5 }, seatPos: { x: -20.15, y: 0, z: 13.5 }, seatYaw: Math.PI / 2 }
+];
+
 const CASINO_WALLS: WallSegment[] = [
-  { x1: -20, z1: -16, x2: 20, z2: -16, height: 6.8, thickness: 0.6 },
-  { x1: -20, z1: -16, x2: -20, z2: 16, height: 6.8, thickness: 0.6 },
-  { x1: 20, z1: -16, x2: 20, z2: 16, height: 6.8, thickness: 0.6 },
-  // South entrance X in [-3.5, 3.5]
-  { x1: -20, z1: 16, x2: -3.5, z2: 16, height: 6.8, thickness: 0.6, isGlass: true, glassId: 'glass_casino_0' },
-  { x1: 3.5, z1: 16, x2: 20, z2: 16, height: 6.8, thickness: 0.6, isGlass: true, glassId: 'glass_casino_1' }
+  { x1: -28, z1: -20, x2: 28, z2: -20, height: 7.0, thickness: 0.6 },
+  { x1: -28, z1: -20, x2: -28, z2: 22, height: 7.0, thickness: 0.6 },
+  { x1: 28, z1: -20, x2: 28, z2: 22, height: 7.0, thickness: 0.6 },
+  // South entrance X in [-4, 4]
+  { x1: -28, z1: 22, x2: -4, z2: 22, height: 7.0, thickness: 0.6, isGlass: true, glassId: 'glass_casino_0' },
+  { x1: 4, z1: 22, x2: 28, z2: 22, height: 7.0, thickness: 0.6, isGlass: true, glassId: 'glass_casino_1' }
 ];
 
 const CASINO_BUILDINGS: EnterableBuildingSpec[] = [
@@ -268,36 +299,60 @@ const CASINO_BUILDINGS: EnterableBuildingSpec[] = [
     name: 'Golden Palm Casino',
     displaySign: 'GOLDEN PALM CASINO',
     tier: 0,
-    bounds: { minX: -20, maxX: 20, minZ: -16, maxZ: 16 },
-    height: 6.8,
+    bounds: { minX: -28, maxX: 28, minZ: -20, maxZ: 22 },
+    height: 7.0,
     floorColor: 0x3b1219,
     wallColor: 0x241620,
     accentColor: 0xf5b942,
     roofColor: 0x160f14,
-    doorCenter: { x: 0, y: 0, z: 16 },
+    doorCenter: { x: 0, y: 0, z: 22 },
     doorFacing: 'S',
     walls: CASINO_WALLS,
     interiorProps: [
-      { kind: 'rug', pos: { x: 0, y: 0.02, z: 2 }, size: { x: 26, y: 0.04, z: 18 }, color: 0x6f111c, solid: false },
-      { kind: 'slot_bank', pos: { x: -13.5, y: 1.0, z: -2 }, size: { x: 1.8, y: 2.0, z: 9.0 }, color: 0x2b1d2e, solid: true },
-      { kind: 'juggler_bank', pos: { x: -13.5, y: 1.0, z: 7.2 }, size: { x: 1.6, y: 2.0, z: 3.6 }, color: 0x3a0c18, solid: true },
-      { kind: 'bj_table', pos: { x: 0, y: 0.5, z: -6.5 }, size: { x: 4.8, y: 1.0, z: 2.4 }, color: 0x156b43, solid: true },
-      { kind: 'roulette_table', pos: { x: 12.5, y: 0.5, z: -2 }, size: { x: 3.2, y: 1.0, z: 6.2 }, color: 0x115e3b, solid: true },
-      { kind: 'bar_counter', pos: { x: 0, y: 0.58, z: -13.5 }, size: { x: 12.0, y: 1.16, z: 1.4 }, color: 0x4b2c20, solid: true },
-      { kind: 'pillar', pos: { x: -9, y: 3.4, z: 8 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
-      { kind: 'pillar', pos: { x: 9, y: 3.4, z: 8 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
-      { kind: 'pillar', pos: { x: -9, y: 3.4, z: -9 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true },
-      { kind: 'pillar', pos: { x: 9, y: 3.4, z: -9 }, size: { x: 1.2, y: 6.8, z: 1.2 }, color: 0xd9a84e, solid: true }
+      { kind: 'rug', pos: { x: 0, y: 0.02, z: 1.5 }, size: { x: 34, y: 0.04, z: 24 }, color: 0x6f111c, solid: false },
+      { kind: 'slot_bank', pos: { x: -11.0, y: 1.0, z: -17.5 }, size: { x: 9.0, y: 2.0, z: 1.8 }, color: 0x2b1d2e, solid: true },
+      // 3 Juggler islands (20 / 100 / 500) along west wall facing +X
+      { kind: 'juggler_bank', pos: { x: -22.2, y: 1.0, z: -10.0 }, size: { x: 1.6, y: 2.0, z: 7.4 }, color: 0x3a0c18, solid: true },
+      { kind: 'juggler_bank', pos: { x: -22.2, y: 1.0, z: 0.5 }, size: { x: 1.6, y: 2.0, z: 7.4 }, color: 0x3a0c18, solid: true },
+      { kind: 'juggler_bank', pos: { x: -22.2, y: 1.0, z: 11.0 }, size: { x: 1.6, y: 2.0, z: 7.4 }, color: 0x3a0c18, solid: true },
+      // Center table floor
+      { kind: 'bj_table', pos: { x: 0, y: 0.5, z: -11.0 }, size: { x: 4.8, y: 1.0, z: 2.4 }, color: 0x156b43, solid: true },
+      { kind: 'poker_table', pos: { x: -6.5, y: 0.5, z: 2.0 }, size: { x: 4.8, y: 1.0, z: 2.6 }, color: 0x125a3d, solid: true },
+      { kind: 'baccarat_table', pos: { x: 6.5, y: 0.5, z: 2.0 }, size: { x: 4.8, y: 1.0, z: 2.6 }, color: 0x1d3f6b, solid: true },
+      // East wall: Roulette, Prize Exchange Counter & IC Settlement Machine
+      { kind: 'roulette_table', pos: { x: 19.5, y: 0.5, z: -8.0 }, size: { x: 3.2, y: 1.0, z: 6.2 }, color: 0x115e3b, solid: true },
+      { kind: 'prize_exchange', pos: { x: 24.5, y: 0.65, z: 4.0 }, size: { x: 2.0, y: 1.3, z: 5.2 }, color: 0x5c3c1e, solid: true },
+      { kind: 'settlement_machine', pos: { x: 25.0, y: 1.05, z: 11.5 }, size: { x: 1.3, y: 2.1, z: 1.8 }, color: 0x263345, solid: true },
+      { kind: 'bar_counter', pos: { x: 4.0, y: 0.58, z: -17.6 }, size: { x: 12.0, y: 1.16, z: 1.4 }, color: 0x4b2c20, solid: true },
+      { kind: 'pillar', pos: { x: -13.5, y: 3.5, z: 11 }, size: { x: 1.2, y: 7.0, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: 13.5, y: 3.5, z: 11 }, size: { x: 1.2, y: 7.0, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: -13.5, y: 3.5, z: -11 }, size: { x: 1.2, y: 7.0, z: 1.2 }, color: 0xd9a84e, solid: true },
+      { kind: 'pillar', pos: { x: 13.5, y: 3.5, z: -11 }, size: { x: 1.2, y: 7.0, z: 1.2 }, color: 0xd9a84e, solid: true }
     ]
   }
 ];
+
+const CASINO_JUGGLER_NODES: HeistNodeSpec[] = JUGGLER_MACHINE_SPECS.map((m) => ({
+  id: m.id,
+  type: 'casino_juggler',
+  buildingId: 'casino_hall',
+  pos: { x: m.seatPos.x, y: 1.0, z: m.seatPos.z },
+  radius: 2.0,
+  label: `ジャグラー #${m.machineNumber} (${m.denom}スロ)`,
+  itemName: `${m.denom}スロ #${m.machineNumber}`,
+  value: 0,
+  weight: 0,
+  durationSec: 0,
+  requiresMask: false,
+  alarmRisk: 0
+}));
 
 const CASINO_NODES: HeistNodeSpec[] = [
   {
     id: 'casino_slots',
     type: 'casino_slots',
     buildingId: 'casino_hall',
-    pos: { x: -11.2, y: 1.0, z: -2 },
+    pos: { x: -11.0, y: 1.0, z: -15.4 },
     radius: 3.4,
     label: 'スロットマシン (最大25倍!)',
     itemName: 'スロット',
@@ -307,25 +362,12 @@ const CASINO_NODES: HeistNodeSpec[] = [
     requiresMask: false,
     alarmRisk: 0
   },
-  {
-    id: 'casino_juggler',
-    type: 'casino_juggler',
-    buildingId: 'casino_hall',
-    pos: { x: -11.2, y: 1.0, z: 7.2 },
-    radius: 3.4,
-    label: 'ジャグラー (本格パチスロ・目押し対応)',
-    itemName: 'ジャグラー',
-    value: 0,
-    weight: 0,
-    durationSec: 0,
-    requiresMask: false,
-    alarmRisk: 0
-  },
+  ...CASINO_JUGGLER_NODES,
   {
     id: 'casino_blackjack',
     type: 'casino_blackjack',
     buildingId: 'casino_hall',
-    pos: { x: 0, y: 1.0, z: -4.2 },
+    pos: { x: 0, y: 1.0, z: -8.8 },
     radius: 3.4,
     label: 'ブラックジャック 21',
     itemName: 'ブラックジャック',
@@ -336,10 +378,38 @@ const CASINO_NODES: HeistNodeSpec[] = [
     alarmRisk: 0
   },
   {
+    id: 'casino_poker',
+    type: 'casino_poker',
+    buildingId: 'casino_hall',
+    pos: { x: -6.5, y: 1.0, z: 4.4 },
+    radius: 3.4,
+    label: 'テキサス・ホールデム ポーカー',
+    itemName: 'ポーカー',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_baccarat',
+    type: 'casino_baccarat',
+    buildingId: 'casino_hall',
+    pos: { x: 6.5, y: 1.0, z: 4.4 },
+    radius: 3.4,
+    label: 'バカラ (PLAYER / BANKER / TIE)',
+    itemName: 'バカラ',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
     id: 'casino_roulette',
     type: 'casino_roulette',
     buildingId: 'casino_hall',
-    pos: { x: 9.8, y: 1.0, z: -2 },
+    pos: { x: 16.8, y: 1.0, z: -8.0 },
     radius: 3.4,
     label: 'ハイローラールーレット (最大14倍!)',
     itemName: 'ルーレット',
@@ -350,10 +420,38 @@ const CASINO_NODES: HeistNodeSpec[] = [
     alarmRisk: 0
   },
   {
+    id: 'casino_prize_exchange',
+    type: 'casino_prize_exchange',
+    buildingId: 'casino_hall',
+    pos: { x: 22.4, y: 1.0, z: 4.0 },
+    radius: 3.2,
+    label: '景品交換所 (メダル → 金景品)',
+    itemName: '景品交換所',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
+    id: 'casino_settlement',
+    type: 'casino_settlement',
+    buildingId: 'casino_hall',
+    pos: { x: 23.0, y: 1.0, z: 11.5 },
+    radius: 3.0,
+    label: '精算機 (ICカード残高 → 現金)',
+    itemName: '精算機',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
     id: 'casino_exit_city',
     type: 'exit_casino_city',
-    pos: { x: -2.6, y: 0, z: 15.2 },
-    radius: 3.4,
+    pos: { x: -3.0, y: 0, z: 21.2 },
+    radius: 3.6,
     label: 'Palm Bay 街マップへ戻る',
     itemName: '街へ戻る',
     value: 0,
@@ -365,8 +463,8 @@ const CASINO_NODES: HeistNodeSpec[] = [
   {
     id: 'casino_exit_home',
     type: 'exit_casino_home',
-    pos: { x: 2.6, y: 0, z: 15.2 },
-    radius: 3.4,
+    pos: { x: 3.0, y: 0, z: 21.2 },
+    radius: 3.6,
     label: 'おうちへ帰る',
     itemName: 'おうちへ',
     value: 0,
@@ -378,21 +476,30 @@ const CASINO_NODES: HeistNodeSpec[] = [
 ];
 
 const CASINO_NPCS: NpcSpawnSpec[] = [
-  { id: 'dealer_bj', role: 'dealer', buildingId: 'casino_hall', pos: { x: 0, y: 0, z: -8.6 }, yaw: Math.PI },
-  { id: 'dealer_roulette', role: 'dealer', buildingId: 'casino_hall', pos: { x: 15.0, y: 0, z: -2 }, yaw: Math.PI / 2 },
-  { id: 'dealer_bar', role: 'dealer', buildingId: 'casino_hall', pos: { x: 0, y: 0, z: -14.9 }, yaw: Math.PI },
-  { id: 'guest_1', role: 'civilian', buildingId: 'casino_hall', pos: { x: -6, y: 0, z: 4 }, yaw: -1.1 },
-  { id: 'guest_2', role: 'civilian', buildingId: 'casino_hall', pos: { x: 5.5, y: 0, z: 3 }, yaw: 1.2 },
-  { id: 'guest_3', role: 'civilian', buildingId: 'casino_hall', pos: { x: -10.5, y: 0, z: -4.2 }, yaw: Math.PI / 2 },
-  { id: 'guest_4', role: 'civilian', buildingId: 'casino_hall', pos: { x: -10.5, y: 0, z: 1.5 }, yaw: Math.PI / 2 },
-  { id: 'guest_5', role: 'civilian', buildingId: 'casino_hall', pos: { x: 9.2, y: 0, z: -4.5 }, yaw: -Math.PI / 2 },
-  { id: 'guest_6', role: 'civilian', buildingId: 'casino_hall', pos: { x: 4.5, y: 0, z: -11 }, yaw: 0 },
-  { id: 'guest_7', role: 'civilian', buildingId: 'casino_hall', pos: { x: -4.5, y: 0, z: -11 }, yaw: 0 }
+  { id: 'dealer_bj', role: 'dealer', buildingId: 'casino_hall', pos: { x: 0, y: 0, z: -13.1 }, yaw: Math.PI },
+  { id: 'dealer_poker', role: 'dealer', buildingId: 'casino_hall', pos: { x: -6.5, y: 0, z: -0.2 }, yaw: Math.PI },
+  { id: 'dealer_baccarat', role: 'dealer', buildingId: 'casino_hall', pos: { x: 6.5, y: 0, z: -0.2 }, yaw: Math.PI },
+  { id: 'dealer_roulette', role: 'dealer', buildingId: 'casino_hall', pos: { x: 22.0, y: 0, z: -8.0 }, yaw: Math.PI / 2 },
+  { id: 'dealer_exchange', role: 'dealer', buildingId: 'casino_hall', pos: { x: 26.2, y: 0, z: 4.0 }, yaw: Math.PI / 2 },
+  { id: 'dealer_bar', role: 'dealer', buildingId: 'casino_hall', pos: { x: 4.0, y: 0, z: -18.8 }, yaw: Math.PI },
+  { id: 'guest_1', role: 'civilian', buildingId: 'casino_hall', pos: { x: -16.2, y: 0, z: -11.0 }, yaw: Math.PI / 2 },
+  { id: 'guest_2', role: 'civilian', buildingId: 'casino_hall', pos: { x: -16.2, y: 0, z: -1.5 }, yaw: Math.PI / 2 },
+  { id: 'guest_3', role: 'civilian', buildingId: 'casino_hall', pos: { x: -16.2, y: 0, z: 9.0 }, yaw: Math.PI / 2 },
+  { id: 'guest_4', role: 'civilian', buildingId: 'casino_hall', pos: { x: -11.5, y: 0, z: 14.0 }, yaw: -1.1 },
+  { id: 'guest_5', role: 'civilian', buildingId: 'casino_hall', pos: { x: 11.5, y: 0, z: 13.5 }, yaw: 1.2 },
+  { id: 'guest_6', role: 'civilian', buildingId: 'casino_hall', pos: { x: 1.5, y: 0, z: 9.5 }, yaw: -0.4 },
+  { id: 'guest_7', role: 'civilian', buildingId: 'casino_hall', pos: { x: -1.5, y: 0, z: -5.5 }, yaw: 0.2 },
+  { id: 'guest_8', role: 'civilian', buildingId: 'casino_hall', pos: { x: 15.6, y: 0, z: -10.5 }, yaw: -Math.PI / 2 },
+  { id: 'guest_9', role: 'civilian', buildingId: 'casino_hall', pos: { x: 9.5, y: 0, z: -14.8 }, yaw: 0 },
+  { id: 'guest_10', role: 'civilian', buildingId: 'casino_hall', pos: { x: -1.0, y: 0, z: -14.8 }, yaw: 0 },
+  { id: 'guest_11', role: 'civilian', buildingId: 'casino_hall', pos: { x: 18.0, y: 0, z: 6.5 }, yaw: -1.4 },
+  { id: 'guest_12', role: 'civilian', buildingId: 'casino_hall', pos: { x: -15.5, y: 0, z: 4.5 }, yaw: Math.PI / 2 }
 ];
 
 export const CASINO_LAYOUT = {
   worldBounds: CASINO_WORLD_BOUNDS,
   playerSpawn: CASINO_PLAYER_SPAWN,
+  jugglerMachines: JUGGLER_MACHINE_SPECS,
   roads: [] as RoadRect[],
   enterableBuildings: CASINO_BUILDINGS,
   decorativeBuildings: [] as DecorativeBuildingSpec[],
@@ -453,6 +560,15 @@ export const INITIAL_CIVILIAN_CARS: Array<{ id: string; pos: Vec3; yaw: number; 
   { id: 'civ_car_8', pos: { x: -95, y: 0, z: 113 }, yaw: -Math.PI / 2, startWaypoint: 'wp_c_2', colorHex: 0xf97316 },
   { id: 'civ_car_9', pos: { x: 95, y: 0, z: 113 }, yaw: Math.PI / 2, startWaypoint: 'wp_c_3', colorHex: 0x64748b },
   { id: 'civ_car_10', pos: { x: -100, y: 0, z: -161 }, yaw: -Math.PI / 2, startWaypoint: 'wp_n_2', colorHex: 0xfacc15 }
+];
+
+export const INITIAL_CIVILIAN_MOTORCYCLES: Array<{ id: string; pos: Vec3; yaw: number; startWaypoint: string; colorHex: number }> = [
+  { id: 'moto_1', pos: { x: -100, y: 0, z: 16.5 }, yaw: -Math.PI / 2, startWaypoint: 'wp_m_2', colorHex: 0x16a34a },
+  { id: 'moto_2', pos: { x: 8, y: 0, z: -73.5 }, yaw: Math.PI / 2, startWaypoint: 'wp_u_2', colorHex: 0xef4444 },
+  { id: 'moto_3', pos: { x: -46.5, y: 0, z: 58 }, yaw: 0, startWaypoint: 'wp_m_2', colorHex: 0x0ea5e9 },
+  { id: 'moto_4', pos: { x: 46.5, y: 0, z: -26 }, yaw: Math.PI, startWaypoint: 'wp_u_3', colorHex: 0xf59e0b },
+  { id: 'moto_5', pos: { x: 136.5, y: 0, z: 72 }, yaw: 0, startWaypoint: 'wp_m_4', colorHex: 0xe2e8f0 },
+  { id: 'moto_6', pos: { x: -136.5, y: 0, z: -118 }, yaw: Math.PI, startWaypoint: 'wp_u_1', colorHex: 0xa855f7 }
 ];
 
 export const ROAD_RECTS: RoadRect[] = [
@@ -841,6 +957,35 @@ export const ENTERABLE_BUILDINGS: EnterableBuildingSpec[] = [
       { kind: 'display_pedestal', pos: { x: 169, y: 0.5, z: 58 }, size: { x: 2.2, y: 1.0, z: 1.4 }, color: 0x27272a, solid: true },
       { kind: 'pillar', pos: { x: 168, y: 2.5, z: 48 }, size: { x: 0.8, y: 5.0, z: 0.8 }, color: 0x64748b, solid: true }
     ]
+  },
+  {
+    id: 'girls_bar',
+    name: 'VELVET PALM ガールズバー',
+    displaySign: 'VELVET PALM',
+    tier: 0,
+    bounds: { minX: -112, maxX: -74, minZ: 76, maxZ: 94 },
+    height: 5.4,
+    floorColor: 0x281420,
+    wallColor: 0x20101b,
+    accentColor: 0xf43f5e,
+    roofColor: 0x140a11,
+    doorCenter: { x: -93, y: 0, z: 76 },
+    doorFacing: 'N',
+    walls: [
+      { x1: -112, z1: 76, x2: -95.5, z2: 76, height: 5.4, thickness: 0.5, hasWindow: true },
+      { x1: -90.5, z1: 76, x2: -74, z2: 76, height: 5.4, thickness: 0.5, hasWindow: true },
+      { x1: -112, z1: 76, x2: -112, z2: 94, height: 5.4, thickness: 0.5 },
+      { x1: -74, z1: 76, x2: -74, z2: 94, height: 5.4, thickness: 0.5 },
+      { x1: -112, z1: 94, x2: -74, z2: 94, height: 5.4, thickness: 0.5 }
+    ],
+    interiorProps: [
+      { kind: 'bar_counter', pos: { x: -93, y: 0.58, z: 88.5 }, size: { x: 16.0, y: 1.16, z: 1.3 }, color: 0x3b1829, solid: true },
+      { kind: 'bottle_shelf', pos: { x: -93, y: 1.5, z: 92.8 }, size: { x: 15.0, y: 3.0, z: 0.7 }, color: 0x1f0d19, solid: true },
+      { kind: 'bar_booth', pos: { x: -105, y: 0.45, z: 84 }, size: { x: 5.2, y: 0.9, z: 3.0 }, color: 0x6b1534, solid: true },
+      { kind: 'bar_booth', pos: { x: -81, y: 0.45, z: 84 }, size: { x: 5.2, y: 0.9, z: 3.0 }, color: 0x6b1534, solid: true },
+      { kind: 'bar_booth', pos: { x: -105, y: 0.45, z: 90 }, size: { x: 5.2, y: 0.9, z: 3.0 }, color: 0x6b1534, solid: true },
+      { kind: 'neon_stage', pos: { x: -81, y: 0.25, z: 90.5 }, size: { x: 6.0, y: 0.5, z: 3.5 }, color: 0x2c0e24, solid: true }
+    ]
   }
 ];
 
@@ -852,7 +997,6 @@ export const DECORATIVE_BUILDINGS: DecorativeBuildingSpec[] = [
   { id: 'west_apts', name: 'Westside Apartments', sign: 'WESTSIDE', bounds: { minX: -190, maxX: -158, minZ: -48, maxZ: -20 }, height: 11.5, wallColor: 0xebd7bc, accentColor: 0xe07a5f, roofColor: 0x6b4f44 },
   { id: 'west_diner', name: 'Sunset Diner', sign: 'SUNSET DINER', bounds: { minX: -190, maxX: -158, minZ: 44, maxZ: 72 }, height: 5.8, wallColor: 0xf5e9d3, accentColor: 0xd94848, roofColor: 0x475569 },
   { id: 'mid_office_nw', name: 'Pacific Commerce', sign: 'PACIFIC', bounds: { minX: -118, maxX: -72, minZ: -136, maxZ: -100 }, height: 13.0, wallColor: 0xcad3de, accentColor: 0x2563eb, roofColor: 0x334155 },
-  { id: 'mid_shops_s', name: 'Midtown Strip', sign: 'SHOPS', bounds: { minX: -114, maxX: -72, minZ: 76, maxZ: 94 }, height: 6.0, wallColor: 0xf1e5cf, accentColor: 0xd97706, roofColor: 0x475569 },
   { id: 'alley_shops_c', name: 'Central Arcade', sign: 'ARCADE', bounds: { minX: 6, maxX: 32, minZ: 44, maxZ: 64 }, height: 7.2, wallColor: 0xdcd4c8, accentColor: 0xbe123c, roofColor: 0x374151 },
   { id: 'uptown_plaza_c', name: 'Uptown Plaza', sign: 'PLAZA', bounds: { minX: 4, maxX: 32, minZ: -48, maxZ: -24 }, height: 12.5, wallColor: 0xe6dfd3, accentColor: 0x0d9488, roofColor: 0x334155 },
   { id: 'harbor_hotel', name: 'Oceanview Resort', sign: 'OCEANVIEW', bounds: { minX: 160, maxX: 190, minZ: -48, maxZ: -16 }, height: 17.5, wallColor: 0xf2e8d9, accentColor: 0x0ea5a4, roofColor: 0x475569 },
@@ -926,6 +1070,13 @@ export const HEIST_NODES: HeistNodeSpec[] = [
   { id: 'backdoor_shell_office', type: 'back_door', pos: { x: 170, y: 1.3, z: 44 }, radius: 2.8, label: '企業オフィス 裏口 (ピッキング侵入)', itemName: '裏口', value: 0, weight: 0, durationSec: 9.0, requiresTool: 'lockpick', requiresMask: false, alarmRisk: 0 },
   // Casino Portal on Waterfront Plaza
   { id: 'enter_casino', type: 'enter_casino', pos: { x: 0, y: 0, z: 128 }, radius: 5.0, label: 'GOLDEN PALM カジノへ入る', itemName: 'カジノ', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  // Outside TUC Prize Cashout Booth (三点方式)
+  { id: 'tuc_exchange', type: 'tuc_exchange', pos: { x: 30, y: 1.0, z: 133.5 }, radius: 3.8, label: 'TUC 景品交換所 (金景品 → 現金)', itemName: 'TUC交換所', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  // Girls Bar (VELVET PALM)
+  { id: 'girls_bar_seat', type: 'girls_bar_seat', buildingId: 'girls_bar', pos: { x: -93, y: 1.0, z: 84.5 }, radius: 4.0, label: 'VELVET PALM ガールズバー (席につく)', itemName: 'ガールズバー', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  // Silent Wanted Bulletin Boards
+  { id: 'wanted_board_precinct', type: 'wanted_board', pos: { x: 152.5, y: 1.1, z: -96 }, radius: 3.0, label: '指名手配掲示板を見る', itemName: '掲示板', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
+  { id: 'wanted_board_plaza', type: 'wanted_board', pos: { x: -34, y: 1.1, z: 7.6 }, radius: 3.0, label: '街の掲示板を見る', itemName: '掲示板', value: 0, weight: 0, durationSec: 0, requiresMask: false, alarmRisk: 0 },
   // Fences (Unified Cash payout in $10,000 chunks, mask required!)
   { id: 'fence_van', type: 'fence', pos: { x: 128, y: 0, z: 134 }, radius: 5.0, label: '埠頭の故買屋バン ($ / 全盗品100% / $10,000ずつ)', itemName: '故買屋', value: 0, weight: 0, durationSec: 3.2, requiresMask: true, alarmRisk: 0 },
   { id: 'fence_alley', type: 'fence_premium', pos: { x: 18, y: 0, z: 74 }, radius: 4.5, label: '路地裏の闇鑑定商 ($+ / 宝石・美術・電子+15% / $10,000ずつ)', itemName: '闇鑑定商', value: 0, weight: 0, durationSec: 3.2, requiresMask: true, alarmRisk: 0 },
@@ -990,6 +1141,11 @@ export const NPC_SPAWNS: NpcSpawnSpec[] = [
   { id: 'cop_foot_casino', role: 'police', pos: { x: -36, y: 0, z: 126 }, yaw: -Math.PI / 2 },
   { id: 'cop_foot_east_hwy', role: 'police', pos: { x: 126, y: 0, z: -146 }, yaw: Math.PI },
 
+  // Girls Bar Cast (VELVET PALM)
+  { id: 'cast_reina', role: 'cast', buildingId: 'girls_bar', pos: { x: -97.5, y: 0, z: 90.2 }, yaw: Math.PI },
+  { id: 'cast_miyu', role: 'cast', buildingId: 'girls_bar', pos: { x: -93.0, y: 0, z: 90.2 }, yaw: Math.PI },
+  { id: 'cast_karen', role: 'cast', buildingId: 'girls_bar', pos: { x: -88.5, y: 0, z: 90.2 }, yaw: Math.PI },
+
   // 36 Random-Roaming Civilians
   ...CIVILIAN_SPAWNS
 ];
@@ -997,6 +1153,7 @@ export const NPC_SPAWNS: NpcSpawnSpec[] = [
 function wallSegmentToAABB(seg: WallSegment, buildingId: string): AABB {
   const halfT = seg.thickness * 0.5;
   const isGlass = Boolean(seg.isGlass && seg.glassId);
+  const dynamicId = seg.dynamicId ?? (isGlass ? seg.glassId : undefined);
   return {
     minX: Math.min(seg.x1, seg.x2) - halfT,
     maxX: Math.max(seg.x1, seg.x2) + halfT,
@@ -1006,7 +1163,7 @@ function wallSegmentToAABB(seg: WallSegment, buildingId: string): AABB {
     maxZ: Math.max(seg.z1, seg.z2) + halfT,
     tag: isGlass ? 'glass' : 'wall',
     buildingId,
-    ...(isGlass ? { dynamicId: seg.glassId } : {})
+    ...(dynamicId ? { dynamicId } : {})
   };
 }
 
@@ -1074,6 +1231,7 @@ function isNearAnySpawn(x: number, z: number, pad: number): boolean {
   for (const s of POLICE_PRECINCT_SPAWNS) if (Math.hypot(x - s.pos.x, z - s.pos.z) < pad) return true;
   for (const c of INITIAL_PATROL_CRUISERS) if (Math.hypot(x - c.pos.x, z - c.pos.z) < pad) return true;
   for (const c of INITIAL_CIVILIAN_CARS) if (Math.hypot(x - c.pos.x, z - c.pos.z) < pad) return true;
+  for (const m of INITIAL_CIVILIAN_MOTORCYCLES) if (Math.hypot(x - m.pos.x, z - m.pos.z) < pad) return true;
   for (const n of NPC_SPAWNS) if (!n.buildingId && Math.hypot(x - n.pos.x, z - n.pos.z) < Math.min(pad, 2.2)) return true;
   return false;
 }
@@ -1153,6 +1311,9 @@ function buildCityExteriorProps(): ExteriorPropSpec[] {
   // Fixed hero props (exact coordinates shared with cityBuilder.ts)
   reserve({ id: 'prop_fence_van', kind: 'fence_van', pos: { x: 128, y: 0, z: 134 }, size: { x: 5.4, y: 2.4, z: 2.15 }, yaw: -0.12 }, 2.9);
   reserve({ id: 'prop_fence_booth', kind: 'fence_booth', pos: { x: 18, y: 0, z: 74 }, size: { x: 4.7, y: 2.9, z: 3.1 } }, 2.8);
+  reserve({ id: 'prop_tuc_booth', kind: 'tuc_booth', pos: { x: 30, y: 0, z: 136 }, size: { x: 4.2, y: 3.0, z: 3.2 } }, 3.4);
+  reserve({ id: 'prop_wanted_board_precinct', kind: 'wanted_board', pos: { x: 154, y: 0, z: -96 }, size: { x: 2.2, y: 2.5, z: 0.55 }, yaw: Math.PI / 2 }, 1.8);
+  reserve({ id: 'prop_wanted_board_plaza', kind: 'wanted_board', pos: { x: -34, y: 0, z: 6 }, size: { x: 2.2, y: 2.5, z: 0.55 }, yaw: 0 }, 1.8);
   reserve({ id: 'prop_casino_pillar_w', kind: 'casino_pillar', pos: { x: -4.6, y: 0, z: 129.6 }, size: { x: 1.2, y: 4.2, z: 1.2 } }, 0.9);
   reserve({ id: 'prop_casino_pillar_e', kind: 'casino_pillar', pos: { x: 4.6, y: 0, z: 129.6 }, size: { x: 1.2, y: 4.2, z: 1.2 } }, 0.9);
   reserve({ id: 'prop_gate_west_n', kind: 'gate_pylon', pos: { x: -192, y: 0, z: 10.6 }, size: { x: 1.5, y: 7.4, z: 1.5 } }, 1.1);
@@ -1501,6 +1662,7 @@ export const CITY_LAYOUT = {
   policePrecinctSpawns: POLICE_PRECINCT_SPAWNS,
   initialPatrolCruisers: INITIAL_PATROL_CRUISERS,
   initialCivilianCars: INITIAL_CIVILIAN_CARS,
+  initialCivilianMotorcycles: INITIAL_CIVILIAN_MOTORCYCLES,
   roads: ROAD_RECTS,
   roadWaypoints: ROAD_WAYPOINTS,
   sidewalkWaypoints: SIDEWALK_WAYPOINTS,

@@ -1,3 +1,4 @@
+import { CASINO_STATIONS } from '../types/contracts';
 import type { AABB, CameraRigState, GameSnapshot, PlayerState, Vec3 } from '../types/contracts';
 import { direction, elevated, forward, offset, raycastAABB, right, type OpenDoors } from './physics';
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
@@ -12,12 +13,18 @@ export const homeCeilings = ceilings(HOME_LAYOUT);
 export const casinoCeilings = ceilings(CASINO_LAYOUT);
 export const cityCeilings = ceilings(CITY_LAYOUT);
 
-const casinoViews = {
-  juggler: { pos: { x: -9.45, y: 1.96, z: 8.25 }, lookAt: { x: -12.85, y: 1.38, z: 7.2 }, fov: 48 },
-  slots: { pos: { x: -9.15, y: 2.02, z: -0.78 }, lookAt: { x: -12.85, y: 1.44, z: -2 }, fov: 54 },
-  blackjack: { pos: { x: 1.25, y: 2.38, z: -2.55 }, lookAt: { x: 0, y: 1.04, z: -6.55 }, fov: 54 },
-  roulette: { pos: { x: 7.65, y: 2.72, z: -0.55 }, lookAt: { x: 12.35, y: 1.06, z: -2.35 }, fov: 56 }
-};
+function casinoView(s: GameSnapshot) {
+  const c = s.casino, m = c.jugglerMachines.find(j => j.id === c.activeJugglerId);
+  if (m) return {
+    pos: { x: m.pos.x + 2.05, y: 1.56, z: m.pos.z - 0.56 },
+    lookAt: { x: m.pos.x + 0.05, y: 1.52, z: m.pos.z + 0.02 }, fov: 54
+  };
+  const { playerPos, playerYaw, focus } = CASINO_STATIONS[c.activeGame];
+  const slots = c.activeGame === 'slots', wheel = c.activeGame === 'roulette';
+  const behind = offset(playerPos, forward(playerYaw), slots ? -0.95 : -1.35);
+  return { pos: elevated(offset(behind, right(playerYaw), slots ? 0.9 : 1.15), slots ? 2.08 : wheel ? 2.85 : 2.55),
+    lookAt: focus, fov: slots ? 54 : wheel ? 56 : 50 };
+}
 
 function ease(from: Vec3, to: Vec3, t: number): Vec3 {
   return { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, z: from.z + (to.z - from.z) * t };
@@ -50,13 +57,34 @@ export function updateCamera(s: GameSnapshot, dt: number, boxes: readonly AABB[]
       z: lookAt.z + radius * Math.cos(theta) }, lookAt, fov, isFirstPerson: false, shake: 0 };
   }
   if (s.phase === 'casino' && s.currentMap === 'casino') {
-    const view = casinoViews[s.casino.activeGame];
+    const view = casinoView(s);
+    if (s.casino.activeJugglerId) return { ...view, isFirstPerson: false, shake: 0 };
     const t = snap ? 1 : 1 - Math.exp(-dt * (reduceMotion ? 8 : 12));
     return {
       pos: clipArm(eye(p), ease(prev.pos, view.pos, t), boxes, open),
       lookAt: ease(prev.lookAt, view.lookAt, t),
       fov: prev.fov + (Math.min(fov, view.fov) - prev.fov) * t,
       isFirstPerson: false, shake: 0
+    };
+  }
+  if (s.phase === 'girls_bar' && s.currentMap === 'city') {
+    const targetX = s.girlsBar.activeGirlId === 'reina'
+      ? -97.5
+      : s.girlsBar.activeGirlId === 'karen'
+        ? -88.5
+        : -93.0;
+    const view = {
+      pos: { x: targetX, y: 1.52, z: 85.4 },
+      lookAt: { x: targetX, y: 1.40, z: 90.2 },
+      fov: 48
+    };
+    const t = snap ? 1 : 1 - Math.exp(-dt * (reduceMotion ? 8 : 12));
+    return {
+      pos: ease(prev.pos, view.pos, t),
+      lookAt: ease(prev.lookAt, view.lookAt, t),
+      fov: prev.fov + (Math.min(fov, view.fov) - prev.fov) * t,
+      isFirstPerson: false,
+      shake: 0
     };
   }
   const car = s.vehicles.find(v => v.id === p.inVehicleId);

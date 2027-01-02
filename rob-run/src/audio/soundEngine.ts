@@ -69,6 +69,11 @@ interface Graph {
   lounge: Loop;
   /** Casino floor murmur. */
   floor: Loop;
+  /** Trio in the Velvet Palm. */
+  velvet: Loop;
+  /** Blade slap and turbine of the police helicopter. */
+  rotor: Loop;
+  tank: Loop & { crank: OscillatorNode; knock: OscillatorNode; tracks: GainNode };
   sources: AudioScheduledSourceNode[];
 }
 
@@ -160,6 +165,9 @@ const SHOTS: Record<Shooter, Shot> = {
   turret: { thump: [175, 62, 0.07, 0.5], crack: [3900, 0.026, 0.34], blast: [6200, 640, 0.085, 0.5], action: [0.03, 2800], send: 0.4 }
 };
 
+/** Helicopter door gun: a rifle round with a heavier bolt. */
+const DOOR_GUN: Shot = { thump: [176, 36, 0.15, 0.8], crack: [3300, 0.04, 0.5], blast: [6000, 380, 0.17, 0.72], action: [0.04, 1300], send: 0.8 };
+
 /* ------------------------------ ground ------------------------------ */
 
 type Floor = 'sand' | 'wood' | 'rug' | 'marble' | 'concrete';
@@ -200,7 +208,9 @@ interface EngineCharacter {
   pops: number;
   level: number;
 }
-const ENGINES: Record<'stock' | 'v6' | 'v8' | 'v12', EngineCharacter> = {
+const ENGINES: Record<'stock' | 'v6' | 'v8' | 'v12' | 'bike', EngineCharacter> = {
+  // Inline four on a short stroke: thin at idle, a hard metallic howl at the top
+  bike: { idle: 58, red: 372, over: [2, 'sawtooth', 0.5], sub: 0.14, drive: [0.4, 1.05], cutoff: [620, 6800], q: 1.7, lump: 0.16, intake: 0.17, turbo: 0, pops: 4, level: 0.17 },
   // Worn four-cylinder: buzzy, uneven, never quite clean
   stock: { idle: 27, red: 92, over: [1.5, 'square', 0.3], sub: 0.3, drive: [0.5, 0.85], cutoff: [300, 1350], q: 3.2, lump: 0.42, intake: 0.05, turbo: 0, pops: 0, level: 0.2 },
   v6: { idle: 33, red: 142, over: [3, 'sawtooth', 0.26], sub: 0.42, drive: [0.42, 0.95], cutoff: [340, 2300], q: 2.2, lump: 0.24, intake: 0.09, turbo: 0, pops: 2, level: 0.2 },
@@ -211,10 +221,11 @@ const ENGINES: Record<'stock' | 'v6' | 'v8' | 'v12', EngineCharacter> = {
 const GEARS = [0, 0.17, 0.35, 0.56, 0.79, 1.12];
 
 function characterOf(car: VehicleState): EngineCharacter {
+  if (car.kind === 'motorcycle') return ENGINES.bike;
   if (car.tuning.isSupercar) return ENGINES.v12;
   return car.tuning.engineTier === 2 ? ENGINES.v8 : car.tuning.engineTier === 1 ? ENGINES.v6 : ENGINES.stock;
 }
-const topSpeed = (car: VehicleState): number => (car.tuning.isSupercar ? 34 : [18, 23, 30][car.tuning.engineTier]);
+const topSpeed = (car: VehicleState): number => (car.kind === 'motorcycle' ? 28 : car.tuning.isSupercar ? 34 : [18, 23, 30][car.tuning.engineTier]);
 
 /* ------------------------------ music ------------------------------ */
 
@@ -233,6 +244,15 @@ const LOUNGE: number[][] = [
   [164.8, 196, 246.9, 293.7, 370],
   [146.8, 174.6, 220, 261.6, 329.6],
   [130.8, 164.8, 196, 246.9, 293.7]
+];
+
+/** Velvet Palm after hours: Am9, D13, Fmaj9, E7#9. Walking bass under each chord, four to the bar. */
+const VELVET_BEAT = 60 / 74;
+const VELVET_BARS: Array<{ chord: number[]; walk: [number, number, number, number] }> = [
+  { chord: [196, 246.9, 261.6, 329.6], walk: [55, 65.41, 82.41, 77.78] },
+  { chord: [185, 246.9, 261.6, 329.6], walk: [73.42, 92.5, 110, 92.5] },
+  { chord: [174.6, 220, 261.6, 392], walk: [87.31, 110, 130.8, 87.31] },
+  { chord: [207.7, 293.7, 329.6, 392], walk: [82.41, 103.8, 123.5, 58.27] }
 ];
 
 /** Jukebox: four bars of a slow minor-seventh drift. Bass root plus pad voicing per bar. */
@@ -321,6 +341,9 @@ class SoundEngine implements ISoundEngine {
   private scoreStep = 0;
   private scoreAt = 0;
   private loungeStep = 0;
+  /** Velvet Palm trio: eighth-note position and the context time of the next one. */
+  private velvetStep = 0;
+  private velvetAt = 0;
   private loungeWait = 0;
   /* Small world */
   private gull = 5;
@@ -547,6 +570,26 @@ class SoundEngine implements ISoundEngine {
     const rumble = { ...rl, tone: noiseLoop('lowpass', 160, 0.7, rl.gain, 1) };
     const wl = loop();
     const wind = { ...wl, tone: noiseLoop('bandpass', 600, 0.45, wl.gain, 1) };
+    // Helicopter: each blade slams a slab of air, the turbine sings over it
+    const rotor = loop(outdoor);
+    const blades = stage(rotor.gain, 0.5);
+    lfo('sawtooth', 11.6, 0.5, blades.gain);
+    noiseLoop('lowpass', 230, 1.3, blades, 1.5);
+    noiseLoop('bandpass', 760, 0.7, blades, 0.34);
+    osc('sawtooth', 46.4, stage(lowpass(190, blades), 0.5));
+    noiseLoop('bandpass', 2900, 7, rotor.gain, 0.1);
+    osc('triangle', 1460, rotor.gain, 0.016);
+    // Tank: a slow twelve-cylinder diesel knocking, steel links clattering once it rolls
+    const tl = loop(outdoor);
+    const block = stage(lowpass(310, tl.gain), 0.62);
+    lfo('square', 7.3, 0.2, block.gain);
+    noiseLoop('lowpass', 120, 0.9, block, 0.9);
+    const tracks = stage(tl.gain, 0);
+    const links = stage(tracks, 0.5);
+    lfo('square', 12.5, 0.5, links.gain);
+    noiseLoop('bandpass', 1750, 2.4, links, 0.75);
+    noiseLoop('bandpass', 420, 1.6, links, 0.6);
+    const tank = { ...tl, tracks, crank: osc('sawtooth', 29, block, 0.7), knock: osc('square', 14.5, block, 0.45) };
     // Crickets: a high tone chopped into trills, the trills gated into phrases
     const crickets = loop(outdoor);
     for (const [hz, rate, phrase] of [[4350, 27, 0.83], [4720, 31, 0.61]]) {
@@ -566,6 +609,7 @@ class SoundEngine implements ISoundEngine {
     score.synth.Q.value = 1.4;
     const lounge = loop(dry, 0.9);
     const floor = loop(dry, 0.7);
+    const velvet = loop(dry, 0.45);
     // Voices warm the low mids; the chatter above them drifts in and out
     const talk = stage(floor.gain, 0.75);
     lfo('sine', 0.23, 0.25, talk.gain);
@@ -573,7 +617,7 @@ class SoundEngine implements ISoundEngine {
     noiseLoop('bandpass', 430, 0.9, floor.gain, 0.5);
     noiseLoop('bandpass', 980, 1.4, floor.gain, 0.16);
 
-    return { ctx, master, dry, reverb, outdoor, sends, noise, engine, siren, drill, alarm, surf, breeze, city, skidLow, skidHigh, rumble, wind, crickets, hum, music, score, lounge, floor, sources };
+    return { ctx, master, dry, reverb, outdoor, sends, noise, engine, siren, drill, alarm, surf, breeze, city, skidLow, skidHigh, rumble, wind, crickets, hum, music, score, lounge, floor, velvet, rotor, tank, sources };
   }
 
   /* ------------------------------ volume ------------------------------ */
@@ -1064,11 +1108,78 @@ class SoundEngine implements ISoundEngine {
           for (const d of [0, 0.11]) this.tone(o, 'square', 2100, 1500, d, 0.05, 0.13);
         }
         break;
+      case 'melee_swing': {
+        const at = this.place(e.fromPlayer ? null : e.pos, 30);
+        if (at.gain >= 0.02) this.melee(g, at, e.kind, e.hit);
+        break;
+      }
+      case 'brawl_result': {
+        const o = this.out(g, { gain: 1, pan: 0, send: 0.3 }, 1.8);
+        // The loser hits the carpet, then a short verdict
+        this.tone(o, 'sine', 104, 38, 0, 0.26, 0.8);
+        this.burst(o, 'lowpass', 900, 180, 0.8, 0, 0.18, 0.5);
+        this.chime(e.victory ? [523, 659, 784] : [392, 330, 262], 0.11, 0.42, 0.14);
+        break;
+      }
+      case 'tank_cannon':
+        this.cannon(g, this.place(e.from, 190), this.place(e.explosionPos, 190));
+        break;
+      case 'heli_fire': {
+        const at = this.place(e.from, 130);
+        if (at.gain < 0.01) return;
+        // A heavy door gun from above, and its round slapping the ground nearby
+        const o = this.out(g, { ...at, send: 0.8 }, 1.1);
+        for (let i = 0; i < 4; i++) this.report(g, o, DOOR_GUN, i * 0.075, 0.85 - i * 0.07);
+        this.burst(o, 'lowpass', 900, 180, 0.5, 0.1, 0.4, 0.14, 0.05);
+        const hit = this.place(e.to, 34);
+        if (hit.gain > 0.03) {
+          const d = this.out(g, hit, 0.4);
+          this.burst(d, 'bandpass', 2400, 700, 1.1, 0.07, 0.07, 0.4);
+          this.tone(d, 'sine', 3100 + Math.random() * 900, 900, 0.08, 0.16, 0.05);
+        }
+        break;
+      }
+      case 'roadkill': {
+        const o = this.out(g, { ...this.place(e.pos, 60), send: 0.35 }, 0.9);
+        // Bumper, bonnet, then something loose skittering off
+        this.tone(o, 'sine', 128, 34, 0, 0.32, 1.1);
+        this.tone(o, 'triangle', 236, 62, 0, 0.12, 0.7);
+        this.burst(o, 'lowpass', 1300, 160, 0.9, 0, 0.16, 1);
+        this.burst(o, 'bandpass', 620, 260, 2.4, 0.05, 0.14, 0.5);
+        this.tone(o, 'sine', 92, 40, 0.16, 0.16, 0.5);
+        for (let i = 0; i < 4; i++) this.burst(o, 'bandpass', 2600 - i * 300, 1500, 3, 0.2 + i * 0.07, 0.025, 0.16 / (i + 1));
+        break;
+      }
+      case 'girls_bar_sfx':
+        this.barSfx(g, e.kind);
+        break;
       case 'alarm_triggered':
         this.tone(this.out(g, { gain: 1, pan: 0 }, 0.6), 'square', 480, 980, 0, 0.36, 0.16);
         break;
       default:
         break;
+    }
+  }
+
+  /** Cloth and air first; on contact a fist lands low and heavy, a shin lands sharp and bright. */
+  private melee(g: Graph, at: Parameters<SoundEngine['out']>[1], kind: 'punch' | 'kick', hit: boolean): void {
+    const o = this.out(g, at, 0.7);
+    const j = 0.94 + Math.random() * 0.12;
+    const kick = kind === 'kick';
+    const land = kick ? 0.15 : 0.1;
+    this.burst(o, 'bandpass', (kick ? 420 : 760) * j, (kick ? 1500 : 2300) * j, 1.1, 0, land + 0.07, kick ? 0.5 : 0.36, land * 0.7);
+    this.burst(o, 'highpass', 3200, 5200, 0.6, 0.02, land, 0.08, land * 0.5);
+    if (!hit) return;
+    if (kick) {
+      this.burst(o, 'bandpass', 2700 * j, 900, 1.3, land, 0.05, 1);
+      this.burst(o, 'highpass', 4600, 2800, 0.9, land, 0.018, 0.6);
+      this.tone(o, 'triangle', 290 * j, 76, land, 0.1, 0.8);
+      this.tone(o, 'sine', 118, 44, land, 0.16, 0.7);
+    } else {
+      this.tone(o, 'sine', 138 * j, 40, land, 0.24, 1);
+      this.tone(o, 'triangle', 210 * j, 62, land, 0.09, 0.6);
+      this.burst(o, 'lowpass', 1100, 190, 1, land, 0.11, 0.95);
+      this.burst(o, 'bandpass', 1900 * j, 800, 1.6, land, 0.028, 0.5);
     }
   }
 
@@ -1119,6 +1230,36 @@ class SoundEngine implements ISoundEngine {
     if (weapon === 'shotgun') this.pump(o, 0.34, 1);
     // Rolling air after the big guns
     if (spec.thump[2] > 0.14) this.burst(o, 'lowpass', 760, 150, 0.5, 0.05, spec.thump[2] * 2.4, 0.15, 0.04);
+  }
+
+  /** 105 mm: the breech slams, the street shakes, and the shell lands a moment later. */
+  private cannon(g: Graph, gun: Spatial, hit: Spatial): void {
+    if (gun.gain > 0.01) {
+      const o = this.out(g, { ...gun, send: 0.9 }, 2);
+      this.tone(o, 'sine', 108, 24, 0, 0.62, 1.3);
+      this.tone(o, 'triangle', 172, 38, 0, 0.3, 0.7);
+      this.burst(o, 'bandpass', 2100, 700, 0.7, 0, 0.07, 1, 0.0008);
+      this.burst(o, 'lowpass', 4600, 120, 0.7, 0, 0.7, 1.1);
+      this.burst(o, 'bandpass', 1300, 3400, 1.2, 0.03, 0.16, 0.16, 0.05);
+      // Recoil sled and the spent case
+      this.tone(o, 'triangle', 310, 120, 0.34, 0.12, 0.22);
+      this.burst(o, 'bandpass', 1500, 900, 3, 0.36, 0.06, 0.34);
+      this.tone(o, 'sine', 1180, 1150, 0.72, 0.4, 0.05);
+    }
+    if (hit.gain <= 0.01) return;
+    const at = 0.14;
+    const o = this.out(g, { ...hit, send: 1 }, 3.4);
+    this.tone(o, 'sine', 84, 19, at, 1.25, 1.5);
+    this.tone(o, 'sine', 47, 22, at + 0.05, 1.6, 0.8);
+    this.tone(o, 'triangle', 140, 28, at, 0.42, 0.9);
+    this.burst(o, 'bandpass', 1700, 500, 0.6, at, 0.1, 1, 0.0008);
+    this.burst(o, 'lowpass', 5400, 90, 0.6, at, 1.5, 1.25);
+    this.burst(o, 'lowpass', 420, 70, 0.5, at + 0.3, 2.1, 0.5, 0.3);
+    // Masonry and grit raining back down
+    for (let i = 0; i < 18; i++) {
+      const t = at + 0.45 + Math.random() * 1.5;
+      this.burst(o, 'bandpass', 700 + Math.random() * 2600, 500, 2.6, t, 0.03 + Math.random() * 0.03, 0.13 * (1.4 - (t - at) / 2));
+    }
   }
 
   /** Fore-end racked back and forward. */
@@ -1660,7 +1801,7 @@ class SoundEngine implements ISoundEngine {
     const was: Seen = this.seen ?? { phase: s.phase, weapon: p.equippedWeapon, reloading: false, reloadProgress: 0, grounded: true, fall: 0, siren: false };
     for (const e of events) this.onEvent(e);
     // Shops and tables save on every transaction and already make their own noise
-    if (s.phase !== 'casino' && s.phase !== 'shop' && events.some((e) => e.type === 'saved')) this.chime([988, 1319], 0.08, 0.32, 0.09);
+    if (s.phase !== 'casino' && s.phase !== 'shop' && s.phase !== 'girls_bar' && events.some((e) => e.type === 'saved')) this.chime([988, 1319], 0.08, 0.32, 0.09);
 
     const now = g.ctx.currentTime;
     const car = playing ? s.vehicles.find((v) => v.id === p.inVehicleId) : undefined;
@@ -1674,6 +1815,17 @@ class SoundEngine implements ISoundEngine {
     }
     // Higher heat pushes the wail forward; walls take its edge off in `outdoor`
     this.steer(g.siren, siren ? 0.15 + p.wantedLevel * 0.045 : 0, siren ? this.place(siren.pos, 130) : HERE);
+
+    const heli = playing && s.helicopter?.active ? s.helicopter : null;
+    this.steer(g.rotor, heli ? 1.05 : 0, heli ? this.place(heli.pos, 170) : HERE);
+    const tank = playing ? s.vehicles.find((v) => v.kind === 'tank') : undefined;
+    if (tank) {
+      const roll = Math.min(1, Math.abs(tank.speed) / 11.5);
+      g.tank.crank.frequency.setTargetAtTime(29 + roll * 23, now, 0.2);
+      g.tank.knock.frequency.setTargetAtTime(14.5 + roll * 11.5, now, 0.2);
+      g.tank.tracks.gain.setTargetAtTime(roll * 0.75, now, 0.12);
+    }
+    this.steer(g.tank, tank ? 0.42 : 0, tank ? this.place(tank.pos, 120) : HERE);
 
     const drilling = playing ? s.nodes.find((n) => n.type === 'vault_door' && n.status === 'drilling') : undefined;
     if (drilling) g.drill.whine.frequency.setTargetAtTime(860 + drilling.progress * 420, now, 0.1);
@@ -1700,6 +1852,7 @@ class SoundEngine implements ISoundEngine {
 
     this.updateMusic(g, home && p.jukeboxPlaying && s.phase !== 'title' && s.phase !== 'gameover', s.raid.active ? 0.3 : quiet ? 0.45 : 1, home ? this.jukeboxAt(s) : HERE);
     this.updateCasino(g, s, casino && !quiet, dt);
+    this.updateVelvet(g, !away && p.activeBuildingId === 'girls_bar' && s.phase !== 'title' && s.phase !== 'gameover', quiet ? 0.4 : 1);
     this.updateScan(g, s, dt);
     this.updateScore(g, this.moodOf(s, playing));
     this.updateWorld(g, s, ear, playing && !indoors && !casino, siren?.d ?? null, was, dt);
@@ -1833,21 +1986,133 @@ class SoundEngine implements ISoundEngine {
     }
   }
 
+  /** Late set at the Velvet Palm: electric piano, walking bass and brushes, scheduled a quarter second ahead. */
+  private updateVelvet(g: Graph, on: boolean, level: number): void {
+    this.steer(g.velvet, on ? 0.62 * level : 0, { gain: 1, pan: 0.18 });
+    const now = g.ctx.currentTime;
+    if (!on) {
+      this.velvetAt = 0;
+      return;
+    }
+    if (this.velvetAt < now - 0.1) {
+      if (this.velvetAt === 0) this.velvetStep = 0;
+      this.velvetAt = now + 0.08;
+    }
+    while (this.velvetAt < now + 0.25) {
+      this.velvetNote(g, this.velvetStep, Math.max(0, this.velvetAt - now));
+      // Eighths swing: the first of each pair takes two thirds of the beat
+      this.velvetAt += VELVET_BEAT * (this.velvetStep % 2 ? 1 / 3 : 2 / 3);
+      this.velvetStep = (this.velvetStep + 1) % 64;
+    }
+  }
+
+  private velvetNote(g: Graph, step: number, at: number): void {
+    const to = g.velvet.gain;
+    const { chord, walk } = VELVET_BARS[(step >> 3) % 4];
+    const beat = (step % 8) / 2;
+    if (step % 8 === 0) {
+      this.rhodes(g, chord, VELVET_BEAT * 3.4, to, at);
+      // A low synth string holds the room together
+      for (const n of [chord[0], chord[2]]) this.pad(to, n, at, VELVET_BEAT * 4, 0.022);
+    }
+    if (step % 2 === 0) {
+      const n = walk[beat];
+      this.tone(to, 'triangle', n, n * 0.995, at, VELVET_BEAT * 0.86, 0.3);
+      this.tone(to, 'sine', n * 2, n * 1.99, at, VELVET_BEAT * 0.4, 0.09);
+      this.burst(to, 'lowpass', 900, 240, 0.8, at, 0.02, 0.05);
+    }
+    // Brushes: a stir on every beat, a tap on two and four, the ride skipping between
+    if (step % 2 === 0) this.burst(to, 'bandpass', 3300, 5200, 0.5, at, VELVET_BEAT * 0.5, 0.026, VELVET_BEAT * 0.2);
+    if (beat === 1 || beat === 3) this.burst(to, 'bandpass', 2300, 1700, 0.8, at, 0.08, 0.085);
+    if (beat !== 0.5 && beat !== 2.5) this.burst(to, 'highpass', 8600, 9000, 1, at, 0.09, 0.022);
+    // A phrase on top in the second half of every other bar
+    if ((step >> 3) % 2 === 1 && beat >= 2 && Math.random() < 0.7) {
+      const n = chord[Math.floor(Math.random() * chord.length)] * 2;
+      this.tone(to, 'sine', n, n, at, 0.7, 0.06);
+      this.tone(to, 'triangle', n * 1.003, n, at, 0.4, 0.02);
+    }
+  }
+
+  /** Glassware and small feelings at the counter. */
+  private barSfx(g: Graph, kind: Extract<GameEvent, { type: 'girls_bar_sfx' }>['kind']): void {
+    const voice = (len: number): GainNode => this.out(g, { gain: 1, pan: 0, send: 0.4 }, len);
+    const clink = (o: GainNode, at: number, f: number, level: number): void => {
+      for (const [k, len] of [[1, 0.5], [2.76, 0.26], [5.4, 0.12]]) this.tone(o, 'sine', f * k, f * k * 0.998, at, len, level / k);
+    };
+    switch (kind) {
+      case 'pour': {
+        const o = voice(2.4);
+        // Ice first, then the glass filling: gurgles climb in pitch as the air runs out
+        for (const at of [0, 0.09, 0.15]) clink(o, at, 2100 + Math.random() * 900, 0.1);
+        this.burst(o, 'bandpass', 900, 2100, 1.4, 0.28, 1.15, 0.16, 0.16);
+        for (let i = 0; i < 20; i++) {
+          const f = 340 + i * 30 + Math.random() * 110;
+          this.tone(o, 'sine', f, f * 1.45, 0.3 + i * 0.053 + Math.random() * 0.02, 0.055, 0.12);
+        }
+        clink(o, 1.62, 1850, 0.16);
+        break;
+      }
+      case 'champagne_pop': {
+        const o = voice(3);
+        // Foil squeak, cork, then the fizz settling
+        this.tone(o, 'triangle', 720, 1180, 0, 0.12, 0.05);
+        this.tone(o, 'sine', 460, 128, 0.17, 0.09, 1);
+        this.tone(o, 'triangle', 1250, 380, 0.17, 0.035, 0.5);
+        this.burst(o, 'bandpass', 1500, 620, 0.9, 0.17, 0.06, 0.9, 0.0008);
+        this.burst(o, 'highpass', 3600, 6800, 0.6, 0.19, 1.7, 0.2, 0.03);
+        for (let i = 0; i < 26; i++) {
+          const f = 3200 + Math.random() * 3600;
+          this.tone(o, 'sine', f, f * 1.1, 0.32 + Math.random() * 1.5, 0.03, 0.03);
+        }
+        [1047, 1319, 1568, 2093].forEach((n, i) => clink(o, 0.5 + i * 0.1, n, 0.12));
+        break;
+      }
+      case 'heart': {
+        const o = voice(1.8);
+        // Two soft beats, then a major sixth opening upwards
+        for (const at of [0, 0.15]) this.tone(o, 'sine', 84, 52, at, 0.15, 0.4);
+        [440, 554.4, 659.3, 740].forEach((n, i) => {
+          this.tone(o, 'sine', n, n, 0.12 + i * 0.085, 1, 0.13);
+          this.tone(o, 'triangle', n * 2, n * 2, 0.12 + i * 0.085, 0.5, 0.035);
+        });
+        break;
+      }
+      case 'awkward': {
+        // Muted trombone losing heart, and one dry rimshot of silence after
+        const o = voice(1.9);
+        const wah = g.ctx.createBiquadFilter();
+        wah.type = 'bandpass';
+        wah.Q.value = 1.6;
+        const t = g.ctx.currentTime;
+        wah.frequency.setValueAtTime(420, t);
+        [[233.1, 0], [220, 0.3], [207.7, 0.6]].forEach(([n, at], i) => {
+          wah.frequency.setValueAtTime(420, t + at);
+          wah.frequency.linearRampToValueAtTime(1150, t + at + 0.1);
+          wah.frequency.linearRampToValueAtTime(380, t + at + 0.28);
+          this.tone(wah, 'sawtooth', n, n * (i === 2 ? 0.86 : 0.985), at, i === 2 ? 0.7 : 0.27, 0.75);
+        });
+        wah.connect(o);
+        this.burst(o, 'bandpass', 2300, 1500, 2, 1.4, 0.04, 0.24);
+        break;
+      }
+    }
+  }
+
   /** Rolled electric-piano chord: warm fundamentals, a tine that rings and fades, slow stereo-ish tremolo. */
-  private rhodes(g: Graph, notes: number[], len: number): void {
+  private rhodes(g: Graph, notes: number[], len: number, to: AudioNode = g.lounge.gain, start = 0): void {
     const o = g.ctx.createGain();
     o.gain.value = 1;
-    const now = g.ctx.currentTime;
+    const now = g.ctx.currentTime + start;
     for (let i = 0; i <= len * 8; i++) o.gain.linearRampToValueAtTime(i % 2 ? 0.8 : 1, now + i / 8);
-    o.connect(g.lounge.gain);
+    o.connect(to);
     notes.forEach((n, i) => {
-      const at = i * 0.028 + Math.random() * 0.012;
+      const at = start + i * 0.028 + Math.random() * 0.012;
       this.tone(o, 'sine', n, n, at, len, 0.1);
       this.tone(o, 'triangle', n * 1.002, n * 1.002, at, len * 0.7, 0.035);
       this.tone(o, 'sine', n * 7, n * 7, at, 0.22, 0.012);
     });
     // A lazy answer over the top, some bars
-    if (Math.random() < 0.55) for (const k of [0, 1, 2]) {
+    if (to === g.lounge.gain && Math.random() < 0.55) for (const k of [0, 1, 2]) {
       const n = notes[(k * 2 + 1) % notes.length] * 2;
       this.tone(o, 'sine', n, n, 1.4 + k * 0.36, 0.8, 0.05);
     }
@@ -1956,8 +2221,37 @@ class SoundEngine implements ISoundEngine {
       case 'juggler_replay':
       case 'juggler_fanfare_big':
       case 'juggler_fanfare_reg':
+      case 'juggler_wait':
+      case 'juggler_medal_in':
+      case 'juggler_eject':
+      case 'juggler_dolubako':
+      case 'juggler_sand_dispense':
+      case 'juggler_card_eject':
+      case 'juggler_payout_tick':
         this.pachislot(g, kind, jitter);
         break;
+      case 'poker_chip': {
+        // Clay composite: dull body, a quick stack of clacks, hardly any ring
+        const o = voice(0.5);
+        [0, 0.045, 0.098, 0.13].forEach((at, i) => {
+          const f = (1720 + i * 190) * (0.95 + Math.random() * 0.1);
+          const level = 0.34 - i * 0.06;
+          this.tone(o, 'triangle', f, f * 0.78, at, 0.03, level);
+          this.tone(o, 'sine', f * 2.4, f * 2.2, at, 0.018, level * 0.45);
+          this.burst(o, 'bandpass', 3100, 1900, 2.6, at, 0.016, level * 1.5);
+        });
+        this.burst(o, 'lowpass', 480, 150, 0.8, 0, 0.05, 0.22);
+        break;
+      }
+      case 'baccarat_deal': {
+        // Card drawn from the shoe, thumbed flat, and a soft snap on the cloth
+        const o = voice(0.42);
+        this.burst(o, 'bandpass', 2300 * jitter, 5200, 0.9, 0, 0.12, 0.24, 0.05);
+        this.burst(o, 'bandpass', 3900 * jitter, 1700, 1.7, 0.13, 0.022, 0.5);
+        this.tone(o, 'triangle', 720 * jitter, 300, 0.13, 0.024, 0.13);
+        this.burst(o, 'lowpass', 760, 220, 0.8, 0.14, 0.05, 0.28);
+        break;
+      }
     }
   }
 
@@ -2014,6 +2308,88 @@ class SoundEngine implements ISoundEngine {
         this.tone(o, 'sine', 92, 46, 0.018, 0.13, 0.5);
         this.burst(o, 'lowpass', 1300, 260, 1, 0.018, 0.05, 0.6);
         this.burst(o, 'bandpass', 2600, 2100, 5, 0.075, 0.014, 0.2);
+        break;
+      }
+      case 'juggler_wait': {
+        // The interlock relay drops in and holds the lever: clack, latch, then its coil humming
+        const o = voice(0.5, 0.85, 0.2);
+        this.burst(o, 'bandpass', 2900 * jitter, 1500, 3, 0, 0.018, 0.7);
+        this.tone(o, 'square', 640 * jitter, 300, 0, 0.022, 0.2);
+        this.tone(o, 'triangle', 190, 92, 0.004, 0.06, 0.5);
+        this.burst(o, 'bandpass', 3700 * jitter, 2600, 5, 0.052, 0.012, 0.42);
+        this.tone(o, 'sawtooth', 100, 100, 0.06, 0.26, 0.022);
+        break;
+      }
+      case 'juggler_medal_in': {
+        // One medal through the slot; no two land on quite the same note
+        const o = voice(0.5, 0.9);
+        const pitch = 0.9 + Math.random() * 0.24;
+        this.medal(o, 0, 0.24, pitch, 0.18);
+        this.burst(o, 'bandpass', 2900 * jitter, 2100, 3, 0.016, 0.06, 0.12, 0.016);
+        this.medal(o, 0.075, 0.15, pitch * 0.88, 0.13);
+        this.tone(o, 'triangle', 400 * jitter, 220, 0.1, 0.04, 0.24);
+        break;
+      }
+      case 'juggler_payout_tick': {
+        // Fired once per medal by the simulation, so it has to stay short enough to run at speed
+        const o = voice(0.24, 0.85, 0.22);
+        this.medal(o, 0, 0.2, 0.92 + Math.random() * 0.2, 0.085);
+        this.tone(o, 'triangle', 340 * jitter, 190, 0, 0.022, 0.2);
+        break;
+      }
+      case 'juggler_eject': {
+        // The whole credit falls into the steel tray: a rush that thins to a few stragglers
+        const o = voice(1.9, 1, 0.45);
+        this.burst(o, 'bandpass', 2400, 1700, 3, 0, 0.02, 0.6);
+        this.tone(o, 'triangle', 190, 84, 0, 0.08, 0.5);
+        for (let i = 0; i < 30; i++) {
+          const at = 0.07 + Math.pow(i / 30, 1.35) * 1.15 + Math.random() * 0.018;
+          this.medal(o, at, 0.17 * (1 - i / 44), 0.8 + Math.random() * 0.42, 0.1 + Math.random() * 0.1);
+          if (i % 2 === 0) this.tone(o, 'triangle', 300 + Math.random() * 90, 170, at, 0.024, 0.12);
+        }
+        this.burst(o, 'bandpass', 3400, 2500, 0.8, 0.08, 0.95, 0.1, 0.06);
+        this.medal(o, 1.42, 0.09, 1.1, 0.3);
+        break;
+      }
+      case 'juggler_dolubako': {
+        // Two hands through the pile, then the weight of it thudding into a hard plastic box
+        const o = voice(1.5, 1.05, 0.35);
+        this.burst(o, 'bandpass', 2200, 4200, 0.9, 0, 0.34, 0.3, 0.14);
+        for (let i = 0; i < 11; i++) this.medal(o, 0.02 + i * 0.028 + Math.random() * 0.012, 0.08, 0.86 + Math.random() * 0.4, 0.07);
+        for (const [at, level] of [[0.42, 1], [0.55, 0.5]]) {
+          this.tone(o, 'sine', 126, 54, at, 0.16, 0.75 * level);
+          this.tone(o, 'triangle', 340 * jitter, 180, at, 0.07, 0.5 * level);
+          this.burst(o, 'bandpass', 880, 420, 1.6, at, 0.09, 0.8 * level);
+        }
+        for (let i = 0; i < 20; i++) this.medal(o, 0.43 + Math.pow(i / 20, 1.5) * 0.55, 0.12 * (1 - i / 28), 0.72 + Math.random() * 0.36, 0.08);
+        break;
+      }
+      case 'juggler_sand_dispense': {
+        // Rollers swallow the note, a beep, and the dispenser rattles medals down its nozzle
+        const o = voice(2, 0.95, 0.3);
+        this.tone(o, 'sawtooth', 128, 236, 0, 0.16, 0.07);
+        this.tone(o, 'sawtooth', 236, 214, 0.16, 0.3, 0.06);
+        this.burst(o, 'bandpass', 1150, 2100, 2, 0, 0.44, 0.2, 0.06);
+        for (let i = 0; i < 9; i++) this.burst(o, 'bandpass', 2600, 2200, 5, 0.04 + i * 0.045, 0.01, 0.12);
+        this.tone(o, 'square', 2093, 2093, 0.5, 0.06, 0.045);
+        this.tone(o, 'square', 2637, 2637, 0.57, 0.09, 0.045);
+        this.burst(o, 'bandpass', 300, 360, 3, 0.64, 0.86, 0.12, 0.05);
+        for (let i = 0; i < 17; i++) {
+          const at = 0.68 + i * 0.046 + Math.random() * 0.01;
+          this.medal(o, at, 0.13, 0.9 + Math.random() * 0.3, 0.08);
+          this.tone(o, 'triangle', 420, 240, at, 0.018, 0.1);
+        }
+        break;
+      }
+      case 'juggler_card_eject': {
+        const o = voice(1.1, 0.9, 0.45);
+        this.burst(o, 'bandpass', 1500 * jitter, 3900, 1.2, 0, 0.19, 0.3, 0.05);
+        this.burst(o, 'bandpass', 2700, 1600, 3, 0.19, 0.018, 0.5);
+        this.tone(o, 'triangle', 300, 160, 0.19, 0.03, 0.25);
+        [1568, 2093, 2637].forEach((n, i) => {
+          this.tone(o, 'sine', n, n, 0.26 + i * 0.09, 0.42 - i * 0.04, 0.12);
+          this.tone(o, 'triangle', n * 2, n * 2, 0.26 + i * 0.09, 0.16, 0.025);
+        });
         break;
       }
       case 'juggler_gako': {

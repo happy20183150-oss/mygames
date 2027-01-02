@@ -1,5 +1,9 @@
-import { createInitialJuggler } from './jugglerEngine';
-import { CASINO_STATIONS, SHOP_CATALOG, type CasinoGameKind, type CasinoState, type JugglerFlag } from '../types/contracts';
+import { newPoker } from './pokerEngine';
+import { newBaccarat } from './baccaratEngine';
+import { newGirlsBar } from './girlsBarEngine';
+import { addCivilianTraffic, makeNpc, recordNotoriety } from './policeAI';
+import { createInitialJuggler, lamps, type SpinClock } from './jugglerEngine';
+import { CASINO_STATIONS, SHOP_CATALOG, type CasinoGameKind, type CasinoState, type JugglerState, type PlayingCard } from '../types/contracts';
 import type { AABB, ContainerSlot, LootCategory, LootRarity, WeaponId, LootItem, EnterableBuildingId, GameEvent, GameSnapshot, HeistNodeSpec, HeistNodeState,
   InputState, MapId, NpcState, PlayerState, ToastTone, WeaponRuntimeState } from '../types/contracts';
 import { CASINO_LAYOUT, CITY_LAYOUT, HOME_LAYOUT } from '../world/cityLayout';
@@ -9,7 +13,8 @@ import type { PoliceAI } from './policeAI';
 
 export function newCasino(): CasinoState {
   return {
-    juggler: createInitialJuggler(),
+    jugglerMachines: CASINO_LAYOUT.jugglerMachines.map(createInitialJuggler), activeJugglerId: null,
+    poker: newPoker(), baccarat: newBaccarat(),
     activeGame: 'slots', busy: false, playerAction: 'idle', playerActionTimer: 0, lastMessage: '', lastDelta: 0,
     slotsPhase: 'idle', slotsElapsedSec: 0, slotsBet: 0, slotsLeverPull: 0, slotsWinGlow: 0,
     slotsReelAngles: [0, 0, 0], slotsReelLocked: [true, true, true], slotsReels: ['🍒', '🍋', '🔔'], slotsSpinId: 0,
@@ -22,13 +27,24 @@ export function newCasino(): CasinoState {
   };
 }
 
-export function enterCasinoStation(s: GameSnapshot, game: CasinoGameKind) {
+export function enterCasinoStation(s: GameSnapshot, game: CasinoGameKind, machineId = s.casino.activeJugglerId) {
+  const machine = game === 'juggler' ? s.casino.jugglerMachines.find(j => j.id === machineId) : undefined;
+  if (game === 'juggler' && (!machine || machine.occupantNpcId)) return;
+  s.player.activeJugglerId = s.casino.activeJugglerId = machine?.id ?? null;
+  s.player.nearbyDolubakoMachineId = machine?.id ?? null;
+  s.player.nearbyConfrontNpcId = null;
   const station = CASINO_STATIONS[game];
   s.phase = 'casino';
+  if (s.casino.activeGame !== game) {
+    s.casino.lastDelta = 0;
+    s.casino.lastMessage = '';
+    s.casino.playerAction = 'idle';
+    s.casino.playerActionTimer = 0;
+  }
   s.casino.activeGame = game;
   s.activeInteraction = null;
   Object.assign(s.player, {
-    pos: { ...station.playerPos }, yaw: station.playerYaw, pitch: -0.18, vel: { x: 0, y: 0, z: 0 }, grounded: true,
+    pos: { ...(machine?.seatPos ?? station.playerPos) }, yaw: machine?.seatYaw ?? station.playerYaw, pitch: -0.18, vel: { x: 0, y: 0, z: 0 }, grounded: true,
     isCrouching: false, isAiming: false, isFirstPersonAds: false, moveSpeedRatio: 0
   });
 }
@@ -188,7 +204,7 @@ export class HeistSystems {
     let affectedCount = 0;
     const head = eye(p);
     for (const n of npcs) {
-      if (!n.alive || n.tied || n.role === 'police') continue;
+      if (!n.alive || n.tied || n.seatedInVehicleId || n.role === 'police') continue;
       n.suppressedRemaining = Math.max(0, n.suppressedRemaining - dt);
       const aimed = p.isAiming && p.equippedWeapon !== 'none' && inCone(p.pos, p.yaw, n.pos, 22, 0.35);
       if ((aimed || shout) && distance(p.pos, n.pos) <= 22 &&
@@ -235,7 +251,10 @@ export class HeistSystems {
       target.alive = false;
       target.hp = 0;
       target.animState = 'subdued';
-      if (target.role === 'police') this.s.stats.copsDowned++;
+      if (target.role === 'police') {
+        this.s.stats.copsDowned++;
+        recordNotoriety(p, 20);
+      }
     }
     this.events.push({ type: 'npc_subdued', pos: { ...target.pos }, method: tie ? 'zip_tie' : 'takedown' });
   }
@@ -310,6 +329,27 @@ export class HeistSystems {
     node.progress = 0;
     node.status = 'ready';
     switch (spec.type) {
+      case 'girls_bar_seat':
+        this.s.girlsBar = newGirlsBar(this.s.girlsBar, this.s.time.dayCount);
+        this.s.phase = 'girls_bar';
+        return;
+      case 'wanted_board': {
+        const listed = p.isWantedCriminal;
+        this.s.wantedBoard = {
+          visible: true, playerListed: listed,
+          bountyAmount: listed ? 25000 + p.notorietyScore * 450 + stats.copsDowned * 5000 : 0,
+          charges: listed ? ['公務執行妨害', '警察の追跡からの逃走', ...(stats.copsDowned ? ['警察官傷害'] : []),
+            ...(Object.values(stats.buildingsHit).some(Boolean) ? ['建造物侵入・窃盗'] : [])] : [],
+          sightingsCount: listed ? p.policeSightings : 0,
+          otherFugitives: [
+            { name: 'ビクター・リオス', bounty: 48000, crime: 'パーム湾埠頭の貨物強奪' },
+            { name: 'エレナ・クルーズ', bounty: 32000, crime: '宝飾店連続窃盗・盗品売買' },
+            { name: 'マーカス・リード', bounty: 75000, crime: 'パームベイ銀行武装強盗' }
+          ]
+        };
+        this.s.phase = 'wanted_board';
+        return;
+      }
       case 'back_door':
         node.status = 'looted';
         node.progress = 1;
@@ -347,13 +387,21 @@ export class HeistSystems {
         toast(this.events, 'スタミナ +25%（5分間）', 'success');
         return;
       case 'casino_juggler':
-        enterCasinoStation(this.s, 'juggler');
+        enterCasinoStation(this.s, 'juggler', node.id);
         return;
       case 'casino_slots':
       case 'casino_blackjack':
+      case 'casino_poker':
+      case 'casino_baccarat':
       case 'casino_roulette':
-        enterCasinoStation(this.s, spec.type === 'casino_slots' ? 'slots' :
-          spec.type === 'casino_blackjack' ? 'blackjack' : 'roulette');
+        enterCasinoStation(this.s, spec.type.slice(7) as CasinoGameKind);
+        return;
+      case 'casino_prize_exchange':
+      case 'tuc_exchange':
+      case 'casino_settlement':
+        this.s.exchangeMode = spec.type === 'casino_settlement' ? 'ic_settlement' :
+          spec.type === 'casino_prize_exchange' ? 'casino_prize' : 'tuc_cash';
+        this.s.phase = spec.type === 'casino_settlement' ? 'settlement' : 'exchange';
         return;
       case 'fence':
       case 'fence_premium': {
@@ -406,6 +454,7 @@ export class HeistSystems {
       slot.taken = true;
       p.lootBag.push({ ...slot.item });
       weighBag(p);
+      if (this.s.currentMap === 'city') recordNotoriety(p, 2);
       if (node.buildingId) stats.buildingsHit[node.buildingId] = true;
       this.events.push({ type: 'loot_grabbed', name, value, pos: { ...node.pos } });
     }
@@ -444,7 +493,7 @@ export class HeistSystems {
     let justJammed = false;
     this.s.activeInteraction = null;
     if (this.s.currentMap === 'home' && p.inVehicleId && !this.s.raid.active && p.pos.z > 6) return 'city';
-    if (this.s.currentMap === 'casino' && p.pos.z >= 17.4 && Math.abs(p.pos.x) <= 4.5) return 'city';
+    if (this.s.currentMap === 'casino' && !p.activeBrawlNpcId && p.pos.z >= 23.4 && Math.abs(p.pos.x) <= 4.5) return 'city';
     let best: HeistNodeState | undefined, nearest = Infinity;
     for (const node of nodes) {
       if (node.status === 'drilling') {
@@ -469,6 +518,47 @@ export class HeistSystems {
       if (node.status === 'active' && node !== best) {
         node.status = 'ready';
         node.progress = 0;
+      }
+    }
+    if (this.s.currentMap === 'city') {
+      p.nearbyConfrontNpcId = null;
+      if (p.activeBrawlNpcId) return null;
+      const npc = !p.inVehicleId && this.s.npcs.filter(n => n.role === 'civilian' && n.alive &&
+        !n.seatedInVehicleId && !n.tied && !n.brawlActive && n.suppressedRemaining <= 0 && n.animState !== 'seated' &&
+        distance(n.pos, p.pos) < Math.min(2.3, nearest) &&
+        hasClearPath(eye(p), elevated(n.pos, 1.4), this.boxes, this.open))
+        .sort((a, b) => distance(a.pos, p.pos) - distance(b.pos, p.pos))[0];
+      if (npc) {
+        p.nearbyConfrontNpcId = npc.id;
+        if (pressed) {
+          this.s.phase = 'confront';
+          this.s.activeConfrontation = { npcId: npc.id, npcName: npc.displayName, archetype: npc.archetype,
+            context: 'street', machineId: null, message: '「何か用ですか？」', persuasionDebuffed: false,
+            bribeAvailable: false, persuadeAvailable: false };
+        } else this.s.activeInteraction = { nodeId: npc.id, label: npc.displayName, hint: '[E] 絡む', progress: 0, status: 'prompt' };
+        return null;
+      }
+    }
+    if (this.s.currentMap === 'casino') {
+      p.nearbyDolubakoMachineId = best?.type === 'casino_juggler' ? best.id : null;
+      const seatedId = this.s.casino.jugglerMachines.find(j => j.id === best?.id)?.occupantNpcId;
+      const npc = this.s.npcs.filter(n => n.alive && !n.brawlActive &&
+        (n.id === seatedId || ((n.stolenMedals || n.occupiedJugglerId) && distance(n.pos, p.pos) <= Math.min(2.1, nearest))))
+        .sort((a,b) => distance(a.pos,p.pos) - distance(b.pos,p.pos))[0];
+      p.nearbyConfrontNpcId = npc?.id ?? null;
+      if (p.activeBrawlNpcId) return null;
+      if (npc) {
+        const thief = !!npc.stolenMedals;
+        if (pressed) {
+          this.s.phase = 'confront';
+          this.s.activeConfrontation = { npcId: npc.id, npcName: npc.displayName, archetype: npc.archetype,
+            machineId: npc.occupiedJugglerId, context: thief ? 'casino_thief' : 'casino_seat',
+            message: thief ? 'メダルを取り返すか？' : 'この台を譲ってもらうか？',
+            persuasionDebuffed: this.s.time.dayCount <= p.persuasionDebuffUntilDay,
+            bribeAvailable: !thief, persuadeAvailable: !thief };
+        } else this.s.activeInteraction = { nodeId: npc.id, label: npc.displayName,
+          hint: thief ? '[E] メダルを取り返す' : '[E] 話しかける', progress: 0, status: 'prompt' };
+        return null;
       }
     }
     if (!best) return null;
@@ -531,8 +621,14 @@ export interface RaidRuntime {
 }
 export interface SaveData {
   world: GameSnapshot;
+  drinkCounts?: Record<keyof GameSnapshot['girlsBar']['girls'], number>;
+  heliRespawnAt?: number;
+  nextSighting?: number;
   bjDealDelay?: number;
-  jugglerFlag?: JugglerFlag;
+  spinClocks?: [string, SpinClock][];
+  pokerDeck?: PlayingCard[];
+  baccaratShoe?: PlayingCard[];
+  casinoGuests?: NpcState[];
   weapons: Record<Exclude<WeaponId, 'none'>, WeaponRuntimeState>;
   containers: [string, ContainerSlot[]][];
   raidRuntime: RaidRuntime;
@@ -569,18 +665,69 @@ export function readSave(): SaveData | null {
         ![p.ownedTools,p.ownedWeapons,p.ownedBusinesses,p.upgrades,p.lootBag,p.homeStash,
           s.smokeClouds,s.vehicles,s.npcs,s.nodes,s.cameras,s.brokenGlassIds,data.containers].every(Array.isArray))
       return null;
-    // Original v4 casino saves predate the fourth station and store the old exit locations.
-    if (s.currentMap === 'casino' && !s.casino.juggler) {
-      if (!s.nodes.some(n => n.id === 'casino_juggler')) s.nodes.push(makeNode(nodeSpecs.get('casino_juggler')!));
-      s.nodes = s.nodes.map(n => n.type === 'exit_casino_city' || n.type === 'exit_casino_home'
-        ? makeNode(nodeSpecs.get(n.id)!) : n);
+    const oldCity = s.currentMap === 'city' && !s.girlsBar;
+    const bar = newGirlsBar(s.girlsBar, s.time.dayCount);
+    if (s.girlsBar?.endingMessage) {
+      bar.lastEnding = s.girlsBar.lastEnding;
+      bar.endingMessage = s.girlsBar.endingMessage;
     }
+    s.girlsBar = bar;
+    s.wantedBoard = null;
+    s.helicopter ??= null;
+    s.alarms.girls_bar ??= false;
+    s.stats.buildingsHit.girls_bar ??= false;
+    p.garageTier ??= p.upgrades.includes('garage_expand_2') ? 2 : p.upgrades.includes('garage_expand_1') ? 1 : 0;
+    p.storedVehicles ??= [];
+    p.policeSightings ??= 0;
+    p.notorietyScore ??= 0;
+    p.isWantedCriminal ??= false;
+    if (![p.policeSightings, p.notorietyScore].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        typeof p.isWantedCriminal !== 'boolean') return null;
+    recordNotoriety(p, 0);
+    if (![0,1,2].includes(p.garageTier) || !Array.isArray(p.storedVehicles) ||
+        p.storedVehicles.some((v,i,all) => !['civilian','motorcycle'].includes(v.kind) || !Number.isInteger(v.colorHex) ||
+          !HOME_LAYOUT.garageBays.some(b => b.bayIndex === v.bayIndex && b.bayIndex > 0 && b.minTier <= p.garageTier) ||
+          all.findIndex(other => other.bayIndex === v.bayIndex) !== i)) return null;
+    if (oldCity) {
+      for (const spec of CITY_LAYOUT.heistNodes) {
+        if ((spec.type === 'girls_bar_seat' || spec.type === 'wanted_board') && !s.nodes.some(n => n.id === spec.id))
+          s.nodes.push(makeNode(spec));
+      }
+      for (const spec of CITY_LAYOUT.npcSpawns) if (spec.role === 'cast' && !s.npcs.some(n => n.id === spec.id))
+        s.npcs.push(makeNpc(spec, s.npcs.length));
+      addCivilianTraffic(s.vehicles, s.npcs);
+    }
+    // The old hall used one cabinet and different station and exit coordinates.
+    const legacy = !Array.isArray(s.casino.jugglerMachines);
+    if (legacy && s.currentMap === 'casino') {
+      s.nodes = CASINO_LAYOUT.heistNodes.map(makeNode);
+      s.npcs = CASINO_LAYOUT.npcSpawns.map(makeNpc);
+    }
+    if (legacy && s.currentMap === 'city' && !s.nodes.some(n => n.id === 'tuc_exchange'))
+      s.nodes.push(makeNode(nodeSpecs.get('tuc_exchange')!));
+    s.npcs = s.npcs.filter(n => s.currentMap !== 'casino' || n.role !== 'police').map((n,i) => {
+      if (n.archetype) return n;
+      const base = makeNpc(n, i);
+      if (n.role === 'civilian') {
+        n.hp = Math.round(n.hp / n.maxHp * base.maxHp);
+        n.maxHp = base.maxHp;
+      }
+      return { ...base, ...n };
+    });
+    Object.assign(p, { medals: { 20: p.medals?.[20] ?? 0, 100: p.medals?.[100] ?? 0, 500: p.medals?.[500] ?? 0 },
+      goldPrizesLarge: p.goldPrizesLarge ?? 0, goldPrizesSmall: p.goldPrizesSmall ?? 0,
+      icCardBalance: p.icCardBalance ?? 0, persuasionDebuffUntilDay: p.persuasionDebuffUntilDay ?? 0,
+      meleeAnim: p.meleeAnim ?? 'none', meleeAnimTimer: p.meleeAnimTimer ?? 0,
+      activeBrawlNpcId: p.activeBrawlNpcId ?? null, activeBrawlOrigin: p.activeBrawlOrigin ?? 'none',
+      activeBrawlBribeAmount: p.activeBrawlBribeAmount ?? 0, activeJugglerId: p.activeJugglerId ?? null,
+      nearbyDolubakoMachineId: null, nearbyConfrontNpcId: null });
+    s.exchangeMode = s.activeConfrontation = null;
     const validItem = (item: LootItem) => typeof item.id === 'string' && Object.hasOwn(revealSeconds, item.rarity) &&
       Number.isFinite(item.value) && item.value > 0 && Number.isFinite(item.weight) && item.weight > 0;
     if (p.ownedWeapons.some(id => !Object.hasOwn(weapons, id)) ||
         !p.ownedWeapons.includes(p.equippedWeapon) ||
         p.ownedBusinesses.some(id => !SHOP_CATALOG.some(item => item.category === 'business' && item.id === id)) ||
-        (p.inVehicleId && !s.vehicles.some(v => v.kind === 'getaway' && v.id === p.inVehicleId && v.driver === 'player')) ||
+        (p.inVehicleId && !s.vehicles.some(v => ['getaway','motorcycle','civilian'].includes(v.kind) && v.id === p.inVehicleId && v.driver === 'player')) ||
         s.smokeClouds.some(cloud => !cloud.pos || !Number.isFinite(cloud.remainingSec)) ||
         s.npcs.some(n => {
           if (n.role !== 'raider') return false;
@@ -605,15 +752,34 @@ export function readSave(): SaveData | null {
         !s.cameras.every(c => cameraSpecs.has(c.id) && c.pos) ||
         s.cameras.length !== (s.currentMap === 'city' ? cameraSpecs.size : 0)) return null;
     // Original v4 hands were already dealt. Keep the wager and resume at the player's decision.
-    const old = s.casino;
-    const defaults = newCasino();
-    s.casino = { ...defaults, ...old, juggler: { ...defaults.juggler, ...old.juggler } };
-    const c = s.casino, j = c.juggler;
-    if (![j.reelAngles, j.reelSpinning, j.reelStoppedIndex, j.reelSlipFrames, j.buttonPress]
-        .every(values => Array.isArray(values) && values.length === 3) ||
-        !j.reelAngles.every(Number.isFinite) || ![20, 100, 500].includes(j.coinValue) ||
-        ((j.phase === 'ready' || j.phase === 'spinning') && (s.currentMap !== 'casino' || c.activeGame !== 'juggler')))
-      return null;
+    const { juggler: prior, ...old } = s.casino as CasinoState & { juggler?: JugglerState };
+    const c = s.casino = { ...newCasino(), ...old };
+    if (legacy && prior) {
+      const j = c.jugglerMachines.find(m => m.denom === prior.coinValue) ?? c.jugglerMachines[3];
+      Object.assign(j.dataLamp, { totalGames: prior.totalGames, currentGames: prior.gamesSinceBonus,
+        bbCount: prior.bigCount, rbCount: prior.regCount, pekaCount: prior.bigCount + prior.regCount });
+      Object.assign(j, { pendingBonus: prior.pendingBonus, activeBonus: prior.activeBonus, gogoLit: prior.gogoLit,
+        bonusMedalsRemaining: prior.bonusMedalsRemaining, bonusMedalsWon: prior.bonusMedalsWon,
+        bonusCountDisplay: prior.bonusMedalsWon });
+      if (c.activeGame === 'juggler') {
+        // Return the old prepaid cash wager once. A free replay carries no cash value.
+        if (!prior.isReplayBet && (prior.phase === 'ready' || prior.phase === 'spinning'))
+          p.cash += (prior.activeBonus ? 2 : prior.betMedals) * j.denom;
+        if (prior.isReplayBet) { j.isReplayBet = true; j.betMedals = prior.betMedals || 3; }
+        c.busy = false;
+        if (s.currentMap === 'casino' && s.phase === 'casino') c.activeJugglerId = p.activeJugglerId = j.id;
+      }
+    }
+    if (c.jugglerMachines.length !== CASINO_LAYOUT.jugglerMachines.length) return null;
+    for (const spec of CASINO_LAYOUT.jugglerMachines) {
+      const j = c.jugglerMachines.find(m => m.id === spec.id);
+      if (!j || j.denom !== spec.denom || !j.dataLamp || !j.statusLamps ||
+          ![j.reelAngles,j.reelSpinning,j.reelStoppedIndex,j.reelSlipFrames,j.buttonPress].every(a => Array.isArray(a) && a.length === 3) ||
+          !j.reelAngles.every(Number.isFinite) || j.credit > 50 ||
+          ![j.credit,j.trayMedals,j.dolubakoMedals,j.icCardBalance,j.payoutRemaining].every(v => Number.isSafeInteger(v) && v >= 0)) return null;
+      Reflect.deleteProperty(j, 'setting');
+      lamps(j);
+    }
     if (!old.bjPhase && c.bjActive) {
       c.activeGame = 'blackjack';
       c.bjPhase = 'player_turn';

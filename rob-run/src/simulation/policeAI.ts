@@ -2,7 +2,7 @@ import type { RaidRuntime } from './heistSystems';
 import type { AABB, GameEvent, GameSnapshot, NpcSpawnSpec, NpcState, PlayerState, Vec2, Vec3, VehicleState, WaypointNode } from '../types/contracts';
 import { HOME_LAYOUT, CITY_LAYOUT, getBuildingAt } from '../world/cityLayout';
 import { clamp, direction, distance, elevated, forward, offset, hasClearPath, hasLineOfSight, inCone,
-  moveCircleSubstepped, NPC_RADIUS, PLAYER_RADIUS, rayIntersectsSmoke, resolveCircleAABB, separateCircle, wrap, yawTo, type OpenDoors } from '../engine/physics';
+  moveCircleSubstepped, NPC_RADIUS, PLAYER_RADIUS, rayIntersectsSmoke, resolveCircleAABB, separateCircle, right, vehicleHull, wrap, yawTo, type OpenDoors } from '../engine/physics';
 import { driveVehicle, trafficSpeed, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, setDriver, vehicleFootprint, type GlassImpact } from '../engine/vehiclePhysics';
 import { eye } from '../engine/cameraRig';
 
@@ -19,13 +19,53 @@ export function damagePlayer(p: PlayerState, amount: number, source: 'bullet' | 
   events.push({ type: 'player_damaged', amount, source });
 }
 
+export const fighters = {
+  bruiser: { hp: 165, damage: 24, cooldown: 1.15, speed: 2.05, persuade: 0.18 },
+  agile_elder: { hp: 85, damage: 14, cooldown: 0.45, speed: 4.1, persuade: 0.38 },
+  weak_elder: { hp: 45, damage: 6, cooldown: 1.2, speed: 1.65, persuade: 0.85 },
+  average: { hp: 95, damage: 12, cooldown: 0.8, speed: 2.85, persuade: 0.55 }
+};
+const names = ['田中 剛','佐藤 敏夫','鈴木 幸子','林 達也','森 大輔','小林 勇','和田 静江','中村 明',
+  '高橋 健','遠藤 昭','山下 富子','井上 真'];
+
 export function makeNpc(spec: NpcSpawnSpec, index: number): NpcState {
   const { id, pos, yaw, role, assignedVehicleId, buildingId } = spec;
-  const maxHp = role === 'police' ? 130 : 100;
+  const person = id.startsWith('guest_') ? Number(id.slice(6)) - 1 : index;
+  const archetype = (['bruiser','agile_elder','weak_elder','average'] as const)[person % 4];
+  const maxHp = role === 'civilian' ? fighters[archetype].hp : role === 'police' ? 130 : 100;
   return { id, role, buildingId, pos: { ...pos }, yaw, hp: maxHp, maxHp, moveSpeedRatio: 0,
+    archetype, displayName: names[person % names.length], occupiedJugglerId: null, stolenMedals: null,
+    brawlActive: false, meleeAnim: 'none', meleeAnimTimer: 0, harassWinCount: 0,
     animState: assignedVehicleId ? 'seated' : 'idle', alerted: false, alarmProgress: 0, alive: true,
     variant: index % 6, suppressedRemaining: 0, tied: false, subdued: false,
     assignedVehicleId, seatedInVehicleId: assignedVehicleId ?? null };
+}
+
+export function recordNotoriety(p: PlayerState, points: number) {
+  p.notorietyScore += points;
+  p.isWantedCriminal ||= p.policeSightings >= 6 || p.notorietyScore >= 100;
+}
+
+// Also attach drivers to traffic from v4 saves, preserving each car's position.
+export function addCivilianTraffic(vehicles: VehicleState[], npcs: NpcState[]) {
+  for (const kind of ['civilian', 'motorcycle'] as const) {
+    for (const spawn of kind === 'civilian' ? CITY_LAYOUT.initialCivilianCars : CITY_LAYOUT.initialCivilianMotorcycles) {
+      let car = vehicles.find(v => v.id === spawn.id);
+      if (!car) {
+        car = makeVehicle(spawn.id, kind, spawn);
+        if (kind === 'civilian') car.pos = offset(car.pos, right(car.yaw), 2.8);
+        car.colorHex = spawn.colorHex;
+        car.driver = 'ai';
+        vehicles.push(car);
+      }
+      if (car.driver !== 'ai' || car.occupantDriverId) continue;
+      const driver = makeNpc({ id: 'driver_' + car.id, pos: car.pos, yaw: car.yaw, role: 'civilian' }, npcs.length);
+      driver.seatedInVehicleId = car.id;
+      driver.animState = 'seated';
+      car.occupantDriverId = driver.id;
+      npcs.push(driver);
+    }
+  }
 }
 
 const bounds = CITY_LAYOUT.worldBounds;
@@ -228,6 +268,12 @@ export class PoliceAI {
   private reinforceCooldown = 0;
   private nextCarSeq = 5;
   private nextPedestrianHit = 0;
+  nextSighting = 0;
+  private nextBurst = 0;
+  private firingUntil = 0;
+  heliRespawnAt = 0;
+  private cannonAt = 0;
+  private cannonTarget: Vec3 | null = null;
   private nextRam = new WeakMap<NpcState, number>();
 
   /** Called on each chassis substep, before a fast bumper can pass an actor. */
@@ -236,7 +282,7 @@ export class PoliceAI {
     // Catch bumper contacts before the deepest pair can switch from the nose
     // to the cabin during a boost or a head-on approach.
     for (const other of this.s.vehicles) {
-      if (other === car || distance(car.pos, other.pos) >= 4.46) continue;
+      if (other === car || distance(car.pos, other.pos) >= vehicleHull(car.kind).halfLength + vehicleHull(other.kind).halfLength) continue;
       const crash = resolveVehicleCollisions([car, other], this.boxes, this.open);
       if (crash) damagePlayer(this.s.player, crash, 'crash', this.events);
     }
@@ -262,17 +308,24 @@ export class PoliceAI {
     }
     for (const n of npcs) {
       if (!n.alive || n.seatedInVehicleId || !push(n, NPC_RADIUS, 1.8)) continue;
-      if (car.driver !== 'player' || speed < 6.5 || (n.role !== 'police' && n.role !== 'raider') ||
+      if (car.driver !== 'player' || speed < (n.role === 'police' ? 7.5 : 6.5) || (n.role !== 'police' && n.role !== 'raider') ||
           elapsedSec + 1e-8 < (this.nextRam.get(n) ?? 0)) continue;
       this.nextRam.set(n, elapsedSec + 0.45);
-      n.hp = Math.max(0, n.hp - Math.round(speed * 7));
+      const officer = n.role === 'police';
+      const damage = officer ? (speed >= 11 ? 120 : Math.round(55 + (speed - 7.5) * 45 / 3.5)) : Math.round(speed * 7);
+      // A lethal bumper impact also downs legacy officers with 130 HP.
+      n.hp = officer && speed >= 11 ? 0 : Math.max(0, n.hp - damage);
       n.alive = n.hp > 0;
       n.moveSpeedRatio = 0;
       if (!n.alive) {
         n.animState = 'down';
-        if (n.role === 'police') stats.copsDowned++;
+        if (officer) {
+          stats.copsDowned++;
+          recordNotoriety(p, 25);
+          this.events.push({ type: 'roadkill', role: 'police', pos: { ...n.pos } });
+        }
       }
-      if (n.role === 'police') this.alert(2, 28);
+      if (officer) this.alert(Math.min(4, Math.max(2, p.wantedLevel + 1)), 28);
     }
     return clear;
   }
@@ -281,13 +334,15 @@ export class PoliceAI {
               private events: GameEvent[], private onBreak: (impact: GlassImpact) => void) {
     this.navigation = new FootNavigation(boxes, open);
     this.lastKnown = { ...s.player.pos };
+    this.nextBurst = s.elapsedSec + 2.2;
+    this.cannonAt = s.elapsedSec + 4.5;
     for (const v of s.vehicles) {
       if (v.kind === 'police') {
         const match = /(\d+)$/.exec(v.id);
         if (match) this.nextCarSeq = Math.max(this.nextCarSeq, Number(match[1]) + 1);
       }
-      const civilian = v.kind === 'civilian';
-      const spawn = (civilian ? CITY_LAYOUT.initialCivilianCars : CITY_LAYOUT.initialPatrolCruisers).find(c => c.id === v.id);
+      const civilian = v.kind === 'civilian' || v.kind === 'motorcycle';
+      const spawn = (v.kind === 'motorcycle' ? CITY_LAYOUT.initialCivilianMotorcycles : civilian ? CITY_LAYOUT.initialCivilianCars : CITY_LAYOUT.initialPatrolCruisers).find(c => c.id === v.id);
       if (spawn && distance(spawn.pos, v.pos) < 4) {
         const target = roadById.get(spawn.startWaypoint)!;
         const previous = target.neighbors.map(id => roadById.get(id)!)
@@ -301,10 +356,19 @@ export class PoliceAI {
     const p = this.s.player;
     const previous = p.wantedLevel;
     if (level !== previous) this.events.push({ type: 'wanted_changed', previous, level });
+    if (level >= 3 && level > previous) recordNotoriety(p, 5);
     p.wantedLevel = level;
     p.heatCooldownMax = level ? 10 + level * 2.5 : 0;
     p.heatCooldown = p.heatCooldownMax;
     if (!level) {
+      this.s.helicopter = null;
+      this.nextSighting = 0;
+      this.cannonTarget = null;
+      const tank = this.s.vehicles.findIndex(v => v.kind === 'tank');
+      if (tank >= 0) {
+        this.cars.delete(this.s.vehicles[tank].id);
+        this.s.vehicles.splice(tank, 1);
+      }
       p.heat = 0;
       p.hasLineOfSight = false;
       for (const v of this.s.vehicles) v.sirenOn = false;
@@ -318,6 +382,16 @@ export class PoliceAI {
     p.heat = clamp(Math.max(p.heat + heat, minimum * 25), 0, 100);
     this.setWanted(Math.max(p.wantedLevel, Math.floor(p.heat / 25)) as PlayerState['wantedLevel']);
     this.lastKnown = { ...p.pos };
+  }
+
+  witnessStreetCrime(points: number) {
+    const p = this.s.player;
+    if (this.s.currentMap === 'city' && this.s.npcs.some(n => n.alive && n.role === 'police' &&
+        distance(n.pos, p.pos) < 32 && (distance(n.pos, p.pos) < 5 || inCone(n.pos, n.yaw, p.pos, 32, 1.45)) &&
+        hasLineOfSight(elevated(n.pos, 1.5), eye(p), this.boxes, this.open, 0, this.s.smokeClouds))) {
+      recordNotoriety(p, points);
+      this.alert(1, 9);
+    }
   }
 
   noise(pos: Vec3, range: number, heat: number, requireLos = false) {
@@ -379,12 +453,34 @@ export class PoliceAI {
     }
   }
 
+  beginPatronFrame() {
+    this.navigation.beginFrame(this.s.vehicles, this.boxes, this.open);
+  }
+
+  walkPatron(n: NpcState, destination: Vec3, speed: number, dt: number) {
+    this.walk(n, this.navigation.target(n, destination, this.boxes, this.open), speed, dt);
+  }
+
   private walk(n: NpcState, target: Vec2, speed: number, dt: number) {
     const d = distance(n.pos, target);
     const step = Math.min(speed * dt, d);
     if (step <= 0) return;
     n.yaw = yawTo(n.pos, target);
     let dx = (target.x - n.pos.x) / d, dz = (target.z - n.pos.z) / d;
+    // A driver yielding to a pursuer can otherwise pin them to the cabin.
+    // Parked vehicles are already accounted for by the navigation grid.
+    if (n.alerted && d > 1) for (const car of this.s.vehicles) {
+      if (car.driver !== 'ai' || Math.abs(car.speed) > 1 || distance(n.pos, car.pos) > 4) continue;
+      const ahead = { x: n.pos.x + dx * 0.55, y: n.pos.y, z: n.pos.z + dz * 0.55 };
+      if (resolveCircleVehicles(ahead, NPC_RADIUS, [car]) === ahead) continue;
+      const f = forward(car.yaw);
+      const along = (n.pos.x - car.pos.x) * f.x + (n.pos.z - car.pos.z) * f.z;
+      if (Math.abs(along) > vehicleHull(car.kind).halfLength - 0.2) continue;
+      const sign = Math.sign(dx * f.x + dz * f.z) || 1;
+      dx = f.x * sign;
+      dz = f.z * sign;
+      break;
+    }
     // Pass on the right instead of deadlocking on a shared sidewalk centerline.
     if (!n.alerted && !n.assignedVehicleId && d > 0.6) for (const other of this.s.npcs) {
       if (n === other || !other.alive || other.seatedInVehicleId) continue;
@@ -448,7 +544,7 @@ export class PoliceAI {
           pos, endPos, dir: direction(pos, endPos) });
         const rawVehicleDmg = 11 + p.wantedLevel * 2;
         const dmg = p.inVehicleId
-          ? (p.carTuning.hasChassis ? Math.round(rawVehicleDmg * 0.5) : rawVehicleDmg)
+          ? (this.s.vehicles.find(v => v.id === p.inVehicleId)?.tuning.hasChassis ? Math.round(rawVehicleDmg * 0.5) : rawVehicleDmg)
           : 18 + p.wantedLevel * 3;
         damagePlayer(p, dmg, 'bullet', this.events);
       }
@@ -491,15 +587,15 @@ export class PoliceAI {
   }
 
   private cruise(car: VehicleState, dt: number) {
-    const civilian = car.kind === 'civilian';
+    const civilian = car.kind === 'civilian' || car.kind === 'motorcycle';
     const chase = !civilian && this.s.player.wantedLevel > 0;
-    const known = this.lastKnown;
+    const known = car.kind === 'tank' ? this.s.player.pos : this.lastKnown;
     const buildingId = chase && getBuildingAt(known.x, known.z);
     const building = buildingId && CITY_LAYOUT.enterableBuildings.find(b => b.id === buildingId);
     let goal = building ? building.doorCenter : known;
     // Stop outside the nearest accessible facade, then use the foot grid
     // for the actual doorway. A car often cannot approach the door head-on.
-    const clear = (pt: Vec3) => hasClearPath(elevated(car.pos, 0.8), elevated(pt, 0.8), this.boxes, this.open, 1.1);
+    const clear = (pt: Vec3) => hasClearPath(elevated(car.pos, 0.8), elevated(pt, 0.8), this.boxes, this.open, vehicleHull(car.kind).halfWidth);
     if (building && distance(car.pos, known) < 115) {
       const b = building.bounds;
       const approaches = [
@@ -546,7 +642,7 @@ export class PoliceAI {
       Math.min(25.5, Math.sqrt(40 * distance(car.pos, route.target)));
     const player = this.s.player;
     const stopped = player.inVehicleId && Math.hypot(player.vel.x, player.vel.z) < 3;
-    const gap = stopped ? 4.5 : building ? 0 : 1.8;
+    const gap = car.kind === 'tank' ? 18 : stopped ? 4.5 : building ? 0 : 1.8;
     let desired = direct ? Math.min(limit, Math.max(0, (distance(car.pos, goal) - gap) * 2)) : limit;
     // Brake for a foot pursuit before reaching the facade. At full speed a
     // cruiser needs over 16 m to stop, even with the handbrake applied.
@@ -557,6 +653,86 @@ export class PoliceAI {
       right: clamp(-diff * 1.7, -1, 1), handbrake: false, sprint: false }, dt, this.boxes, this.open, this.onBreak, this.onVehicleMove);
   }
 
+  private airSupport(dt: number) {
+    const { player: p, elapsedSec: now } = this.s;
+    if (!p.wantedLevel) {
+      this.nextSighting = 0;
+      this.s.helicopter = null;
+      return false;
+    }
+    if (this.s.helicopter && this.s.helicopter.hp <= 0) {
+      this.s.helicopter = null;
+      this.heliRespawnAt = now + 30;
+    }
+    if (!this.s.helicopter && now >= this.heliRespawnAt &&
+        (p.wantedLevel === 4 || (p.isWantedCriminal && p.wantedLevel >= 3))) {
+      this.s.helicopter = { active: true, hp: 260, maxHp: 260, pos: { ...p.pos }, yaw: 0, rotorAngle: 0,
+        spotlightTarget: { ...p.pos }, firing: false };
+      this.nextBurst = now + 2.2;
+    }
+    const heli = this.s.helicopter;
+    if (!heli) return false;
+    const angle = now * 0.34;
+    heli.pos = { x: p.pos.x + Math.cos(angle) * 26, y: 24, z: p.pos.z + Math.sin(angle) * 26 };
+    heli.yaw = yawTo(heli.pos, p.pos);
+    heli.rotorAngle = wrap(heli.rotorAngle + dt * 33);
+    heli.spotlightTarget = offset(heli.spotlightTarget, direction(heli.spotlightTarget, p.pos),
+      distance(heli.spotlightTarget, p.pos) * (1 - Math.exp(-dt * 5)));
+    const lit = !p.activeBuildingId && distance(heli.spotlightTarget, p.pos) < 6 &&
+      hasLineOfSight(heli.pos, eye(p), this.boxes, this.open, 0, this.s.smokeClouds);
+    if (lit && now + 1e-8 >= this.nextBurst) {
+      this.nextBurst = now + 2.2;
+      this.firingUntil = now + 0.25;
+      this.events.push({ type: 'heli_fire', from: { ...heli.pos }, to: eye(p) });
+      damagePlayer(p, p.inVehicleId ? 5 : 8, 'bullet', this.events);
+    }
+    heli.firing = lit && now < this.firingUntil;
+    return lit;
+  }
+
+  private armor(dt: number) {
+    const { player: p, vehicles, elapsedSec: now } = this.s;
+    let tank = vehicles.find(v => v.kind === 'tank');
+    if (!tank && p.wantedLevel === 4 && (p.isWantedCriminal || p.heat >= 92)) {
+      const spawn = roads.filter(w => distance(w, p.pos) > 30 && vehicles.every(v => distance(w, v.pos) > 6))
+        .sort((a,b) => distance(a, p.pos) - distance(b, p.pos))[0];
+      if (!spawn) return;
+      const pos = { x: spawn.x, y: 0, z: spawn.z };
+      tank = makeVehicle('swat_tank', 'tank', { pos, yaw: yawTo(pos, p.pos) });
+      tank.driver = 'ai';
+      vehicles.push(tank);
+      this.cannonAt = now + 4.5;
+    }
+    if (!tank) return;
+    tank.sirenOn = false;
+    if (tank.hp <= 0 || !p.wantedLevel) return;
+    this.cruise(tank, dt);
+    const from = elevated(tank.pos, 2.2);
+    const yaw = tank.turretYaw ?? tank.yaw;
+    const aim = this.cannonTarget ?? p.pos;
+    tank.turretYaw = wrap(yaw + clamp(wrap(yawTo(from, aim) - yaw), -dt * 1.5, dt * 1.5));
+    // Lock the turret on the impact point early so a moving target can dodge.
+    if (now + 0.8 + 1e-8 < this.cannonAt) return;
+    if (!this.cannonTarget) {
+      if (p.activeBuildingId || distance(from, p.pos) > 85 ||
+          Math.abs(wrap(yawTo(from, p.pos) - tank.turretYaw)) > 0.14 ||
+          !hasClearPath(from, eye(p), this.boxes, this.open)) return;
+      this.cannonTarget = { ...p.pos, y: 0.2 };
+      this.cannonAt = now + 0.8;
+    }
+    // Pulse the directional siren and lights during the lock, without a HUD alert.
+    tank.sirenOn = now + 1e-8 < this.cannonAt;
+    if (tank.sirenOn) return;
+    const explosionPos = this.cannonTarget;
+    this.cannonTarget = null;
+    this.cannonAt = now + 4.5;
+    if (!hasClearPath(from, explosionPos, this.boxes, this.open)) return;
+    this.events.push({ type: 'tank_cannon', from, to: { ...explosionPos }, explosionPos });
+    const d = distance(explosionPos, p.pos);
+    if (!p.activeBuildingId && d < 4.5 && hasClearPath(explosionPos, eye(p), this.boxes, this.open))
+      damagePlayer(p, Math.ceil(38 * (1 - d / 4.5)), 'crash', this.events);
+  }
+
   update(dt: number, cameraSees: boolean) {
     const { player: p, npcs, vehicles } = this.s;
     if (this.s.currentMap !== 'city') return;
@@ -565,6 +741,7 @@ export class PoliceAI {
     this.arrestGrace = Math.max(0, this.arrestGrace - dt);
     this.reinforceCooldown = Math.max(0, this.reinforceCooldown - dt);
     this.reinforce();
+    const lit = this.airSupport(dt);
     const clearShots = new Set<string>();
     let observed = false;
     let nearest = Infinity;
@@ -587,7 +764,12 @@ export class PoliceAI {
       observe(n, n.seatedInVehicleId ? 38 : 32);
     }
     if (observed && (p.isMasked || p.isCriminal) && !p.wantedLevel) this.alert(1, 0);
-    p.hasLineOfSight = observed || cameraSees;
+    if (p.wantedLevel && (observed || lit) && this.s.elapsedSec >= this.nextSighting) {
+      p.policeSightings++;
+      this.nextSighting = this.s.elapsedSec + 15;
+      recordNotoriety(p, 0);
+    }
+    p.hasLineOfSight = observed || cameraSees || lit;
     if (p.wantedLevel && p.hasLineOfSight) {
       this.lastKnown = { ...p.pos };
       p.heatCooldown = p.heatCooldownMax;
@@ -600,7 +782,7 @@ export class PoliceAI {
       }
     }
     for (const n of npcs) {
-      if (!n.alive || n.role === 'clerk' || n.tied || n.suppressedRemaining > 1e-8) continue;
+      if (!n.alive || n.role === 'clerk' || n.role === 'cast' || n.brawlActive || (n.role === 'civilian' && n.seatedInVehicleId) || n.tied || n.suppressedRemaining > 1e-8) continue;
       const assigned = n.assignedVehicleId && vehicles.find(v => v.id === n.assignedVehicleId);
       if (assigned) {
         assigned.sirenOn = !!p.wantedLevel;
@@ -624,7 +806,8 @@ export class PoliceAI {
         this.patrolFoot(n, dt);
       }
     }
-    for (const car of vehicles) if (car.kind === 'civilian' && car.driver === 'ai') this.cruise(car, dt);
+    this.armor(dt);
+    for (const car of vehicles) if ((car.kind === 'civilian' || car.kind === 'motorcycle') && car.driver === 'ai') this.cruise(car, dt);
     for (const car of vehicles) if (car.driver === 'none') {
       driveVehicle(car, { forward: 0, right: 0, handbrake: true, sprint: false }, dt, this.boxes, this.open, this.onBreak, this.onVehicleMove);
     }
@@ -632,7 +815,10 @@ export class PoliceAI {
     if (crash) damagePlayer(p, crash, 'crash', this.events);
     for (const v of vehicles) this.pushPedestrians(v);
     separatePedestrians(this.s, this.boxes, this.open);
-    for (const n of npcs) if (n.seatedInVehicleId) this.syncSeat(n, vehicles.find(v => v.id === n.seatedInVehicleId)!);
+    for (const n of npcs) if (n.seatedInVehicleId) {
+      const seat = vehicles.find(v => v.id === n.seatedInVehicleId);
+      if (seat) this.syncSeat(n, seat);
+    }
     const car = vehicles.find(v => v.id === p.inVehicleId);
     if (car) {
       p.pos = { ...car.pos };

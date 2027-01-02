@@ -21,6 +21,7 @@ const BASE_MOUSE_SENSITIVITY = 0.0016;
 const BASE_AIM_MOUSE_SENSITIVITY = 0.0010;
 const ARROW_YAW_SPEED = 1.9;
 const ARROW_PITCH_SPEED = 1.3;
+const POINTER_LOCK_GRACE_MS = 900;
 
 const PREVENT_DEFAULT_CODES = new Set([
   'Tab',
@@ -32,11 +33,11 @@ const PREVENT_DEFAULT_CODES = new Set([
 ]);
 
 const LOADING_TIPS: readonly string[] = [
-  '右上のターゲット名（ハーバー社など）をクリックすると、レーダーに方向と距離をピン留めできます。',
-  'ジャグラー通常時は左リールに BAR を狙ってチェリーをフォロー。ペカッたら 1枚掛けで 7揃い目押し！',
-  '設定の「キー配置」タブから、移動・アクション・ジャグラー停止ボタンまで自由に変更できます。',
+  '設定の「キー配置」タブから、キーボードだけでなく左右クリック・近接攻撃・ジャグラー操作まで自由に変更できます。',
   'ガラスを撃つ・車で突入すると即侵入できますが警報リスク大。裏口ピッキングなら無音で潜入可能です。',
+  'カジノ内のジャグラーで得たメダルは、景品交換所で金景品にして街の交換所へ持っていく三点方式で換金できます。',
   '深夜0時になると自宅に襲撃隊が来ます。現金は金庫へ預け、バリケードとタレットで備えましょう。',
+  'おうちのガレージを拡張リフォームすると、街で盗んだ車やバイクを並べて保管できます。',
   '重く感じる場合は設定の「グラフィック品質」を「高画質」または「標準」に切り替えてください。'
 ];
 
@@ -68,8 +69,6 @@ let sound: ISoundEngine;
 let hud: IHudController;
 
 const heldKeys = new Set<string>();
-let mouseLeftHeld = false;
-let mouseRightHeld = false;
 let pendingLookDeltaYaw = 0;
 let pendingLookDeltaPitch = 0;
 let pendingInteractPressed = false;
@@ -80,11 +79,15 @@ let pendingSubduePressed = false;
 let pendingSuppressorTogglePressed = false;
 let pendingSmokePressed = false;
 let pendingMedkitPressed = false;
+let pendingMeleePunchPressed = false;
+let pendingMeleeKickPressed = false;
+let pendingJugglerInsertPressed = false;
 let pendingFirePressed = false;
 let pendingReloadPressed = false;
 let pendingFirstPersonTogglePressed = false;
 let pendingWeaponSlotPressed: 1 | 2 | 3 | 4 | null = null;
 let suppressPointerLockPause = false;
+let pointerLockGraceUntil = 0;
 let prevPhase: GamePhase = 'title';
 let rafId = 0;
 let lastTime = performance.now();
@@ -111,8 +114,6 @@ function nextFrames(count = 2): Promise<void> {
 
 function clearHeldInputs(): void {
   heldKeys.clear();
-  mouseLeftHeld = false;
-  mouseRightHeld = false;
   pendingLookDeltaYaw = 0;
   pendingLookDeltaPitch = 0;
   pendingInteractPressed = false;
@@ -123,6 +124,9 @@ function clearHeldInputs(): void {
   pendingSuppressorTogglePressed = false;
   pendingSmokePressed = false;
   pendingMedkitPressed = false;
+  pendingMeleePunchPressed = false;
+  pendingMeleeKickPressed = false;
+  pendingJugglerInsertPressed = false;
   pendingFirePressed = false;
   pendingReloadPressed = false;
   pendingFirstPersonTogglePressed = false;
@@ -141,6 +145,12 @@ function requestLock(): void {
   } catch {
     // Ignore unsupported pointer lock errors gracefully.
   }
+}
+
+function returnToPlayLock(): void {
+  if (sim.getPhase() !== 'playing') return;
+  pointerLockGraceUntil = performance.now() + POINTER_LOCK_GRACE_MS;
+  requestLock();
 }
 
 function releaseLockWithoutPause(): void {
@@ -212,7 +222,7 @@ async function runWithLoading(
     isLoading = false;
   }
   if (reacquireLock && sim.getPhase() === 'playing') {
-    requestLock();
+    returnToPlayLock();
   }
 }
 
@@ -233,6 +243,10 @@ function makeEmptyInput(): InputState {
     suppressorTogglePressed: false,
     smokePressed: false,
     medkitPressed: false,
+    meleePunchPressed: false,
+    meleeKickPressed: false,
+    jugglerInsertHeld: false,
+    jugglerInsertPressed: false,
     fireHeld: false,
     firePressed: false,
     aimHeld: false,
@@ -255,6 +269,9 @@ function consumePendingPresses(): void {
   pendingSuppressorTogglePressed = false;
   pendingSmokePressed = false;
   pendingMedkitPressed = false;
+  pendingMeleePunchPressed = false;
+  pendingMeleeKickPressed = false;
+  pendingJugglerInsertPressed = false;
   pendingFirePressed = false;
   pendingReloadPressed = false;
   pendingFirstPersonTogglePressed = false;
@@ -263,6 +280,14 @@ function consumePendingPresses(): void {
 
 function buildInput(dt: number, phase: GamePhase): InputState {
   const kb = sim.getSettings().keybinds;
+
+  if (phase === 'casino') {
+    const input = makeEmptyInput();
+    input.jugglerInsertHeld = isActionHeld('jugglerInsertMedal', kb);
+    input.jugglerInsertPressed = pendingJugglerInsertPressed;
+    consumePendingPresses();
+    return input;
+  }
 
   if (phase === 'looting') {
     const forward = (isActionHeld('moveForward', kb) ? 1 : 0) - (isActionHeld('moveBack', kb) ? 1 : 0);
@@ -306,9 +331,13 @@ function buildInput(dt: number, phase: GamePhase): InputState {
     suppressorTogglePressed: pendingSuppressorTogglePressed,
     smokePressed: pendingSmokePressed,
     medkitPressed: pendingMedkitPressed,
-    fireHeld: mouseLeftHeld,
+    meleePunchPressed: pendingMeleePunchPressed,
+    meleeKickPressed: pendingMeleeKickPressed,
+    jugglerInsertHeld: false,
+    jugglerInsertPressed: false,
+    fireHeld: isActionHeld('fire', kb),
     firePressed: pendingFirePressed,
-    aimHeld: mouseRightHeld,
+    aimHeld: isActionHeld('aim', kb),
     reloadPressed: pendingReloadPressed,
     firstPersonTogglePressed: pendingFirstPersonTogglePressed,
     weaponSlotPressed: pendingWeaponSlotPressed,
@@ -331,7 +360,7 @@ const callbacks: HudCallbacks = {
       return;
     }
     sim.startNewGame();
-    requestLock();
+    returnToPlayLock();
   },
   onContinueGame: () => {
     sound.unlock();
@@ -345,7 +374,7 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     clearHeldInputs();
     sim.setPaused(false);
-    requestLock();
+    returnToPlayLock();
   },
   onTogglePause: () => {
     sound.unlock();
@@ -357,7 +386,7 @@ const callbacks: HudCallbacks = {
       releaseLockWithoutPause();
     } else if (before === 'paused' && after === 'playing') {
       clearHeldInputs();
-      requestLock();
+      returnToPlayLock();
     }
   },
   onManualSave: () => {
@@ -380,7 +409,7 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     clearHeldInputs();
     sim.closeShop();
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onBuyItem: (itemId) => {
     sound.unlock();
@@ -396,7 +425,7 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     clearHeldInputs();
     sim.closeInventory();
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onEquipWeapon: (id) => {
     sound.unlock();
@@ -433,18 +462,18 @@ const callbacks: HudCallbacks = {
   onTakeContainerSlot: (slotId) => {
     sound.unlock();
     sim.takeContainerSlot(slotId);
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onTakeAllRevealed: () => {
     sound.unlock();
     sim.takeAllRevealed();
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onCloseContainer: () => {
     sound.unlock();
     clearHeldInputs();
     sim.closeContainer();
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onRepairBarricade: () => {
     sound.unlock();
@@ -458,15 +487,27 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     clearHeldInputs();
     sim.closeCasino();
-    if (sim.getPhase() === 'playing') requestLock();
-  },
-  onSelectCasinoGame: (game) => {
-    sound.unlock();
-    sim.selectCasinoGame(game);
+    returnToPlayLock();
   },
   onPlaySlots: (bet) => {
     sound.unlock();
     sim.playSlots(bet);
+  },
+  onJugglerCashIn: (amount) => {
+    sound.unlock();
+    sim.jugglerCashIn(amount);
+  },
+  onJugglerDispenseMedals: () => {
+    sound.unlock();
+    sim.jugglerDispenseMedals();
+  },
+  onJugglerEjectCard: () => {
+    sound.unlock();
+    sim.jugglerEjectCard();
+  },
+  onJugglerInsertMedalStep: () => {
+    sound.unlock();
+    sim.jugglerInsertMedalStep();
   },
   onJugglerBet: (medals) => {
     sound.unlock();
@@ -480,13 +521,21 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     sim.jugglerStop(reelIndex);
   },
-  onJugglerSetCoinValue: (value) => {
+  onJugglerEjectCredits: () => {
     sound.unlock();
-    sim.jugglerSetCoinValue(value);
+    sim.jugglerEjectCredits();
   },
-  onJugglerSetMode: (mode) => {
+  onJugglerTransferTrayToDolubako: (machineId) => {
     sound.unlock();
-    sim.jugglerSetMode(mode);
+    sim.jugglerTransferTrayToDolubako(machineId);
+  },
+  onJugglerPickupDolubako: (machineId) => {
+    sound.unlock();
+    sim.jugglerPickupDolubako(machineId);
+  },
+  onJugglerCollectTray: (machineId) => {
+    sound.unlock();
+    sim.jugglerCollectTray(machineId);
   },
   onPlayRoulette: (bet, betType) => {
     sound.unlock();
@@ -508,11 +557,109 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     sim.bjDouble();
   },
+  onPokerStart: (ante) => {
+    sound.unlock();
+    sim.pokerStart(ante);
+  },
+  onPokerCheckCall: () => {
+    sound.unlock();
+    sim.pokerCheckCall();
+  },
+  onPokerRaise: (amount) => {
+    sound.unlock();
+    sim.pokerRaise(amount);
+  },
+  onPokerFold: () => {
+    sound.unlock();
+    sim.pokerFold();
+  },
+  onBaccaratPlay: (bet, side) => {
+    sound.unlock();
+    sim.baccaratPlay(bet, side);
+  },
+  onCloseExchange: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeExchange();
+    returnToPlayLock();
+  },
+  onExchangeMedalsForPrizes: (denom) => {
+    sound.unlock();
+    sim.exchangeMedalsForPrizes(denom);
+  },
+  onExchangePrizesForCash: () => {
+    sound.unlock();
+    sim.exchangePrizesForCash();
+  },
+  onSettleIcCard: () => {
+    sound.unlock();
+    sim.settleIcCard();
+  },
+  onConfrontPersuade: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.confrontPersuade();
+    returnToPlayLock();
+  },
+  onConfrontBribe: (amount) => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.confrontBribe(amount);
+    returnToPlayLock();
+  },
+  onConfrontFight: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.confrontFight();
+    returnToPlayLock();
+  },
+  onCloseConfrontation: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeConfrontation();
+    returnToPlayLock();
+  },
+  onStreetConfrontExtort: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.streetConfrontExtort();
+    returnToPlayLock();
+  },
+  onGirlsBarSelectGirl: (girlId) => {
+    sound.unlock();
+    sim.girlsBarSelectGirl(girlId);
+  },
+  onGirlsBarChoose: (choiceId) => {
+    sound.unlock();
+    sim.girlsBarChoose(choiceId);
+  },
+  onGirlsBarOrderDrink: (drinkId) => {
+    sound.unlock();
+    sim.girlsBarOrderDrink(drinkId);
+  },
+  onGirlsBarInviteAfter: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.girlsBarInviteAfter();
+    returnToPlayLock();
+  },
+  onCloseGirlsBar: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeGirlsBar();
+    returnToPlayLock();
+  },
+  onCloseWantedBoard: () => {
+    sound.unlock();
+    clearHeldInputs();
+    sim.closeWantedBoard();
+    returnToPlayLock();
+  },
   onCaughtChoice: (choice) => {
     sound.unlock();
     clearHeldInputs();
     sim.resolveCaught(choice);
-    if (sim.getPhase() === 'playing') requestLock();
+    returnToPlayLock();
   },
   onUpdateSettings: (patch) => {
     sound.unlock();
@@ -550,6 +697,84 @@ const callbacks: HudCallbacks = {
   }
 };
 
+function handlePlayingActionPress(code: string, kb: KeybindMap): void {
+  if (matchesBind(code, 'fire', kb)) pendingFirePressed = true;
+  if (matchesBind(code, 'meleePunch', kb)) pendingMeleePunchPressed = true;
+  if (matchesBind(code, 'meleeKick', kb)) pendingMeleeKickPressed = true;
+  if (matchesBind(code, 'interact', kb)) pendingInteractPressed = true;
+  if (matchesBind(code, 'vehicle', kb)) pendingVehicleTogglePressed = true;
+  if (matchesBind(code, 'mask', kb)) pendingMaskTogglePressed = true;
+  if (matchesBind(code, 'shout', kb)) pendingShoutPressed = true;
+  if (matchesBind(code, 'subdue', kb)) pendingSubduePressed = true;
+  if (matchesBind(code, 'suppressor', kb)) pendingSuppressorTogglePressed = true;
+  if (matchesBind(code, 'smoke', kb)) pendingSmokePressed = true;
+  if (matchesBind(code, 'medkit', kb)) pendingMedkitPressed = true;
+  if (matchesBind(code, 'reload', kb)) pendingReloadPressed = true;
+  if (matchesBind(code, 'firstPerson', kb)) pendingFirstPersonTogglePressed = true;
+  if (matchesBind(code, 'weapon1', kb)) pendingWeaponSlotPressed = 1;
+  else if (matchesBind(code, 'weapon2', kb)) pendingWeaponSlotPressed = 2;
+  else if (matchesBind(code, 'weapon3', kb)) pendingWeaponSlotPressed = 3;
+  else if (matchesBind(code, 'weapon4', kb)) pendingWeaponSlotPressed = 4;
+}
+
+function handleCasinoActionPress(code: string, kb: KeybindMap): boolean {
+  if (matchesBind(code, 'casinoLeave', kb)) {
+    callbacks.onCloseCasino();
+    return true;
+  }
+  if (sim.getSnapshot().casino.activeGame !== 'juggler') return false;
+
+  if (matchesBind(code, 'jugglerInsertMedal', kb)) {
+    pendingJugglerInsertPressed = true;
+    return true;
+  }
+  if (matchesBind(code, 'jugglerLever', kb)) {
+    callbacks.onJugglerLever();
+    return true;
+  }
+  if (matchesBind(code, 'jugglerStop1', kb)) {
+    callbacks.onJugglerStop(0);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerStop2', kb)) {
+    callbacks.onJugglerStop(1);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerStop3', kb)) {
+    callbacks.onJugglerStop(2);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerMaxBet', kb)) {
+    callbacks.onJugglerBet(3);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerSingleBet', kb)) {
+    callbacks.onJugglerBet(1);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerEject', kb)) {
+    callbacks.onJugglerEjectCredits();
+    return true;
+  }
+  if (matchesBind(code, 'jugglerCashIn1k', kb)) {
+    callbacks.onJugglerCashIn(1000);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerCashIn10k', kb)) {
+    callbacks.onJugglerCashIn(10000);
+    return true;
+  }
+  if (matchesBind(code, 'jugglerDispense', kb)) {
+    callbacks.onJugglerDispenseMedals();
+    return true;
+  }
+  if (matchesBind(code, 'jugglerCardEject', kb)) {
+    callbacks.onJugglerEjectCard();
+    return true;
+  }
+  return false;
+}
+
 function onKeyDown(e: KeyboardEvent): void {
   sound.unlock();
   if (isLoading || hud.isCapturingKeybind?.()) return;
@@ -557,11 +782,26 @@ function onKeyDown(e: KeyboardEvent): void {
   const kb = sim.getSettings().keybinds;
   const phase = sim.getPhase();
 
+  // Let HUD handle Escape and 1-5 choices on Wave 1/2 overlay screens cleanly.
+  if (
+    phase === 'confront' ||
+    phase === 'exchange' ||
+    phase === 'settlement' ||
+    phase === 'girls_bar' ||
+    phase === 'wanted_board'
+  ) {
+    if (!e.repeat && matchesBind(e.code, 'mute', kb)) {
+      sound.toggleMute();
+    }
+    return;
+  }
+
   if (
     PREVENT_DEFAULT_CODES.has(e.code) ||
     matchesBind(e.code, 'inventory', kb) ||
     matchesBind(e.code, 'jump', kb) ||
-    (phase === 'casino' && matchesBind(e.code, 'jugglerLever', kb))
+    (phase === 'casino' &&
+      (matchesBind(e.code, 'jugglerLever', kb) || matchesBind(e.code, 'jugglerInsertMedal', kb)))
   ) {
     e.preventDefault();
   }
@@ -583,38 +823,35 @@ function onKeyDown(e: KeyboardEvent): void {
       e.preventDefault();
       clearHeldInputs();
       sim.closeInventory();
-      if (sim.getPhase() === 'playing') requestLock();
+      returnToPlayLock();
       return;
     }
   }
 
   if (!e.repeat && (e.code === 'Escape' || (e.code === 'KeyP' && isFallbackFree('KeyP', kb)))) {
+    // Standing up from casino uses the dedicated casinoLeave key, never Escape.
+    if (phase === 'casino') {
+      return;
+    }
     if (phase === 'shop') {
       e.preventDefault();
       clearHeldInputs();
       sim.closeShop();
-      if (sim.getPhase() === 'playing') requestLock();
+      returnToPlayLock();
       return;
     }
     if (phase === 'inventory') {
       e.preventDefault();
       clearHeldInputs();
       sim.closeInventory();
-      if (sim.getPhase() === 'playing') requestLock();
+      returnToPlayLock();
       return;
     }
     if (phase === 'looting') {
       e.preventDefault();
       clearHeldInputs();
       sim.closeContainer();
-      if (sim.getPhase() === 'playing') requestLock();
-      return;
-    }
-    if (phase === 'casino') {
-      e.preventDefault();
-      clearHeldInputs();
-      sim.closeCasino();
-      if (sim.getPhase() === 'playing') requestLock();
+      returnToPlayLock();
       return;
     }
     if (phase === 'playing' || phase === 'paused') {
@@ -624,36 +861,14 @@ function onKeyDown(e: KeyboardEvent): void {
     }
   }
 
-  if (phase === 'casino' && sim.getSnapshot().casino.activeGame === 'juggler') {
+  if (phase === 'casino') {
     if (!e.repeat) {
-      if (matchesBind(e.code, 'jugglerLever', kb)) {
+      if (handleCasinoActionPress(e.code, kb)) {
         e.preventDefault();
-        callbacks.onJugglerLever();
-        return;
       }
-      if (matchesBind(e.code, 'jugglerStop1', kb)) {
-        e.preventDefault();
-        callbacks.onJugglerStop(0);
-        return;
-      }
-      if (matchesBind(e.code, 'jugglerStop2', kb)) {
-        e.preventDefault();
-        callbacks.onJugglerStop(1);
-        return;
-      }
-      if (matchesBind(e.code, 'jugglerStop3', kb)) {
-        e.preventDefault();
-        callbacks.onJugglerStop(2);
-        return;
-      }
-      if (e.code === 'Digit1') {
-        callbacks.onJugglerBet(1);
-        return;
-      }
-      if (e.code === 'Digit3') {
-        callbacks.onJugglerBet(3);
-        return;
-      }
+    }
+    if (matchesBind(e.code, 'jugglerInsertMedal', kb)) {
+      heldKeys.add(e.code);
     }
     return;
   }
@@ -663,7 +878,7 @@ function onKeyDown(e: KeyboardEvent): void {
       sim.takeAllRevealed();
       if (sim.getPhase() === 'playing') {
         clearHeldInputs();
-        requestLock();
+        returnToPlayLock();
       }
       return;
     }
@@ -685,20 +900,7 @@ function onKeyDown(e: KeyboardEvent): void {
   if (phase !== 'playing') return;
 
   if (!e.repeat) {
-    if (matchesBind(e.code, 'interact', kb)) pendingInteractPressed = true;
-    else if (matchesBind(e.code, 'vehicle', kb)) pendingVehicleTogglePressed = true;
-    else if (matchesBind(e.code, 'mask', kb)) pendingMaskTogglePressed = true;
-    else if (matchesBind(e.code, 'shout', kb)) pendingShoutPressed = true;
-    else if (matchesBind(e.code, 'subdue', kb)) pendingSubduePressed = true;
-    else if (matchesBind(e.code, 'suppressor', kb)) pendingSuppressorTogglePressed = true;
-    else if (matchesBind(e.code, 'smoke', kb)) pendingSmokePressed = true;
-    else if (matchesBind(e.code, 'medkit', kb)) pendingMedkitPressed = true;
-    else if (matchesBind(e.code, 'reload', kb)) pendingReloadPressed = true;
-    else if (matchesBind(e.code, 'firstPerson', kb)) pendingFirstPersonTogglePressed = true;
-    else if (matchesBind(e.code, 'weapon1', kb)) pendingWeaponSlotPressed = 1;
-    else if (matchesBind(e.code, 'weapon2', kb)) pendingWeaponSlotPressed = 2;
-    else if (matchesBind(e.code, 'weapon3', kb)) pendingWeaponSlotPressed = 3;
-    else if (matchesBind(e.code, 'weapon4', kb)) pendingWeaponSlotPressed = 4;
+    handlePlayingActionPress(e.code, kb);
   }
 
   heldKeys.add(e.code);
@@ -711,32 +913,76 @@ function onKeyUp(e: KeyboardEvent): void {
 function onMouseMove(e: MouseEvent): void {
   if (isLoading || sim.getPhase() !== 'playing') return;
   if (document.pointerLockElement !== viewport) return;
-  const userSens = sim.getSettings().mouseSensitivity;
-  const sens = (mouseRightHeld ? BASE_AIM_MOUSE_SENSITIVITY : BASE_MOUSE_SENSITIVITY) * userSens;
+  const settings = sim.getSettings();
+  const aiming = isActionHeld('aim', settings.keybinds);
+  const sens = (aiming ? BASE_AIM_MOUSE_SENSITIVITY : BASE_MOUSE_SENSITIVITY) * settings.mouseSensitivity;
   pendingLookDeltaYaw -= e.movementX * sens;
   pendingLookDeltaPitch -= e.movementY * sens;
 }
 
 function onMouseDown(e: MouseEvent): void {
   sound.unlock();
-  if (isLoading || sim.getPhase() !== 'playing') return;
+  if (isLoading || hud.isCapturingKeybind?.()) return;
+
+  const kb = sim.getSettings().keybinds;
+  const phase = sim.getPhase();
+  const code = `Mouse${e.button}`;
+
+  if (phase === 'casino') {
+    if (e.button === 1 || e.button === 3 || e.button === 4) {
+      e.preventDefault();
+    }
+    if (e.button === 0 && renderer.pickCasinoObject) {
+      const rect = viewport.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        const hit = renderer.pickCasinoObject(ndcX, ndcY);
+        if (hit?.kind === 'dolubako') {
+          hud.openDolubakoPrompt?.(hit.machineId);
+          return;
+        }
+        if (hit?.kind === 'juggler_eject') {
+          callbacks.onJugglerEjectCredits();
+          return;
+        }
+      }
+    }
+    handleCasinoActionPress(code, kb);
+    if (matchesBind(code, 'jugglerInsertMedal', kb)) {
+      heldKeys.add(code);
+    }
+    return;
+  }
+
+  if (phase !== 'playing') return;
+
+  if (e.button === 1 || e.button === 3 || e.button === 4) {
+    e.preventDefault();
+  }
 
   if (document.pointerLockElement !== viewport) {
     requestLock();
     return;
   }
 
-  if (e.button === 0) {
-    mouseLeftHeld = true;
-    pendingFirePressed = true;
-  } else if (e.button === 2) {
-    mouseRightHeld = true;
+  if (e.button === 0 && sim.getSnapshot().currentMap === 'casino' && renderer.pickCasinoObject) {
+    const hit = renderer.pickCasinoObject(0, 0);
+    if (hit?.kind === 'dolubako') {
+      const machine = sim.getSnapshot().casino.jugglerMachines.find((m) => m.id === hit.machineId);
+      if (machine && machine.dolubakoMedals > 0) {
+        callbacks.onJugglerPickupDolubako(hit.machineId);
+        return;
+      }
+    }
   }
+
+  heldKeys.add(code);
+  handlePlayingActionPress(code, kb);
 }
 
 function onMouseUp(e: MouseEvent): void {
-  if (e.button === 0) mouseLeftHeld = false;
-  else if (e.button === 2) mouseRightHeld = false;
+  heldKeys.delete(`Mouse${e.button}`);
 }
 
 function onContextMenu(e: MouseEvent): void {
@@ -747,7 +993,8 @@ function onPointerLockChange(): void {
   const locked = document.pointerLockElement === viewport;
   if (!locked) {
     clearHeldInputs();
-    if (!suppressPointerLockPause && !isLoading && sim.getPhase() === 'playing') {
+    const inGrace = performance.now() < pointerLockGraceUntil;
+    if (!suppressPointerLockPause && !inGrace && !isLoading && sim.getPhase() === 'playing') {
       sim.setPaused(true);
     }
     suppressPointerLockPause = false;

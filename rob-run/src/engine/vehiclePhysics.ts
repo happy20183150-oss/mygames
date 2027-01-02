@@ -1,6 +1,6 @@
 import type { AABB, CarTuningState, GameEvent, InputState, NpcState, Vec3, VehicleState } from '../types/contracts';
 import { clamp, distance, elevated, forward, hasClearPath, localSolids, offset, PLAYER_RADIUS,
-  resolveCircleAABB, right, wrap, type OpenDoors } from './physics';
+  resolveCircleAABB, right, vehicleHull, wrap, type OpenDoors } from './physics';
 
 type Controls = Pick<InputState, 'forward' | 'right' | 'handbrake' | 'sprint'>;
 
@@ -9,6 +9,8 @@ const engines = [
 ];
 
 export function vehicleSpecs(car: Pick<VehicleState, 'kind' | 'tuning'>) {
+  if (car.kind === 'motorcycle') return { top: 28, boost: 0, mass: 0.3, hp: 55, damageScale: 1.3 };
+  if (car.kind === 'tank') return { top: 11.5, boost: 0, mass: 12, hp: 900, damageScale: 0.15 };
   if (car.kind === 'police') return { top: 25.5, boost: 0, mass: 1.45, hp: 140, damageScale: 1 };
   if (car.kind === 'civilian') return { top: 14, boost: 0, mass: 1, hp: 90, damageScale: 1 };
   const { engineTier, hasChassis } = car.tuning;
@@ -34,19 +36,19 @@ export function setDriver(car: VehicleState, id: string | null, events: GameEven
 export function makeVehicle(id: string, kind: VehicleState['kind'], spawn: { pos: Vec3; yaw: number }): VehicleState {
   const tuning = { engineTier: 0, hasChassis: false, hasTires: false, isSupercar: false } as const;
   const hp = vehicleSpecs({ kind, tuning }).hp;
-  return { id, kind, tuning, occupantDriverId: null, doorOpenProgress: 0, pos: { ...spawn.pos }, yaw: spawn.yaw, speed: 0, steerAngle: 0,
+  return { id, kind, tuning, ...(kind === 'motorcycle' ? { leanAngle: 0 } : kind === 'tank' ? { turretYaw: spawn.yaw } : {}), occupantDriverId: null, doorOpenProgress: 0, pos: { ...spawn.pos }, yaw: spawn.yaw, speed: 0, steerAngle: 0,
     drifting: false, boosting: false, sirenOn: false, hasTurbo: false, hp, maxHp: hp, driver: 'none' };
 }
 
 // Lateral momentum decays as the tires regain grip.
 const slip = new WeakMap<VehicleState, number>();
-const discs = [-1.15, 0, 1.15];
-const hullRadius = 1.08;
+
 export type GlassImpact = { glassId: string; pos: Vec3; buildingId?: string };
 
 /** Conservative footprints for the two-meter pedestrian routing grid. */
 export function vehicleFootprint(car: VehicleState): AABB[] {
   const axis = forward(car.yaw);
+  const { discs, halfWidth: hullRadius } = vehicleHull(car.kind);
   return discs.map(shift => {
     const c = offset(car.pos, axis, shift);
     return { minX: c.x - hullRadius, maxX: c.x + hullRadius, minZ: c.z - hullRadius,
@@ -58,10 +60,11 @@ export function vehicleFootprint(car: VehicleState): AABB[] {
  * Clamp to that seam when a radial push would still be inside its neighbor. */
 export function resolveCircleVehicles(pos: Vec3, radius: number, vehicles: readonly VehicleState[],
                                       ignoreVehicleId?: string | null): Vec3 {
-  const reach = radius + hullRadius;
   for (let pass = 0; pass < 4; pass++) {
     let changed = false;
     for (const car of vehicles) {
+      const { discs, halfWidth } = vehicleHull(car.kind);
+      const reach = radius + halfWidth;
       const x = pos.x - car.pos.x, z = pos.z - car.pos.z;
       if (car.id === ignoreVehicleId || x*x + z*z > (reach + discs[2]) ** 2 ||
           pos.y >= car.pos.y + 1.55 || pos.y + 1.8 <= car.pos.y) continue;
@@ -85,7 +88,8 @@ export function resolveCircleVehicles(pos: Vec3, radius: number, vehicles: reado
 
 function ramGlass(car: VehicleState, target: Vec3, boxes: readonly AABB[], open: Set<string>,
                   onBreak?: (impact: GlassImpact) => void) {
-  if (car.kind === 'civilian') return;
+  if (car.kind === 'civilian' && car.driver !== 'player') return;
+  const { discs, halfWidth: hullRadius } = vehicleHull(car.kind);
   const threshold = car.kind === 'police' ? 8 : car.tuning.hasChassis ? 4.5 : 6.5;
   if (Math.abs(car.speed) < threshold) return;
   const axis = forward(car.yaw);
@@ -107,8 +111,9 @@ function ramGlass(car: VehicleState, target: Vec3, boxes: readonly AABB[], open:
 }
 
 // Three overlapping discs approximate the nose, cabin and tail.
-function projectCar(pos: Vec3, yaw: number, boxes: readonly AABB[], open: OpenDoors) {
-  const axis = forward(yaw);
+function projectCar(pos: Vec3, car: VehicleState, boxes: readonly AABB[], open: OpenDoors) {
+  const axis = forward(car.yaw);
+  const { discs, halfWidth: hullRadius } = vehicleHull(car.kind);
   for (let pass = 0; pass < 6; pass++) {
     let hit = false;
     for (const shift of discs) {
@@ -126,6 +131,7 @@ function projectCar(pos: Vec3, yaw: number, boxes: readonly AABB[], open: OpenDo
 function safeRotation(car: VehicleState, turn: number, boxes: readonly AABB[], open: OpenDoors) {
   if (!turn || !boxes.length) return turn;
   const axis = forward(car.yaw + turn);
+  const { discs, halfWidth: hullRadius } = vehicleHull(car.kind);
   for (const shift of [discs[0], discs[2]]) {
     const center = offset(car.pos, axis, shift);
     if (distance(center, resolveCircleAABB(center, hullRadius, 1.55, boxes, open)) > 0.08) return 0;
@@ -140,24 +146,25 @@ export function driveVehicle(car: VehicleState, input: Controls, dt: number, box
   const throttle = clamp(input.forward, -1, 1);
   const speed = Math.abs(car.speed);
   const { top, boost, damageScale } = vehicleSpecs(car);
-  const tires = car.tuning.hasTires;
+  const bike = car.kind === 'motorcycle', tank = car.kind === 'tank';
+  const tires = car.tuning.hasTires || bike;
   car.boosting = boost > 0 && input.sprint && throttle > 0 && !input.handbrake && car.speed >= 0;
   car.drifting = input.handbrake && speed > 5 && Math.abs(input.right) > 0.1;
   const limit = top + (car.boosting ? boost : 0);
   const braking = throttle * car.speed < 0;
-  const accel = braking ? 26 : throttle < 0 ? 9 : 13 + (car.boosting ? 13 : 0);
+  const accel = braking ? 26 : throttle < 0 ? 9 : bike ? 21 : tank ? 6 : 13 + (car.boosting ? 13 : 0);
   car.speed += throttle * accel * dt;
   const drag = input.handbrake ? 20 : !throttle ? 5 : 0.8;
   car.speed = Math.sign(car.speed) * Math.max(0, Math.abs(car.speed) - drag * dt);
   car.speed = clamp(car.speed, -10, Math.max(limit, speed - dt * 10));
   const steer = clamp(input.right, -1, 1);
-  car.steerAngle += (steer * 0.56 - car.steerAngle) * (1 - Math.exp(-(tires ? 15 : 10) * dt));
+  car.steerAngle += (steer * (bike ? 0.87 : tank ? 0.31 : 0.56) - car.steerAngle) * (1 - Math.exp(-(tires ? 15 : 10) * dt));
   const turn = -car.steerAngle * clamp(car.speed / 4, -1, 1) * (tires ? 1.23 : 1) * (car.drifting ? 7.5 : 4.5) / (1 + speed * 0.035);
   const lateral = slip.get(car) ?? 0;
   slip.set(car, lateral * Math.exp(-(tires ? 6 : 4) * dt));
   const travel = (Math.abs(car.speed) + Math.abs(lateral)) * dt;
   const steps = Math.max(1, Math.ceil(travel / 0.22));
-  boxes = localSolids(boxes, car.pos.x, car.pos.z, travel + discs[2] + hullRadius + 0.5);
+  boxes = localSolids(boxes, car.pos.x, car.pos.z, travel + vehicleHull(car.kind).halfLength + 0.5);
   let damage = 0;
   for (let i = 0; i < steps; i++) {
     const previous = car.pos, previousYaw = car.yaw;
@@ -165,7 +172,7 @@ export function driveVehicle(car: VehicleState, input: Controls, dt: number, box
     const axis = forward(car.yaw - (car.drifting ? turn * (tires ? 0.065 : 0.16) : 0));
     const target = offset(offset(car.pos, axis, car.speed * dt / steps), right(car.yaw), lateral * dt / steps);
     ramGlass(car, target, boxes, open, onBreak);
-    const projected = projectCar(target, car.yaw, boxes, open);
+    const projected = projectCar(target, car, boxes, open);
     car.pos = projected;
     // A pedestrian pinned against a wall leaves no room for the chassis.
     if (onMove && !onMove(car)) {
@@ -185,6 +192,7 @@ export function driveVehicle(car: VehicleState, input: Controls, dt: number, box
     }
     car.speed *= 1 - 1.16 * inward * inward;
   }
+  if (bike) car.leanAngle = clamp(-car.steerAngle * Math.min(Math.abs(car.speed) / 12, 1) * 0.55, -0.52, 0.52);
   damage = Math.round(damage * damageScale);
   car.hp = Math.max(0, car.hp - damage * 2);
   return damage;
@@ -212,23 +220,25 @@ export function resolveVehicleCollisions(cars: readonly VehicleState[], boxes: r
     const start = car.pos;
     const steps = Math.max(1, Math.ceil(Math.abs(amount) / 0.22));
     for (let step = 0; step < steps; step++) {
-      car.pos = projectCar(offset(car.pos, normal, amount / steps), car.yaw, boxes, open);
+      car.pos = projectCar(offset(car.pos, normal, amount / steps), car, boxes, open);
     }
     return Math.abs(amount - (car.pos.x - start.x) * normal.x - (car.pos.z - start.z) * normal.z);
   };
   for (let pass = 0; pass < 3; pass++) {
-    for (const car of cars) car.pos = projectCar(car.pos, car.yaw, boxes, open);
+    for (const car of cars) car.pos = projectCar(car.pos, car, boxes, open);
     for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
       const a = cars[i], b = cars[j];
-      if (distance(a.pos, b.pos) > 4.46) continue;
+      const ha = vehicleHull(a.kind), hb = vehicleHull(b.kind);
+      if (distance(a.pos, b.pos) > ha.halfLength + hb.halfLength) continue;
+      const gap = ha.halfWidth + hb.halfWidth;
       const fa = forward(a.yaw), fb = forward(b.yaw);
       let depth = 0, nx = 0, nz = 0, armA = 0, armB = 0;
-      for (const u of discs) for (const v of discs) {
+      for (const u of ha.discs) for (const v of hb.discs) {
         const dx = b.pos.x + fb.x*v - a.pos.x - fa.x*u;
         const dz = b.pos.z + fb.z*v - a.pos.z - fa.z*u;
         const d = Math.hypot(dx, dz);
-        if (2.16 - d <= depth) continue;
-        depth = 2.16 - d;
+        if (gap - d <= depth) continue;
+        depth = gap - d;
         nx = d > 1e-6 ? dx/d : fa.x;
         nz = d > 1e-6 ? dz/d : fa.z;
         armA = u;

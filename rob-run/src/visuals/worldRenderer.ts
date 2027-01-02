@@ -765,6 +765,8 @@ class WorldRenderer implements IWorldRenderer {
   private readonly observer: ResizeObserver | null;
   private readonly lookAt = new THREE.Vector3();
   private readonly lightRight = new THREE.Vector3();
+  private readonly picker = new THREE.Raycaster();
+  private readonly pointer = new THREE.Vector2();
   private readonly lightUp = new THREE.Vector3();
   private readonly shadowCentre = new THREE.Vector3();
   private readonly tint = new THREE.Color();
@@ -1059,9 +1061,24 @@ class WorldRenderer implements IWorldRenderer {
     this.city.updateGlass(snapshot.brokenGlassIds);
     this.city.updateNodes(snapshot, t, title ? undefined : snapshot.player.pos);
     this.city.updateLive(snapshot, events, t, actorDt);
-    if (snapshot.currentMap === 'casino') this.city.updateCasino(snapshot.casino, snapshot.player.cash, t, actorDt);
+    if (snapshot.currentMap === 'casino') this.city.updateCasino(snapshot.casino, snapshot.player.pos, t, actorDt);
     this.entities.update(snapshot, events, t, actorDt, this.daylight.night);
     this.vfx.update(snapshot, events, this.entities.muzzle, t, actorDt, this.height * this.renderer.getPixelRatio(), !frozen);
+  }
+
+  /** Which medal box or credit-eject button of the pachislot rows lies under the cursor. */
+  pickCasinoObject(ndcX: number, ndcY: number): { kind: 'dolubako' | 'juggler_eject'; machineId: string } | null {
+    if (this.disposed || this.map !== 'casino') return null;
+    // Glints on the medals are points; the default reach of a metre would claim half the screen
+    this.picker.params.Points.threshold = 0.01;
+    this.picker.setFromCamera(this.pointer.set(ndcX, ndcY), this.camera);
+    for (const hit of this.picker.intersectObjects(this.city.pickRoots, true)) {
+      for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) {
+        const { pickKind, machineId } = o.userData;
+        if (pickKind && machineId) return { kind: pickKind, machineId };
+      }
+    }
+    return null;
   }
 
   /**

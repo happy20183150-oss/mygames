@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { CITY_LAYOUT } from '../world/cityLayout';
-import type { GameEvent, GameSnapshot, HeistNodeType, LootRarity, MapId, PlayerState, SmokeCloudState, Vec3 } from '../types/contracts';
+import type { GameEvent, GameSnapshot, LootRarity, MapId, PlayerState, SmokeCloudState, Vec3 } from '../types/contracts';
 import { CASINO_SPOTS, breakerMount } from './cityBuilder';
-import { clamp01, damp, glyphTexture } from './materials';
+import { clamp01, damp } from './materials';
 
 /* ------------------------------------------------------------------ */
 /* Point-sprite particles                                              */
@@ -368,6 +368,7 @@ interface Tracer {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
   life: number;
+  max: number;
 }
 
 interface Ring {
@@ -379,24 +380,18 @@ interface Ring {
   alpha: number;
 }
 
-type BeaconKey = 'fence' | 'casino' | 'gate';
-
-interface Beacon {
-  key: BeaconKey;
+/** A tank round on its way. The simulation resolves the hit at once; the eye gets a tenth of a second of flight. */
+interface Shell {
   mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
-  glyph: THREE.Sprite;
-  glyphMat: THREE.SpriteMaterial;
-  aspect: number;
-  opacity: number;
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  t: number;
+  /** Flight time; 0 while idle. */
+  span: number;
+  trail: number;
 }
 
-const BEACONS: Partial<Record<HeistNodeType, { key: BeaconKey; text: string; color: number; ink: string; radius: number }>> = {
-  fence: { key: 'fence', text: '$', color: 0x2fe07f, ink: '#d8ffe6', radius: 1.2 },
-  fence_premium: { key: 'fence', text: '$+', color: 0xffb52e, ink: '#fff0c4', radius: 1.2 },
-  enter_casino: { key: 'casino', text: 'CASINO', color: 0xff4fa8, ink: '#ffe6b0', radius: 2 },
-  extract_gate: { key: 'gate', text: 'HOME', color: 0xffffff, ink: '#ffffff', radius: 2.2 }
-};
+const SHELL_SPEED = 260;
 
 const GLASS_SEGMENTS = new Map(
   CITY_LAYOUT.enterableBuildings.flatMap((b) => b.walls).flatMap((w) => (w.glassId ? [[w.glassId, w] as const] : []))
@@ -427,7 +422,6 @@ export class VfxSystem {
   private natural = false;
   private readonly tracers: Tracer[] = [];
   private readonly rings: Ring[] = [];
-  private readonly beacons: Beacon[] = [];
   private readonly clouds = new SmokeVolume();
   private map: MapId | null = null;
   private sparkDebt = 0;
@@ -435,9 +429,15 @@ export class VfxSystem {
   private readonly flashLight = new THREE.PointLight(0xffc06a, 0, 14, 1.8);
   private readonly tracerGeo: THREE.BufferGeometry;
   private readonly ringGeo: THREE.BufferGeometry;
-  private readonly beaconGeo: THREE.BufferGeometry;
   private readonly drillPoint: Vec3;
   private flash = 0;
+  private readonly shells: Shell[] = [];
+  private readonly shellGeo: THREE.BufferGeometry;
+  private readonly shellMat: THREE.MeshBasicMaterial;
+  /** Lights the street for the moment a shell goes off. */
+  private readonly blastLight = new THREE.PointLight(0xff8a3a, 0, 46, 1.5);
+  private blast = 0;
+  private readonly soot: Array<Vec3 & { wait: number }> = [];
   private emitDebt = 0;
   private trailDebt = 0;
   private readonly a = new THREE.Vector3();
@@ -451,7 +451,7 @@ export class VfxSystem {
     const coin = new THREE.CylinderGeometry(0.5, 0.5, 0.012, 20);
     coin.rotateX(Math.PI / 2);
     this.coins = new FlakePool(420, coin, new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0.85, emissive: 0x8a5200, emissiveIntensity: 0.55 }));
-    this.root.add(this.coins.mesh, this.clouds.mesh, this.smoke.points, this.glow.points, this.shards.mesh, this.bills.mesh, this.flashLight);
+    this.root.add(this.coins.mesh, this.clouds.mesh, this.smoke.points, this.glow.points, this.shards.mesh, this.bills.mesh, this.flashLight, this.blastLight);
 
     this.tracerGeo = new THREE.CylinderGeometry(1, 0.35, 1, 6, 1, true);
     this.tracerGeo.translate(0, 0.5, 0);
@@ -459,7 +459,7 @@ export class VfxSystem {
       const mat = new THREE.MeshBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
       const mesh = new THREE.Mesh(this.tracerGeo, mat);
       mesh.visible = false;
-      this.tracers.push({ mesh, mat, life: 0 });
+      this.tracers.push({ mesh, mat, life: 0, max: 1 });
       this.root.add(mesh);
     }
     this.ringGeo = new THREE.RingGeometry(0.72, 1, 48);
@@ -471,70 +471,24 @@ export class VfxSystem {
       this.root.add(mesh);
     }
 
+    this.shellGeo = new THREE.CapsuleGeometry(0.09, 0.5, 4, 10);
+    this.shellMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, toneMapped: false });
+    for (let i = 0; i < 4; i++) {
+      const mesh = new THREE.Mesh(this.shellGeo, this.shellMat);
+      mesh.visible = false;
+      this.shells.push({ mesh, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, span: 0, trail: 0 });
+      this.root.add(mesh);
+    }
+
     const vd = CITY_LAYOUT.enterableBuildings.find((b) => b.vaultDoor)?.vaultDoor;
     this.drillPoint = vd
       ? { x: vd.center.x + 1.05, y: vd.center.y - 0.1, z: vd.center.z + vd.thickness * 0.4 + 0.16 }
       : { x: 0, y: 1.5, z: 0 };
-
-    // Navigation beacons
-    this.beaconGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1, true);
-    this.beaconGeo.translate(0, 0.5, 0);
-    for (const n of CITY_LAYOUT.heistNodes) {
-      const b = BEACONS[n.type];
-      if (!b) continue;
-      const roof = CITY_LAYOUT.enterableBuildings.find((e) => e.id === n.buildingId)?.height ?? 0;
-      this.addBeacon(b.key, n.pos, Math.max(roof + 0.6, n.type === 'extract_gate' ? 8.6 : n.type === 'enter_casino' ? 25 : 3.4), b.radius, b.color, b.text, b.ink);
-    }
-  }
-
-  private addBeacon(key: BeaconKey, pos: Vec3, y: number, radius: number, color: number, text: string, ink: string): void {
-    const mat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.NormalBlending,
-      uniforms: { uColor: { value: new THREE.Color(color) }, uOpacity: { value: 0 }, uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying float vFacing;
-        void main() {
-          vUv = uv;
-          vec3 n = normalize(normalMatrix * normal);
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vFacing = abs(dot(n, normalize(-mv.xyz)));
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uColor;
-        uniform float uOpacity, uTime;
-        varying vec2 vUv;
-        varying float vFacing;
-        void main() {
-          // MSAA can extrapolate uv past the rim; a negative base would put NaN into the HDR target
-          float fall = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.7);
-          float band = 0.82 + 0.18 * sin(vUv.y * 46.0 - uTime * 2.6);
-          gl_FragColor = vec4(uColor, uOpacity * fall * band * smoothstep(0.0, 0.75, vFacing));
-          #include <colorspace_fragment>
-        }`
-    });
-    const mesh = new THREE.Mesh(this.beaconGeo, mat);
-    mesh.position.set(pos.x, y, pos.z);
-    mesh.scale.set(radius, 62, radius);
-    mesh.renderOrder = 4;
-    const map = glyphTexture(text, ink, `#${new THREE.Color(color).getHexString()}`);
-    // Drawn over the skyline: this is a wayfinding mark, not an object in the street
-    const glyphMat = new THREE.SpriteMaterial({ map, transparent: true, opacity: 0, depthTest: false, depthWrite: false, fog: false, toneMapped: false });
-    const glyph = new THREE.Sprite(glyphMat);
-    glyph.position.set(pos.x, y + 9, pos.z);
-    glyph.renderOrder = 8;
-    const img = map.image as HTMLCanvasElement;
-    this.beacons.push({ key, mesh, mat, glyph, glyphMat, aspect: img.width / img.height, opacity: 0 });
-    this.root.add(mesh, glyph);
   }
 
   /* ---------------------------- bursts ---------------------------- */
 
-  private tracer(from: THREE.Vector3, to: Vec3, color: number, width = 0.022): void {
+  private tracer(from: THREE.Vector3, to: Vec3, color: number, width = 0.022, life = 0.075): void {
     const t = this.tracers.reduce((best, c) => (c.life < best.life ? c : best));
     this.b.set(to.x, to.y, to.z).sub(from);
     const len = this.b.length();
@@ -543,7 +497,7 @@ export class VfxSystem {
     t.mesh.quaternion.setFromUnitVectors(UP, this.b.divideScalar(len));
     t.mesh.scale.set(width, len, width);
     t.mat.color.setHex(color);
-    t.life = 0.075;
+    t.life = t.max = life;
     t.mesh.visible = true;
   }
 
@@ -556,6 +510,141 @@ export class VfxSystem {
     this.tracer(from, to, 0xfff0c8, 0.018);
     this.muzzleFlash(from, dir, false);
     this.spray(to, { x: -dir.x, y: 0.4, z: -dir.z }, 8, 5, [0xffd98a, 0xff7a3c], 0.05, 0.35);
+  }
+
+  /** Main gun: a star of flame out of the brake, smoke kicked off the road, and the round streaking away. */
+  private cannon(breech: Vec3, hit: Vec3): void {
+    const dir = this.b.set(hit.x - breech.x, hit.y - breech.y, hit.z - breech.z);
+    const len = dir.length() || 1;
+    dir.divideScalar(len);
+    // The shot is reported from the turret's centre; flame and smoke belong at the end of the barrel
+    const out = Math.min(4.3, len * 0.5);
+    const flat = Math.hypot(dir.x, dir.z) || 1;
+    const from = { x: breech.x + (dir.x / flat) * out, y: breech.y, z: breech.z + (dir.z / flat) * out };
+    const d = { x: dir.x, y: dir.y, z: dir.z };
+    const side = { x: -d.z, z: d.x };
+    this.glow.emit({ x: from.x, y: from.y, z: from.z, vx: 0, vy: 0, vz: 0, life: 0.13, size: 3.6, color: 0xffa040, alpha: 0.95 });
+    this.glow.emit({ x: from.x, y: from.y, z: from.z, vx: 0, vy: 0, vz: 0, life: 0.09, size: 1.7, color: 0xffffff });
+    for (let i = 0; i < 46; i++) {
+      // Two thirds straight ahead, the rest out of the muzzle brake's side ports
+      const port = i % 3 === 0 ? (i % 2 ? 1 : -1) : 0;
+      const s = rand(6, port ? 13 : 26);
+      this.glow.emit({
+        x: from.x, y: from.y, z: from.z,
+        vx: d.x * s * (port ? 0.3 : 1) + side.x * port * s + rand(-1.4, 1.4), vy: d.y * s + rand(-1, 1.8), vz: d.z * s * (port ? 0.3 : 1) + side.z * port * s + rand(-1.4, 1.4),
+        life: rand(0.07, 0.24), size: rand(0.16, 0.42), color: [0xffe2a0, 0xffa23c, 0xff6a1c][i % 3], drag: 5
+      });
+    }
+    for (let i = 0; i < 22; i++) {
+      const s = rand(1, 8);
+      this.smoke.emit({ x: from.x, y: from.y, z: from.z, vx: d.x * s + rand(-1, 1), vy: rand(0.1, 1.1), vz: d.z * s + rand(-1, 1), life: rand(0.7, 1.8), size: 0.5, grow: 2, color: i % 2 ? 0xbdb4a8 : 0x8b847b, alpha: 0.36, drag: 2.6 });
+    }
+    this.puff({ x: from.x, y: 0.25, z: from.z }, 14, 0xcdb795, 0.34, 4.2, 0.6, 1.3, 0.5);
+    this.flashLight.position.set(from.x + d.x * 2, from.y + 0.5, from.z + d.z * 2);
+    this.flash = 2.4;
+    this.a.set(from.x, from.y, from.z);
+    this.tracer(this.a, hit, 0xffb35a, 0.09, 0.16);
+    this.tracer(this.a, hit, 0xfff3d0, 0.035, 0.11);
+    const shell = this.shells.reduce((best, s) => (s.span === 0 ? s : best), this.shells[0]);
+    shell.from.set(from.x, from.y, from.z);
+    shell.to.set(hit.x, hit.y, hit.z);
+    shell.t = shell.trail = 0;
+    shell.span = Math.max(0.03, Math.min(0.28, len / SHELL_SPEED));
+    shell.mesh.quaternion.setFromUnitVectors(UP, this.b.set(d.x, d.y, d.z));
+    shell.mesh.visible = true;
+  }
+
+  private flyShells(dt: number): void {
+    for (const s of this.shells) {
+      if (s.span === 0) continue;
+      s.t += dt;
+      const k = Math.min(1, s.t / s.span);
+      s.mesh.position.lerpVectors(s.from, s.to, k);
+      for (; s.trail < k; s.trail += 0.06) {
+        this.a.lerpVectors(s.from, s.to, s.trail);
+        this.smoke.emit({ x: this.a.x, y: this.a.y, z: this.a.z, vx: rand(-0.3, 0.3), vy: rand(0, 0.5), vz: rand(-0.3, 0.3), life: rand(0.4, 0.9), size: 0.2, grow: 0.6, color: 0xd8d2c8, alpha: 0.3, drag: 1 });
+      }
+      if (k < 1) continue;
+      s.span = 0;
+      s.mesh.visible = false;
+      this.explosion(s.to);
+    }
+  }
+
+  /** Fireball, shock ring racing over the asphalt, flung masonry and a dark column that outlives it all. */
+  private explosion(p: Vec3): void {
+    const y = Math.max(0.4, p.y);
+    this.glow.emit({ x: p.x, y: y + 0.6, z: p.z, vx: 0, vy: 0, vz: 0, life: 0.16, size: 12, color: 0xffb060, alpha: 0.9 });
+    this.glow.emit({ x: p.x, y: y + 0.5, z: p.z, vx: 0, vy: 0, vz: 0, life: 0.1, size: 6, color: 0xffffff });
+    for (let i = 0; i < 110; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const up = rand(-0.1, 1);
+      const s = rand(1.5, 9.5);
+      const flat = Math.sqrt(Math.max(0, 1 - up * up));
+      this.glow.emit({ x: p.x + rand(-0.5, 0.5), y: y + rand(0, 0.7), z: p.z + rand(-0.5, 0.5), vx: Math.cos(a) * flat * s, vy: up * s + 1.4, vz: Math.sin(a) * flat * s, life: rand(0.25, 0.85), size: rand(0.5, 1.3), grow: 1.1, color: [0xffd070, 0xff8a24, 0xff5212, 0xc22c06][i % 4], alpha: 0.72, drag: 3.2 });
+    }
+    this.spray({ x: p.x, y: y + 0.3, z: p.z }, { x: 0, y: 1, z: 0 }, 90, 17, [0xffe2a0, 0xffa53c, 0xff6a1c], 0.13, 1.5, 1.5);
+    this.soot.push({ x: p.x, y, z: p.z, wait: 0.17 });
+    // Dust driven outwards along the ground, ring after ring
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2 + rand(-0.04, 0.04);
+      const s = rand(11, 17);
+      this.smoke.emit({ x: p.x + Math.cos(a) * 0.8, y: 0.3 + rand(0, 0.3), z: p.z + Math.sin(a) * 0.8, vx: Math.cos(a) * s, vy: rand(0.1, 0.9), vz: Math.sin(a) * s, life: rand(0.8, 1.7), size: 0.7, grow: 2.1, color: i % 2 ? 0xd6c19c : 0xb9a684, alpha: 0.42, drag: 2.7 });
+    }
+    for (let i = 0; i < 44; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(2, 9);
+      const w = rand(0.08, 0.34);
+      this.shards.emit({ x: p.x, y: y + 0.3, z: p.z }, Math.cos(a) * s, rand(4, 12), Math.sin(a) * s, w, w * rand(0.6, 1.5), [0x4b4540, 0x6f665c, 0x2e2a28][i % 3], rand(1.4, 2.8), 13, 0.25);
+    }
+    this.ring({ x: p.x, y: 0.16, z: p.z }, 0xffc890, 11, 0.5, true, 0.85);
+    this.ring({ x: p.x, y: 0.2, z: p.z }, 0xfff0d8, 7, 0.34, true, 0.7);
+    this.ring({ x: p.x, y: y + 0.9, z: p.z }, 0xff9a4a, 5.2, 0.3, true, 0.5);
+    this.blastLight.position.set(p.x, y + 1.8, p.z);
+    this.blast = 1;
+  }
+
+  /** The dark column rolls out of the fireball once the flash has burnt off. */
+  private billow(dt: number): void {
+    for (let n = this.soot.length - 1; n >= 0; n--) {
+      const p = this.soot[n];
+      p.wait -= dt;
+      if (p.wait > 0) continue;
+      this.soot.splice(n, 1);
+      for (let i = 0; i < 46; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = rand(0.6, 3.6);
+        this.smoke.emit({ x: p.x + Math.cos(a) * rand(0, 1), y: p.y + rand(0, 1.3), z: p.z + Math.sin(a) * rand(0, 1), vx: Math.cos(a) * s, vy: rand(1.4, 5.2), vz: Math.sin(a) * s, life: rand(1.6, 3.9), size: rand(0.8, 1.4), grow: rand(2, 3.8), color: [0x2c2825, 0x46403b, 0x6a5f55][i % 3], alpha: 0.5, drag: 1.5 });
+      }
+    }
+  }
+
+  /** Door gunner: a slim hot streak down from the sky and a spurt of grit where it lands. */
+  private aerialShot(from: Vec3, to: Vec3): void {
+    const len = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) || 1;
+    const dir = { x: (to.x - from.x) / len, y: (to.y - from.y) / len, z: (to.z - from.z) / len };
+    // Sill guns hang below the cabin the shot is reported from
+    this.a.set(from.x + dir.x * 1.5, from.y - 0.9 + dir.y * 0.4, from.z + dir.z * 1.5);
+    this.tracer(this.a, to, 0xff6a3a, 0.05, 0.11);
+    this.tracer(this.a, to, 0xfff2cc, 0.02, 0.085);
+    this.muzzleFlash(this.a, dir, false);
+    this.spray(to, { x: -dir.x * 0.4, y: 1, z: -dir.z * 0.4 }, 16, 6.5, [0xffe0a0, 0xffa53c, 0xffffff], 0.06, 0.4);
+    this.puff(to, 5, 0xcdb795, 0.4, 0.8, 0.2, 0.8, 1.2);
+  }
+
+  /** Somebody meets a bumper: dust, a pale shock and a few scattered belongings. */
+  private roadkill(p: Vec3): void {
+    const at = { x: p.x, y: Math.max(0.7, p.y + 0.7), z: p.z };
+    this.glow.emit({ x: at.x, y: at.y, z: at.z, vx: 0, vy: 0, vz: 0, life: 0.08, size: 1.5, color: 0xfff0d0, alpha: 0.7 });
+    this.spray(at, { x: 0, y: 0.7, z: 0 }, 20, 6, [0xfff4dc, 0xffd9a0, 0xffffff], 0.05, 0.35, 1.4);
+    this.puff({ x: p.x, y: 0.3, z: p.z }, 16, 0xd8c5a2, 0.44, 3.2, 0.4, 1.1, 0.9);
+    this.puff(at, 6, 0xefe6d6, 0.34, 1.6, 0.3, 0.6, 0.5);
+    for (let i = 0; i < 9; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(1, 3.8);
+      this.bills.emit(at, Math.cos(a) * s, rand(2, 5), Math.sin(a) * s, rand(0.08, 0.2), rand(0.06, 0.13), [0xf3efe4, 0x4c8fd6, 0xe8b24a][i % 3], rand(1.2, 2.2), 8, 0.6);
+    }
+    this.ring({ x: p.x, y: 0.13, z: p.z }, 0xfff0d8, 2.4, 0.26, true, 0.4);
   }
 
   private muzzleFlash(p: THREE.Vector3, dir: Vec3, suppressed: boolean): void {
@@ -629,8 +718,8 @@ export class VfxSystem {
       this.hopperDebt--;
       this.hopper--;
       const spill = Math.random() < 0.3;
-      this.coin({ x: c.x - 0.04, y: c.y + rand(-0.03, 0.03), z: c.z + rand(-0.15, 0.15) }, spill ? rand(0.8, 1.9) : rand(0.05, 0.2), rand(0.2, spill ? 1.9 : 0.7), rand(-0.45, 0.45), rand(1.4, 2.6), spill ? undefined : coinTray + rand(0, 0.05));
-      if (this.hopper % 3 === 0) this.glow.emit({ x: c.x + 0.05, y: c.y + rand(-0.12, 0.08), z: c.z + rand(-0.3, 0.3), vx: rand(0.1, 0.5), vy: rand(0.2, 0.9), vz: rand(-0.3, 0.3), life: rand(0.25, 0.6), size: rand(0.03, 0.07), color: 0xffe08a, drag: 1 });
+      this.coin({ x: c.x + rand(-0.15, 0.15), y: c.y + rand(-0.03, 0.03), z: c.z - 0.04 }, rand(-0.45, 0.45), rand(0.2, spill ? 1.9 : 0.7), spill ? rand(0.8, 1.9) : rand(0.05, 0.2), rand(1.4, 2.6), spill ? undefined : coinTray + rand(0, 0.05));
+      if (this.hopper % 3 === 0) this.glow.emit({ x: c.x + rand(-0.3, 0.3), y: c.y + rand(-0.12, 0.08), z: c.z + 0.05, vx: rand(-0.3, 0.3), vy: rand(0.2, 0.9), vz: rand(0.1, 0.5), life: rand(0.25, 0.6), size: rand(0.03, 0.07), color: 0xffe08a, drag: 1 });
     }
   }
 
@@ -638,7 +727,7 @@ export class VfxSystem {
   private casinoWin(e: Extract<GameEvent, { type: 'casino_result' }>, big: boolean): void {
     const slots = e.game === 'slots';
     const { coinChute, bjCards, wheel } = CASINO_SPOTS;
-    const p = slots ? { x: coinChute.x - 0.25, y: 2.5, z: coinChute.z } : e.game === 'blackjack' ? bjCards : { x: wheel.x, y: wheel.y + 0.3, z: wheel.z };
+    const p = slots ? { x: coinChute.x, y: 2.5, z: coinChute.z - 0.25 } : e.game === 'blackjack' ? bjCards : { x: wheel.x, y: wheel.y + 0.3, z: wheel.z };
     if (slots) this.hopper += big ? 170 : 34;
     const n = big ? 110 : slots ? 14 : 34;
     for (let i = 0; i < n; i++) {
@@ -874,6 +963,15 @@ export class VfxSystem {
         this.glow.emit({ x: e.pos.x, y: e.pos.y + 0.25, z: e.pos.z, vx: 0, vy: 0, vz: 0, life: 0.14, size: 1.1, color: 0xffe2b8, alpha: 0.7 });
         this.puff({ x: e.pos.x, y: e.pos.y + 0.2, z: e.pos.z }, 26, 0xe7e5e1, 0.42, 6, 0.6, 1.1, 0.9);
         break;
+      case 'tank_cannon':
+        this.cannon(e.from, e.explosionPos);
+        break;
+      case 'heli_fire':
+        this.aerialShot(e.from, e.to);
+        break;
+      case 'roadkill':
+        this.roadkill(e.pos);
+        break;
       case 'vehicle_door':
         this.puff({ x: e.pos.x, y: e.pos.y + 0.12, z: e.pos.z }, 4, 0xd9c6a4, 0.18, 0.6, 0.16, 0.7, 0.2);
         break;
@@ -897,6 +995,8 @@ export class VfxSystem {
     events.forEach((e, i) => {
       if (i >= arrival || e.type === 'extracted') this.handle(e, playerMuzzle, s.player);
     });
+    this.flyShells(dt);
+    this.billow(dt);
     this.clouds.update(s.smokeClouds, s.camera.pos, t);
     const scale = viewportHeight / (2 * Math.tan((s.camera.fov * Math.PI) / 360));
     this.glow.material.uniforms.uScale.value = scale;
@@ -913,7 +1013,7 @@ export class VfxSystem {
     for (const tr of this.tracers) {
       if (tr.life <= 0) continue;
       tr.life -= dt;
-      tr.mat.opacity = clamp01(tr.life / 0.075);
+      tr.mat.opacity = clamp01(tr.life / tr.max);
       tr.mesh.visible = tr.life > 0;
     }
     for (const r of this.rings) {
@@ -926,36 +1026,8 @@ export class VfxSystem {
     }
     this.flash = damp(this.flash, 0, 34, dt);
     this.flashLight.intensity = this.flash > 0.02 ? this.flash * 34 : 0;
-
-    this.updateBeacons(s, t, dt);
-  }
-
-  private updateBeacons(s: GameSnapshot, t: number, dt: number): void {
-    const p = s.player;
-    const urgent: Record<BeaconKey, boolean> = {
-      fence: p.lootBag.length > 0,
-      casino: false,
-      gate: p.lootBag.length === 0 && ((p.cash > 0 && s.stats.itemsFenced > 0) || s.time.hoursUntilRaid < 3)
-    };
-    const city = s.currentMap === 'city';
-    const indoors = p.activeBuildingId !== null && s.phase !== 'title';
-    for (const b of this.beacons) {
-      const d = Math.hypot(b.mesh.position.x - s.camera.pos.x, b.mesh.position.z - s.camera.pos.z);
-      const hot = urgent[b.key];
-      let want = hot ? 0.44 : 0.22;
-      if (s.phase === 'title') want = 0.16;
-      if (!city) want = 0;
-      b.opacity = city ? damp(b.opacity, want * clamp01((d - 8) / 20), 4, dt) : 0;
-      b.mat.uniforms.uOpacity.value = b.opacity;
-      b.mat.uniforms.uTime.value = t;
-      b.mesh.visible = b.opacity > 0.004;
-      // Glyph keeps a readable screen size, floating higher the further away it is
-      const size = THREE.MathUtils.clamp(d * 0.055, 1.5, 10) * (b.key === 'fence' ? 1 : 1.7) * (hot ? 1.15 + Math.sin(t * 3.2) * 0.06 : 0.85);
-      b.glyph.scale.set(size * b.aspect, size, 1);
-      b.glyph.position.y = b.mesh.position.y + 2.5 + size * 0.6 + d * 0.06;
-      b.glyphMat.opacity = indoors ? 0 : clamp01(b.opacity * (hot ? 2.3 : 2.9));
-      b.glyph.visible = b.mesh.visible && b.glyphMat.opacity > 0.02;
-    }
+    this.blast = damp(this.blast, 0, 7, dt);
+    this.blastLight.intensity = this.blast > 0.01 ? this.blast * 900 : 0;
   }
 
   private clear(): void {
@@ -969,7 +1041,11 @@ export class VfxSystem {
       o.life = 0;
       o.mesh.visible = false;
     }
-    this.flash = 0;
+    for (const s of this.shells) {
+      s.span = 0;
+      s.mesh.visible = false;
+    }
+    this.flash = this.blast = 0;
     this.emitDebt = 0;
   }
 
@@ -1008,9 +1084,11 @@ export class VfxSystem {
       const fz = -Math.cos(v.yaw);
       const rx = Math.cos(v.yaw);
       const rz = -Math.sin(v.yaw);
-      for (const side of [-1, 1]) {
-        if (v.drifting) {
-          const p = { x: v.pos.x - fx * 1.4 + rx * side * 0.85, y: 0.15, z: v.pos.z - fz * 1.4 + rz * side * 0.85 };
+      const bike = v.kind === 'motorcycle';
+      const [axle, track] = bike ? [0.7, 0] : v.kind === 'tank' ? [2.5, 1.5] : [1.4, 0.85];
+      for (const side of bike ? [1] : [-1, 1]) {
+        if (v.drifting || (v.kind === 'tank' && Math.abs(v.speed) > 2 && Math.random() < 0.25)) {
+          const p = { x: v.pos.x - fx * axle + rx * side * track, y: 0.15, z: v.pos.z - fz * axle + rz * side * track };
           this.puff(p, 1, 0xe9e2d6, 0.32, 0.8, 0.5, 1.2, 0.7);
         }
         if (v.boosting) {
@@ -1022,7 +1100,7 @@ export class VfxSystem {
       }
       // Damaged engines smoke
       if (v.hp < v.maxHp * 0.4 && Math.random() < 0.4) {
-        this.puff({ x: v.pos.x + fx * 1.6, y: 1, z: v.pos.z + fz * 1.6 }, 1, 0x4a4643, 0.4, 0.3, 0.3, 1.6, 1.3);
+        this.puff({ x: v.pos.x + fx * (bike ? 0.1 : 1.6), y: v.kind === 'tank' ? 1.7 : bike ? 0.7 : 1, z: v.pos.z + fz * (bike ? 0.1 : 1.6) }, 1, 0x4a4643, 0.4, 0.3, 0.3, 1.6, 1.3);
       }
     }
   }
@@ -1035,15 +1113,11 @@ export class VfxSystem {
     this.coins.dispose();
     this.tracers.forEach((t) => t.mat.dispose());
     this.rings.forEach((r) => r.mat.dispose());
-    this.beacons.forEach((b) => {
-      b.mat.dispose();
-      b.glyphMat.map?.dispose();
-      b.glyphMat.dispose();
-    });
     this.clouds.dispose();
+    this.shellGeo.dispose();
+    this.shellMat.dispose();
     this.tracerGeo.dispose();
     this.ringGeo.dispose();
-    this.beaconGeo.dispose();
     this.root.clear();
   }
 }

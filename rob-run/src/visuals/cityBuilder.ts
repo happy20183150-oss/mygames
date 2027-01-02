@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT } from '../world/cityLayout';
+import { CASINO_LAYOUT, CITY_LAYOUT, HOME_BARRICADE_SPEC, HOME_LAYOUT, JUGGLER_MACHINE_SPECS } from '../world/cityLayout';
 import {
   EUROPEAN_ROULETTE_WHEEL,
   JUGGLER_REEL_STOPS,
   SLOT_DRUM_STOPS,
-  type JugglerState,
   type BackDoorSpec,
+  type BaccaratState,
   type CasinoState,
   type DecorativeBuildingSpec,
   type EnterableBuildingId,
@@ -19,19 +19,24 @@ import {
   type HeistNodeState,
   type HeistNodeType,
   type InteriorPropSpec,
+  type JugglerMachineSpec,
+  type JugglerMachineState,
   type MapId,
   type PlayerState,
   type PlayingCard,
+  type PokerState,
   type RouletteBetType,
   type Vec3,
   type WallSegment
 } from '../types/contracts';
 import {
+  BACCARAT_FELT,
   BJ_FELT,
   ContactShade,
   DRINK,
   GeometryBatch,
   MaterialLibrary,
+  POKER_FELT,
   PartBuilder,
   RED_NUMBERS,
   REEL_NAMES,
@@ -52,6 +57,7 @@ import {
   surfaceGeometry,
   type Rng,
   type GoodsSheet,
+  type JugglerTile,
   type SignStyle,
   type SurfaceKind
 } from './materials';
@@ -491,13 +497,15 @@ const FRAME_COLOR: Partial<Record<EnterableBuildingId, number>> = {
   laundromat: 0xeefbff,
   shell_office: 0x11161d,
   casino_hall: 0xc9983a,
-  art_gallery: 0x23262c
+  art_gallery: 0x23262c,
+  girls_bar: 0x1a0d16
 };
 const GLASS_TINT: Partial<Record<EnterableBuildingId, [number, number]>> = {
   jewelry_store: [0xf5dfb2, 0.22],
   casino_hall: [0xffd9a0, 0.2],
   laundromat: [0x9defff, 0.24],
-  shell_office: [0x1c3340, 0.6]
+  shell_office: [0x1c3340, 0.6],
+  girls_bar: [0xffb08a, 0.2]
 };
 
 /** Cladding other than the default sun-bleached stucco. */
@@ -699,10 +707,12 @@ function buildWall(lib: MaterialLibrary, batch: GeometryBatch, b: EnterableBuild
     wallBox(batch, wallMat, f, f.start, f.end, 0, w.height, t);
   } else {
     const tall = w.height > 6;
-    const sill = tall ? 1.5 : 1.25;
-    const head = tall ? 5.0 : 2.95;
-    const winW = tall ? 1.7 : 1.9;
-    const n = Math.max(1, Math.floor((len - 1.4) / (tall ? 4.2 : 3.6)));
+    // The lounge shows itself off through shop-sized panes
+    const shop = b.id === 'girls_bar';
+    const sill = shop ? 0.7 : tall ? 1.5 : 1.25;
+    const head = tall ? 5.0 : shop ? 3.3 : 2.95;
+    const winW = shop ? 3.1 : tall ? 1.7 : 1.9;
+    const n = Math.max(1, Math.floor((len - 1.4) / (shop ? 4.4 : tall ? 4.2 : 3.6)));
     const pitch = len / n;
     wallBox(batch, wallMat, f, f.start, f.end, 0, sill, t);
     wallBox(batch, wallMat, f, f.start, f.end, head, w.height, t);
@@ -744,10 +754,12 @@ const ENTERABLE_SIGNS: Record<EnterableBuildingId, Omit<SignStyle, 'width' | 'he
   bank: { background: '#e9dfc8', color: '#6b4a12', border: '#a97b20', font: 'serif', emissive: 0.3 },
   casino_hall: { background: '#2a0a14', color: '#ffe9b0', glow: '#ffae2a', border: '#ffd06a', font: 'serif', emissive: 1.4 },
   laundromat: { background: '#063844', color: '#c8fbff', glow: '#12dcff', border: '#22e6ff', emissive: 1.25 },
-  shell_office: { background: '#0c1218', color: '#d5fff0', glow: '#10b981', border: '#1f6f57', emissive: 0.75 }
+  shell_office: { background: '#0c1218', color: '#d5fff0', glow: '#10b981', border: '#1f6f57', emissive: 0.75 },
+  girls_bar: { background: '#16060f', color: '#ffe6f0', glow: '#ff3f8e', border: '#ffb25a', font: 'script', emissive: 1.35 }
 };
 
-type LightAnchor = { x: number; y: number; z: number; color: number; power: number };
+/** `garage` marks lamps that only exist from that garage level on. */
+type LightAnchor = { x: number; y: number; z: number; color: number; power: number; garage?: number };
 
 /** How the safehouse is lit at each tier: a bare bulb, clean recessed spots, amber coves. */
 const HOME_LIGHTING: Array<{ power: number; tint: number }> = [
@@ -762,13 +774,21 @@ const LIGHT_ANCHORS: Record<MapId, LightAnchor[]> = {
     { x: -6.4, y: 3.5, z: -3.2, color: 0xffcf96, power: 34 },
     { x: -10, y: 2.4, z: -5.6, color: 0x9dffc8, power: 5 },
     { x: 8, y: 3.7, z: -3.4, color: 0xfff1d6, power: 40 },
-    { x: 11.4, y: 2.6, z: -6.5, color: 0xffd9a0, power: 14 }
+    { x: 11.4, y: 2.6, z: -6.5, color: 0xffd9a0, power: 14 },
+    { x: 18.3, y: 3.6, z: -3, color: 0xfff1da, power: 40, garage: 1 },
+    { x: 27, y: 3.5, z: -3, color: 0xfff0dc, power: 40, garage: 2 }
   ],
   casino: [
-    { x: 0, y: 4.9, z: 5, color: 0xffd08a, power: 60 },
-    { x: -11, y: 4.4, z: -2, color: 0xff9ac8, power: 34 },
-    { x: 11, y: 4.4, z: -2, color: 0xffd9a0, power: 44 },
-    { x: 0, y: 4.4, z: -9.4, color: 0xffc27a, power: 44 }
+    { x: 0, y: 4.9, z: 13, color: 0xffd08a, power: 50 },
+    { x: 0, y: 4.6, z: 2.6, color: 0xffd9a0, power: 44 },
+    { x: 0, y: 4.4, z: -9.6, color: 0xffc27a, power: 44 },
+    { x: -11, y: 4.2, z: -14, color: 0xff9ac8, power: 34 },
+    { x: -17.6, y: 4.2, z: -10, color: 0xffd9b0, power: 30 },
+    { x: -17.6, y: 4.2, z: 0.5, color: 0xffd9b0, power: 30 },
+    { x: -17.6, y: 4.2, z: 11, color: 0xffd9b0, power: 30 },
+    { x: 16.4, y: 4.4, z: -7.6, color: 0xffd9a0, power: 42 },
+    { x: 20.6, y: 4.2, z: 4.4, color: 0xffcf8a, power: 34 },
+    { x: 21.4, y: 4.2, z: 12, color: 0xfff0d8, power: 26 }
   ],
   city: [
     { x: -103.5, y: 3.9, z: 54, color: 0xf2f6ff, power: 36 },
@@ -789,7 +809,11 @@ const LIGHT_ANCHORS: Record<MapId, LightAnchor[]> = {
     { x: -20, y: 3.8, z: -40, color: 0xc9f6ff, power: 30 },
     { x: -20, y: 3.8, z: -32, color: 0xe6fbff, power: 26 },
     { x: 172, y: 4.0, z: 53, color: 0xd6fff0, power: 34 },
-    { x: 18, y: 2.7, z: 73.6, color: 0xffb765, power: 12 }
+    { x: 18, y: 2.7, z: 73.6, color: 0xffb765, power: 12 },
+    { x: -96.6, y: 2.9, z: 87.2, color: 0xffc294, power: 24 },
+    { x: -89.4, y: 2.9, z: 87.2, color: 0xffc294, power: 24 },
+    { x: -104, y: 3.3, z: 85.5, color: 0xff6a98, power: 30 },
+    { x: -82, y: 3.3, z: 86.5, color: 0xe06aff, power: 26 }
   ]
 };
 
@@ -1381,10 +1405,9 @@ function buildNightstand(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
     const top = 0.62;
     // Alarm clock
     parts.add(new RoundedBoxGeometry(0.21, 0.088, 0.085, 3, 0.016), 0x17191c, 0.02, top + 0.044, 0.15, { ry: -0.2 });
-    const led = lib.ledReadout('alarm-clock', 320, 112);
-    led.show([['02', 0.08], ['47', 0.56]]);
+    const led = lib.ledPrint('alarm-clock', 320, 112, [['02', 0.08], ['47', 0.56]]);
     batch.at(0.02, top + 0.045, 0.15, -0.2, () => {
-      batch.add(led.mat, new THREE.PlaneGeometry(0.17, 0.0595), 0, 0, 0.0432, { keepUv: true, cast: false });
+      batch.add(led, new THREE.PlaneGeometry(0.17, 0.0595), 0, 0, 0.0432, { keepUv: true, cast: false });
       for (const k of [-1, 1]) batch.box(lib.emissive(0xff2a1c, 1.5), 0.0015, k * 0.0105, 0.0436, 0.004, 0.005, 0.001, { cast: false });
     });
     // Water glass
@@ -1615,7 +1638,7 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
       break;
     }
     case 'juggler_bank':
-      buildJugglerBank(lib, batch, parts);
+      buildJugglerIsland(lib, batch, parts, p);
       break;
     case 'bed': {
       // Headboard against the south wall
@@ -1748,8 +1771,28 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
     case 'roulette_table':
       buildRouletteTable(lib, batch, parts, p);
       break;
+    case 'poker_table':
+    case 'baccarat_table':
+      buildCardTable(lib, batch, parts, p);
+      break;
+    case 'prize_exchange':
+      buildPrizeExchange(lib, batch, parts, p);
+      break;
+    case 'settlement_machine':
+      buildSettlementKiosk(lib, batch, parts, p);
+      break;
+    case 'bottle_shelf':
+      buildBottleShelf(lib, batch, parts, p);
+      break;
+    case 'bar_booth':
+      buildBooth(lib, batch, parts, p, x < (b.bounds.minX + b.bounds.maxX) / 2 ? 0 : Math.PI);
+      break;
+    case 'neon_stage':
+      buildNeonStage(lib, batch, parts, p);
+      break;
     case 'bar_counter':
-      buildBar(lib, batch, parts, x, bottom, z, sx, sy, sz, 0, 2.05);
+      if (b.id === 'girls_bar') buildVelvetBar(lib, batch, parts, p);
+      else buildBar(lib, batch, parts, x, bottom, z, sx, sy, sz, 0, 2.05);
       break;
   }
 }
@@ -1913,10 +1956,10 @@ function buildCinemaMarquee(lib: MaterialLibrary, batch: GeometryBatch, b: Decor
   });
 }
 
-/** Row of cabinets back to back; each has a lit belly, reels, a candle and a pull arm. */
+/** One row of cabinets against the north wall; each has a lit belly, reels, a candle and a pull arm. */
 function buildSlotBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
   const { x, z } = p.pos;
-  const { x: depth, y: tall, z: len } = p.size;
+  const { x: len, y: tall, z: depth } = p.size;
   const bottom = p.pos.y - tall / 2;
   const themes: Array<[string, string, string]> = [['#ff2f7a', '7 7 7', 'LUCKY 7'], ['#22c8ff', '★ 7 ★', 'BAY WAVE'], ['#ffae2a', '7 ♣ 7', 'GOLD PALM'], ['#9a5aff', '♦ ♦ 7', 'NIGHT RUN']];
   const screens = themes.map(([tone, reels, title], i) =>
@@ -1944,14 +1987,14 @@ function buildSlotBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
   );
   const n = 7;
   const pitch = len / n;
-  parts.box(p.color, x, bottom + tall / 2, z, 0.3, tall, len);
-  for (const side of [-1, 1]) for (let i = 0; i < n; i++) {
-    // The middle place on the player's side belongs to the live `SlotRig`
-    if (side > 0 && i === 3) continue;
-    const theme = (i + (side > 0 ? 0 : 2)) % 4;
+  parts.box(p.color, x, bottom + tall / 2, z - 0.15, len, tall, 0.3);
+  for (let i = 0; i < n; i++) {
+    // The middle place belongs to the live `SlotRig`
+    if (i === 3) continue;
+    const theme = i % 4;
     const tone = [0xff2f7a, 0x22c8ff, 0xffae2a, 0x9a5aff][theme];
     // Local +Z is the player's side
-    fixture(batch, parts, x, bottom, z + (i - (n - 1) / 2) * pitch, side * (Math.PI / 2), () => {
+    fixture(batch, parts, x + (i - (n - 1) / 2) * pitch, bottom, z, 0, () => {
       const w = pitch - 0.16;
       const front = depth / 2;
       parts.box(0x1c1420, 0, 0.36, front * 0.5, w, 0.72, front);
@@ -1966,7 +2009,7 @@ function buildSlotBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
       for (let k = 0; k < 4; k++) batch.cyl(lib.emissive([0xff4050, 0xffd84a, 0x3fe08a, 0x36c6ff][k], 1.6), -0.3 + k * 0.2, 0.905, front - 0.14, 0.045, 0.05, 0.03, 10, { rx: 0.25, cast: false });
       batch.cyl(neon, 0, tall + 0.16, front * 0.4, 0.07, 0.09, 0.26, 12, { cast: false });
       // Its neighbour gives up a lever so the hero's arm can swing
-      if (side < 0 || i !== 4) {
+      if (i !== 2) {
         parts.cyl(0xc9d2d8, w / 2 + 0.03, 1.1, front * 0.5, 0.018, 0.018, 0.42, 8);
         parts.sphere(0xd32f3a, w / 2 + 0.03, 1.34, front * 0.5, 0.05);
       }
@@ -2079,14 +2122,14 @@ const smooth = (a: number, b: number, v: number): number => {
   return k * k * (3 - 2 * k);
 };
 
-/** Slot cabinet frame: +Z looks at the player (world east), +X is world north. */
-const SLOT = { x: -13.5, z: -2, yaw: Math.PI / 2 } as const;
+/** Slot cabinet frame: +Z looks at the player (world south), +X is world east. */
+const SLOT = { x: -11, z: -17.5, yaw: 0 } as const;
 const DRUM = { r: 0.36, w: 0.3, pitch: 0.325, y: 1.42, z: 0.42 } as const;
-/** Lever on the cabinet's south flank, the side the camera looks past the player's shoulder at. */
+/** Lever on the cabinet's west flank, the side the camera looks past the player's shoulder at. */
 const LEVER = { x: -0.7, y: 1.02, z: 0.84, len: 0.58, rest: -0.05, swing: 1.3 } as const;
-const BJ = { x: 0, y: 1, z: -6.5 } as const;
+const BJ = { x: 0, y: 1, z: -11 } as const;
 /** Mouth of the card shoe, on the dealer's right hand side (world west). */
-const SHOE = { x: -1.1, y: 1.17, z: -7.2 } as const;
+const SHOE = { x: -1.1, y: 1.17, z: -11.7 } as const;
 const CARD = { w: 0.3, h: 0.425, t: 0.006 } as const;
 const CARD_TILT = 0.42;
 /** Where each hand's first card lies, table space. */
@@ -2094,39 +2137,52 @@ const HANDS = { player: { x: -0.42, z: 0.28 }, dealer: { x: -0.42, z: -0.7 } } a
 const CARD_GAP = 0.25;
 const MAX_HAND = 12;
 /** Hub of the roulette wheel. The whole bowl leans a little towards the player. */
-const WHEEL = { x: 12.35, y: 1.3, z: -3.55, tilt: 0.28 } as const;
+const WHEEL = { x: 19.35, y: 1.3, z: -9.55, tilt: 0.28 } as const;
 /** World radius of the ball track, i.e. `rouletteBallRadius === 1`. */
 const BALL_TRACK = 0.965;
 const BALL_R = 0.036;
-const FELT = { x: 12.35, y: 1.012, z: -0.55 } as const;
+const FELT = { x: 19.35, y: 1.012, z: -6.55 } as const;
 
 /** What the HUD is about to stake while nothing is spinning; the chips on the felt follow it. */
 export const rouletteStake: { zone: RouletteBetType; bet: number } = { zone: 'red', bet: 100 };
 
-/** Pachislot frame, same handedness as `SLOT`: +Z looks at the player, -X is the player's left. */
-const JUGGLER = { x: -13.5, z: 7.2, yaw: Math.PI / 2, pitch: 1.2 } as const;
+/** Pachislot frame: +Z looks at the player (world +X), -X is the player's left (world +Z). */
+const JUGGLER_YAW = Math.PI / 2;
 /** Reel cells are printed 2.56 : 1, so width, radius and the three-row window follow from one another. */
-const JUGGLER_DRUM = { r: 0.366, w: 0.28, pitch: 0.292, y: 1.42, z: 0.352, window: 0.159 } as const;
-const JUGGLER_LEVER = { x: -0.36, y: 0.85, z: 0.915, len: 0.15, rest: -0.16, swing: 0.95 } as const;
-const JUGGLER_STOP = { pitch: 0.15, y: 0.85, z: 0.925, travel: 0.018 } as const;
-const JUGGLER_LAMP = { x: -0.355, y: 1.128, size: 0.236, z: 0.784 } as const;
+const JUGGLER_DRUM = { r: 0.303, w: 0.232, pitch: 0.242, y: 1.351, z: 0.4, window: 0.132 } as const;
+const JUGGLER_LEVER = { x: -0.285, y: 0.975, z: 0.935, len: 0.125, rest: -0.16, swing: 0.95 } as const;
+const JUGGLER_STOP = { pitch: 0.135, y: 0.975, z: 0.942, travel: 0.016 } as const;
+const JUGGLER_EJECT = { x: -0.43, y: 0.975, z: 0.944 } as const;
+const JUGGLER_LAMP = { x: -0.43, y: 1.148, size: 0.142, z: 0.75 } as const;
+/** Medal slot on the ledge, right of the glass. */
+const JUGGLER_INLET = { x: 0.37, y: 1.1, z: 0.845 } as const;
+const JUGGLER_TRAY = { y: 0.165, z: 0.875, w: 0.6, d: 0.16, h: 0.1 } as const;
+const DOLUBAKO = { y: 1.797, z: 0.56, w: 0.62, h: 0.108, d: 0.34 } as const;
+const DATA_LAMP = { y: 2.066, z: 0.7, w: 0.9, h: 0.29 } as const;
+/** Player's stool, a hand's width left of centre: the view past the right shoulder keeps the whole glass. */
+export const JUGGLER_SEAT = { x: -0.24, z: 1.46, h: 0.47 } as const;
 
-/** World position of the start lever's ball for a pull of 0..1. */
-export function jugglerLeverKnob(pull: number, out: THREE.Vector3): THREE.Vector3 {
+const fromJuggler = (at: Vec3, x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 => out.set(at.x + z, y, at.z - x);
+
+/** World position of the start lever's ball on the machine at `at`, for a pull of 0..1. */
+export function jugglerLeverKnob(at: Vec3, pull: number, out: THREE.Vector3): THREE.Vector3 {
   const a = JUGGLER_LEVER.rest + pull * JUGGLER_LEVER.swing;
-  const z = JUGGLER_LEVER.z + Math.cos(a) * JUGGLER_LEVER.len;
-  return out.set(JUGGLER.x + z, JUGGLER_LEVER.y - Math.sin(a) * JUGGLER_LEVER.len, JUGGLER.z - JUGGLER_LEVER.x);
+  return fromJuggler(at, JUGGLER_LEVER.x, JUGGLER_LEVER.y - Math.sin(a) * JUGGLER_LEVER.len, JUGGLER_LEVER.z + Math.cos(a) * JUGGLER_LEVER.len, out);
 }
 
 /** World position of stop button `i` (0 left, 1 centre, 2 right); `press` is its depth 0..1. */
-export function jugglerStopButton(i: number, press: number, out: THREE.Vector3): THREE.Vector3 {
-  return out.set(JUGGLER.x + JUGGLER_STOP.z + 0.03 - press * JUGGLER_STOP.travel, JUGGLER_STOP.y, JUGGLER.z - (i - 1) * JUGGLER_STOP.pitch);
+export function jugglerStopButton(at: Vec3, i: number, press: number, out: THREE.Vector3): THREE.Vector3 {
+  return fromJuggler(at, (i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, JUGGLER_STOP.z + 0.03 - press * JUGGLER_STOP.travel, out);
 }
+
+/** Where a medal goes in, and the red credit-eject button. */
+export const jugglerInlet = (at: Vec3, out: THREE.Vector3): THREE.Vector3 => fromJuggler(at, JUGGLER_INLET.x, JUGGLER_INLET.y + 0.03, JUGGLER_INLET.z, out);
+export const jugglerEjectButton = (at: Vec3, out: THREE.Vector3): THREE.Vector3 => fromJuggler(at, JUGGLER_EJECT.x, JUGGLER_EJECT.y, JUGGLER_EJECT.z + 0.03, out);
 
 /** World position of the lever's knob, for the hand that pulls it. */
 export function slotLeverKnob(pull: number, out: THREE.Vector3): THREE.Vector3 {
   const a = LEVER.rest + pull * LEVER.swing;
-  return out.set(SLOT.x + LEVER.z + Math.sin(a) * LEVER.len, LEVER.y + Math.cos(a) * LEVER.len, SLOT.z - LEVER.x);
+  return out.set(SLOT.x + LEVER.x, LEVER.y + Math.cos(a) * LEVER.len, SLOT.z + LEVER.z + Math.sin(a) * LEVER.len);
 }
 
 export function rouletteChipSpot(zone: RouletteBetType, out: THREE.Vector3): THREE.Vector3 {
@@ -2139,7 +2195,7 @@ export function rouletteChipSpot(zone: RouletteBetType, out: THREE.Vector3): THR
 
 /** Spots other layers aim at: hands, coins and sparkle. */
 export const CASINO_SPOTS = {
-  coinChute: { x: SLOT.x + 0.93, y: 0.74, z: SLOT.z },
+  coinChute: { x: SLOT.x, y: 0.74, z: SLOT.z + 0.93 },
   coinTray: 0.56,
   shoe: SHOE,
   bjBet: { x: BJ.x + BJ_FELT.bet.x, y: BJ.y + 0.12, z: BJ.z + BJ_FELT.bet.z },
@@ -2438,206 +2494,480 @@ function cabinetLabel(lib: MaterialLibrary, batch: GeometryBatch, text: string, 
   batch.add(mat, new THREE.PlaneGeometry(w, h), x, y, z, { rx, keepUv: true, cast: false });
 }
 
-/** Everything on a pachislot that never moves, in its own frame. The live cabinet adds reels, lever, buttons and lamps. */
-function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch, tone: number, molding: THREE.Material): void {
-  const red = lib.lacquer(tone);
-  const black = lib.flat(0x0c0809, 0.28, 0.2);
+/** One shared gold for every medal in the parlour; `shimmerMedals` keeps it alive. */
+const MEDAL = { mat: null as THREE.MeshStandardMaterial | null, glint: null as THREE.PointsMaterial | null, ring: null as THREE.MeshBasicMaterial | null };
+
+function medalMaterials(lib: MaterialLibrary): { mat: THREE.MeshStandardMaterial; glint: THREE.PointsMaterial; ring: THREE.MeshBasicMaterial } {
+  const mat = lib.material('juggler-medals', () => {
+    const m = lib.plate(0xffc640, 0.42).clone();
+    m.color.setHex(0xf0a820);
+    m.emissive.setHex(0xa86400);
+    m.emissiveIntensity = 0.5;
+    return m;
+  });
+  const glint = lib.material('juggler-glint', () => new THREE.PointsMaterial({ color: 0xfff0b8, map: lib.softGlow(), size: 0.07, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+  const ring = lib.material('juggler-box-ring', () => new THREE.MeshBasicMaterial({ color: 0xffd45a, transparent: true, opacity: 0.6, depthWrite: false, toneMapped: false }));
+  return Object.assign(MEDAL, { mat, glint, ring });
+}
+
+/** Medals seen edge-on and face-on through the side of a box. One texture height is a full box. */
+function medalWall(lib: MaterialLibrary): THREE.MeshStandardMaterial {
+  return lib.canvas('juggler-medal-wall', 1024, 192, (ctx, w, h) => {
+    ctx.fillStyle = '#4a2600';
+    ctx.fillRect(0, 0, w, h);
+    const rnd = createRng(77);
+    for (let y = h + 20; y > -30; y -= 15) for (let x = -20 + rnd() * 20; x < w + 30; x += 34 + rnd() * 12) {
+      ctx.save();
+      ctx.translate(x, y + rnd() * 8);
+      ctx.rotate((rnd() - 0.5) * 1.1);
+      ctx.scale(1, 0.3 + rnd() * 0.7);
+      const g = ctx.createLinearGradient(-20, -24, 18, 24);
+      g.addColorStop(0, '#ffdf50');
+      g.addColorStop(0.4, '#f2a008');
+      g.addColorStop(1, '#7a4200');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, TAU);
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#6e4206';
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255, 214, 70, 0.8)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }, 0.3);
+}
+
+function shimmerMedals(t: number): void {
+  if (MEDAL.mat) MEDAL.mat.emissiveIntensity = 0.5 + 0.2 * Math.sin(t * 2.6);
+  if (MEDAL.glint) {
+    const beat = Math.max(0, Math.sin(t * 3.1));
+    MEDAL.glint.opacity = 0.25 + 0.75 * beat * beat;
+    MEDAL.glint.size = 0.045 + 0.04 * beat;
+  }
+  if (MEDAL.ring) MEDAL.ring.opacity = 0.42 + 0.24 * Math.sin(t * 2.4);
+}
+
+/** Loose medals heaped over a rounded rectangle, unit height; scale Y for how full the vessel is. */
+function medalHeap(w: number, d: number, h: number, n: number): { heap: THREE.BufferGeometry; glints: THREE.BufferGeometry } {
+  const pb = new PartBuilder();
+  const rnd = createRng(n);
+  const points: number[] = [];
+  const dome = new THREE.SphereGeometry(1, 18, 8, 0, TAU, 0, Math.PI / 2);
+  dome.scale(w * 0.49, h * 0.86, d * 0.49);
+  pb.add(dome, 0xffffff);
+  for (let i = 0; i < n; i++) {
+    const a = i * 2.39996;
+    const r = Math.sqrt((i + 0.5) / n);
+    // Push the disc of points out towards the corners
+    const c = Math.cos(a);
+    const sn = Math.sin(a);
+    const q = Math.min(1.22, 1 / Math.max(Math.abs(c), Math.abs(sn)));
+    const x = (c * r * q * w) / 2.3;
+    const z = (sn * r * q * d) / 2.4;
+    const y = h * (1 - r * r * 0.86) + rnd() * 0.006;
+    pb.cyl(0xffffff, x, y, z, 0.0165, 0.0165, 0.0042, 12, { rx: (rnd() - 0.5) * 1.1 + sn * r * 0.35, rz: (rnd() - 0.5) * 1.1 - c * r * 0.35 });
+    if (i % 17 === 4) points.push(x, y + 0.012, z);
+  }
+  const glints = new THREE.BufferGeometry();
+  glints.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  return { heap: pb.build(), glints };
+}
+
+/** Everything on a pachislot that never moves, in its own frame, laid out after the house's reference machine. */
+function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
+  const red = lib.lacquer(0xb01020);
+  const black = lib.flat(0x08080a, 0.3, 0.15);
+  const silver = lib.plate(0xaeb3bd, 0.34);
   const chrome = lib.plate();
-  const gold = lib.plate(0xf0bf58, 0.2);
   const D = JUGGLER_DRUM;
   const lo = D.y - D.window;
   const hi = D.y + D.window;
+  const flat = (print: Parameters<MaterialLibrary['jugglerPrint']>[0], w: number, h: number, x: number, y: number, z: number, rx = 0): void => {
+    batch.add(lib.jugglerPrint(print), new THREE.PlaneGeometry(w, h), x, y, z, { rx, keepUv: true, cast: false });
+  };
 
   // Carcass, leaving the reel bay open
-  batch.box(black, 0, 0.07, -0.02, 1.08, 0.14, 1.52);
-  batch.box(red, 0, 1.05, -0.42, 1.08, 1.98, 0.74);
-  batch.box(black, 0, (0.14 + lo) / 2, 0.35, 1.02, lo - 0.14, 0.8);
-  batch.box(black, 0, (hi + 2.04) / 2, 0.35, 1.02, 2.04 - hi, 0.8);
-  for (const s of [-1, 1]) batch.box(black, s * 0.478, D.y, 0.36, 0.07, D.window * 2, 0.78);
-  // Curved cheeks with the light moulding running up their noses
+  batch.box(black, 0, 0.46, 0.195, 0.98, 0.92, 1.09);
+  batch.box(black, 0, 1.33, -0.17, 0.98, 0.84, 0.36);
+  batch.box(black, 0, (0.92 + lo) / 2, 0.37, 0.98, lo - 0.92, 0.74);
+  batch.box(black, 0, (hi + 1.75) / 2, 0.37, 0.98, 1.75 - hi, 0.74);
+  for (const s of [-1, 1]) batch.box(black, s * 0.4275, D.y, 0.37, 0.125, D.window * 2, 0.74);
+  // Silver cheeks: tray nose, waist, deck, glass and crown in one profile
   const nose: Array<[number, number]> = [
-    [-0.79, 0.02], [0.8, 0.02], [0.83, 0.1], [0.99, 0.14], [1.01, 0.18], [0.99, 0.26], [0.84, 0.32], [0.81, 0.38], [0.81, 0.68], [0.84, 0.75], [0.93, 0.79],
-    [0.945, 0.83], [0.945, 0.9], [0.92, 0.945], [0.84, 1.0], [0.815, 1.05], [0.815, 1.56], [0.84, 1.62], [0.86, 1.72], [0.86, 1.96], [0.82, 2.06], [0.7, 2.1], [-0.79, 2.1]
+    [-0.35, 0.02], [0.96, 0.02], [1.0, 0.06], [1.0, 0.25], [0.9, 0.33], [0.79, 0.37], [0.78, 0.42], [0.79, 0.88], [0.91, 0.9], [0.93, 0.925],
+    [0.93, 1.03], [0.905, 1.055], [0.81, 1.085], [0.775, 1.11], [0.775, 1.53], [0.805, 1.56], [0.805, 1.73], [0.77, 1.78], [-0.35, 1.78]
   ];
-  for (const s of [-1, 1]) {
-    batch.add(red, sideProfile(nose, s * 0.535, 0.07), 0, 0, 0);
-    for (const [y0, y1, z] of [[0.4, 0.66, 0.818], [1.06, 1.55, 0.823], [1.73, 1.95, 0.868]] as const) {
-      batch.box(gold, s * 0.535, (y0 + y1) / 2, z, 0.046, y1 - y0 + 0.02, 0.01);
-      batch.box(molding, s * 0.535, (y0 + y1) / 2, z + 0.006, 0.03, y1 - y0, 0.014, { cast: false });
-    }
-  }
-  batch.add(red, sideProfile([[-0.79, 2.03], [0.8, 2.03], [0.79, 2.08], [0.7, 2.1], [-0.79, 2.1]], 0, 1.01), 0, 0, 0);
-  batch.box(chrome, 0, 2.035, 0.79, 1.01, 0.02, 0.05);
+  for (const s of [-1, 1]) batch.add(silver, sideProfile(nose, s * 0.516, 0.05), 0, 0, 0);
 
-  // Marquee
-  batch.add(lib.jugglerPanel('upper-panel'), new THREE.PlaneGeometry(0.86, 0.43), 0, 1.812, 0.79, { keepUv: true, cast: false });
-  for (const s of [-1, 1]) {
-    batch.box(gold, s * 0.445, 1.812, 0.79, 0.024, 0.45, 0.05);
-    batch.box(gold, 0, 1.812 + s * 0.222, 0.79, 0.91, 0.02, 0.05);
-    batch.box(red, s * 0.478, 1.812, 0.775, 0.045, 0.45, 0.05);
-  }
+  // Red crown with its mesh light bar and badge
+  batch.add(red, sideProfile([[-0.35, 1.72], [0.8, 1.72], [0.815, 1.735], [0.79, 1.775], [0.74, 1.785], [-0.35, 1.785]], 0, 0.985), 0, 0, 0);
+  batch.box(chrome, 0, 1.7245, 0.79, 0.985, 0.008, 0.05);
+  const bar = new THREE.CapsuleGeometry(0.0155, 0.66, 6, 16);
+  bar.scale(1, 1, 0.5);
+  batch.add(lib.material('juggler-crown', () => new THREE.MeshStandardMaterial({ color: 0xdfe6f4, emissive: 0xcfe0ff, emissiveIntensity: 0.75, roughness: 0.3 })), bar, 0, 1.752, 0.806, { rz: Math.PI / 2, cast: false });
+  batch.cyl(black, 0, 1.752, 0.81, 0.022, 0.022, 0.012, 24, { rx: Math.PI / 2 });
+  for (const s of [-1, 1]) for (const k of [0, 1]) batch.cyl(lib.emissive(0xffffff, 1.1), s * (0.395 + k * 0.045), 1.752, 0.808, 0.009, 0.009, 0.01, 14, { rx: Math.PI / 2, cast: false });
 
-  // Reel window: bezel, back light and the line lamps
+  // BIG CHANCE! glass and the silver logo strip under it
+  flat('big-chance', 0.965, 0.118, 0, 1.659, 0.782);
+  batch.box(silver, 0, 1.597, 0.77, 0.985, 0.012, 0.05);
+  flat('logo', 0.965, 0.0521, 0, 1.566, 0.8);
+  batch.box(silver, 0, 1.566, 0.77, 0.985, 0.056, 0.055);
+  batch.box(chrome, 0, 1.535, 0.775, 0.985, 0.008, 0.05);
+
+  // Reel glass: pay legend, red window frame, side captions
+  flat('legend', 0.64, 0.0345, 0, 1.5155, 0.7425);
+  const frame = lib.material('juggler-frame', () => new THREE.MeshStandardMaterial({ color: 0xe01a2c, emissive: 0xff1a30, emissiveIntensity: 0.55, roughness: 0.3 }));
+  const white = lib.flat(0xf4f4f6, 0.35);
+  const wide = D.pitch * 3 + 0.004;
   for (const s of [-1, 1]) {
-    batch.box(chrome, s * 0.448, D.y, 0.785, 0.022, D.window * 2 + 0.03, 0.05);
-    batch.box(chrome, 0, D.y + s * (D.window + 0.008), 0.785, 0.9, 0.018, 0.05);
-    batch.box(black, s * D.pitch * 0.5, D.y, 0.735, 0.011, D.window * 2, 0.02);
-    batch.box(lib.emissive(0xfff3da, 1.3), 0, D.y + s * (D.window - 0.004), 0.745, 0.88, 0.006, 0.03, { cast: false });
-    for (const [k, c] of [[-1, 0x3fa7ff], [0, 0xff3048], [1, 0x3fa7ff]] as const) batch.box(lib.emissive(c, 1.3), s * 0.478, D.y - k * 0.105, 0.782, 0.026, 0.013, 0.01, { cast: false });
+    batch.box(white, s * (wide / 2 + 0.003), D.y, 0.746, 0.006, D.window * 2 + 0.01, 0.014);
+    batch.box(white, 0, D.y + s * (D.window + 0.001), 0.746, wide, 0.006, 0.014);
+    batch.box(frame, s * (wide / 2 + 0.01), D.y, 0.747, 0.009, D.window * 2 + 0.026, 0.016);
+    batch.box(frame, 0, D.y + s * (D.window + 0.008), 0.747, wide + 0.028, 0.009, 0.016);
+    batch.box(black, s * D.pitch * 0.5, D.y, 0.728, 0.011, D.window * 2, 0.02);
+    // Lamps behind the glass wash the drums from above and below
+    batch.box(lib.emissive(0xfff3da, 1.2), 0, D.y + s * (D.window - 0.003), 0.722, wide, 0.005, 0.02, { cast: false });
   }
-  const line = (c: number, o: number): THREE.Material => lib.material(`juggler-line:${c}`, () => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false }));
-  batch.box(line(0xff2038, 0.5), 0, D.y, 0.762, 0.88, 0.004, 0.001, { cast: false, receive: false });
-  for (const k of [-1, 1]) batch.box(line(0x2c6fc4, 0.3), 0, D.y + k * 0.105, 0.762, 0.88, 0.003, 0.001, { cast: false, receive: false });
   const glass = lib.material('slot-glass', () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, roughness: 0.03, metalness: 0.2, depthWrite: false }));
-  batch.add(glass, new THREE.PlaneGeometry(0.88, D.window * 2), 0, D.y, 0.772, { keepUv: true, cast: false, receive: false });
+  batch.add(glass, new THREE.PlaneGeometry(wide, D.window * 2), 0, D.y, 0.75, { keepUv: true, cast: false, receive: false });
+  flat('mascot', 0.112, 0.112, 0.432, 1.157, 0.7425);
+  for (const s of [-1, 1]) flat('stars', 0.05, 0.0917, s * 0.332, 1.146, 0.7425);
 
-  // Lamp bay and readout under the reels
-  const L = JUGGLER_LAMP;
+  // Control deck: silver slope, black insets, lever boss, key lock
+  batch.add(silver, sideProfile([[0.7, 0.9], [0.905, 0.9], [0.922, 0.915], [0.922, 1.032], [0.9, 1.05], [0.775, 1.082], [0.7, 1.082]], 0, 0.985), 0, 0, 0);
+  batch.box(black, -0.43, JUGGLER_STOP.y, 0.924, 0.11, 0.1, 0.01);
+  batch.box(black, 0.39, JUGGLER_STOP.y, 0.924, 0.17, 0.1, 0.01);
+  const inset = new THREE.Shape();
+  for (const [x, y] of [[-0.215, 0.05], [0.235, 0.05], [0.2, -0.05], [-0.19, -0.05]]) inset.lineTo(x, y);
+  batch.add(black, new THREE.ExtrudeGeometry(inset, { depth: 0.008, bevelEnabled: false }), 0, JUGGLER_STOP.y, 0.92);
+  batch.cyl(chrome, JUGGLER_LEVER.x, JUGGLER_LEVER.y, 0.928, 0.045, 0.052, 0.022, 28, { rx: Math.PI / 2 });
+  batch.cyl(black, JUGGLER_LEVER.x, JUGGLER_LEVER.y, 0.938, 0.03, 0.03, 0.006, 24, { rx: Math.PI / 2 });
+  batch.cyl(chrome, 0.4, JUGGLER_STOP.y, 0.932, 0.02, 0.022, 0.014, 22, { rx: Math.PI / 2 });
+  batch.box(black, 0.4, JUGGLER_STOP.y, 0.94, 0.005, 0.02, 0.003);
+  for (let i = 0; i < 3; i++) cabinetLabel(lib, batch, 'GO!', (i - 1) * JUGGLER_STOP.pitch + 0.066, JUGGLER_STOP.y + 0.034, 0.9295, 0.032, 0.016, '#ffe23a');
+  cabinetLabel(lib, batch, '精算', JUGGLER_EJECT.x, JUGGLER_EJECT.y + 0.041, 0.9305, 0.06, 0.017, '#ffffff');
+  // The ledge: MAX BET and 1 BET on the left, the medal slot on the right
+  const tilt = 0.25;
+  const ledge = (x: number, lift: number): [number, number, number] => [x, 1.066 + lift * Math.cos(tilt), 0.838 + lift * Math.sin(tilt)];
+  batch.cyl(chrome, ...ledge(-0.33, 0.004), 0.047, 0.05, 0.012, 30, { rx: tilt });
+  batch.cyl(lib.emissive(0xf02030, 0.55), ...ledge(-0.33, 0.013), 0.039, 0.041, 0.014, 30, { rx: tilt, cast: false });
+  batch.cyl(chrome, ...ledge(-0.225, 0.004), 0.026, 0.029, 0.012, 24, { rx: tilt });
+  batch.cyl(lib.flat(0xf2f3f6, 0.25), ...ledge(-0.225, 0.012), 0.02, 0.021, 0.012, 24, { rx: tilt });
+  batch.box(chrome, ...ledge(0.37, 0.012), 0.19, 0.024, 0.085, { rx: tilt });
+  batch.box(black, ...ledge(0.37, 0.025), 0.11, 0.003, 0.011, { rx: tilt });
+  for (const s of [-1, 1]) batch.box(chrome, ...ledge(0.37 + s * 0.068, 0.03), 0.012, 0.022, 0.06, { rx: tilt });
+
+  // Waist glass, speakers and the open medal tray
+  flat('waist', 0.965, 0.4386, 0, 0.655, 0.7655);
   for (const s of [-1, 1]) {
-    batch.box(chrome, L.x + s * (L.size / 2 + 0.008), L.y, 0.785, 0.014, L.size + 0.03, 0.045);
-    batch.box(chrome, L.x, L.y + s * (L.size / 2 + 0.008), 0.785, L.size + 0.03, 0.014, 0.045);
-    batch.box(chrome, 0.13, 1.108 + s * 0.05, 0.776, 0.64, 0.01, 0.03);
-    batch.box(chrome, 0.13 + s * 0.32, 1.108, 0.776, 0.01, 0.11, 0.03);
+    batch.box(silver, 0, 0.655 + s * 0.226, 0.76, 0.985, 0.014, 0.03);
+    flat('grille', 0.26, 0.065, s * 0.33, 0.345, 0.7435);
   }
-  cabinetLabel(lib, batch, 'CREDIT|BONUS COUNT|PAYOUT', 0.13, 1.184, 0.7525, 0.62, 0.032, '#ffd98a');
-  cabinetLabel(lib, batch, 'GOLDEN JUGGLER EX', 0.13, 1.026, 0.7525, 0.5, 0.034, '#ff6a7c');
-  cabinetLabel(lib, batch, '1/2/3  MEDALS  5 LINES', 0.13, 1.228, 0.7525, 0.4, 0.024, '#9fd0ff');
-
-  // Control deck: sloped top, flat front
-  batch.add(red, sideProfile([[0.7, 0.75], [0.89, 0.77], [0.912, 0.79], [0.912, 0.905], [0.895, 0.925], [0.785, 0.992], [0.7, 0.992]], 0, 1.0), 0, 0, 0);
-  batch.box(chrome, 0, 0.772, 0.9, 1.0, 0.012, 0.03);
-  batch.box(black, 0, JUGGLER_STOP.y, 0.914, 0.5, 0.108, 0.012);
-  for (let i = 0; i < 3; i++) batch.add(chrome, new THREE.TorusGeometry(0.049, 0.007, 10, 30), (i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, 0.922);
-  batch.cyl(chrome, JUGGLER_LEVER.x, JUGGLER_LEVER.y, 0.916, 0.044, 0.05, 0.02, 24, { rx: Math.PI / 2 });
-  batch.box(black, JUGGLER_LEVER.x, JUGGLER_LEVER.y - 0.006, 0.9265, 0.02, 0.05, 0.004);
-  cabinetLabel(lib, batch, 'START', JUGGLER_LEVER.x, 0.794, 0.9195, 0.075, 0.017, '#ffffff');
-  cabinetLabel(lib, batch, 'RETURN', 0.36, 0.794, 0.9195, 0.075, 0.017, '#ffffff');
-  batch.cyl(chrome, 0.36, JUGGLER_STOP.y, 0.92, 0.02, 0.022, 0.03, 20, { rx: Math.PI / 2 });
-  // Bet buttons and medal chute sit square on the slope
-  const tilt = 0.547;
-  const deck = (x: number, lift: number): [number, number, number] => [x, 0.9585 + lift * Math.cos(tilt), 0.84 + lift * Math.sin(tilt)];
-  batch.cyl(chrome, ...deck(-0.36, 0.004), 0.05, 0.053, 0.014, 28, { rx: tilt });
-  batch.cyl(lib.emissive(0xff3a22, 0.6), ...deck(-0.36, 0.014), 0.04, 0.042, 0.016, 28, { rx: tilt, cast: false });
-  batch.cyl(chrome, ...deck(-0.24, 0.004), 0.03, 0.033, 0.014, 24, { rx: tilt });
-  batch.cyl(lib.emissive(0xffb82a, 0.5), ...deck(-0.24, 0.014), 0.022, 0.024, 0.014, 24, { rx: tilt, cast: false });
-  cabinetLabel(lib, batch, 'MAX BET', ...deck(-0.445, 0.0075), 0.06, 0.018, '#ffffff', tilt - Math.PI / 2);
-  cabinetLabel(lib, batch, '1 BET', ...deck(-0.175, 0.0075), 0.05, 0.018, '#ffffff', tilt - Math.PI / 2);
-  batch.box(chrome, ...deck(0.34, 0.01), 0.17, 0.024, 0.085, { rx: tilt });
-  batch.box(black, ...deck(0.34, 0.0225), 0.1, 0.003, 0.012, { rx: tilt });
-  for (const s of [-1, 1]) batch.box(gold, ...deck(0.34 + s * 0.062, 0.03), 0.012, 0.024, 0.06, { rx: tilt });
-
-  // Waist glass with the pay table, then the medal tray
-  batch.add(lib.jugglerPanel('waist-panel'), new THREE.PlaneGeometry(0.76, 0.38), 0, 0.53, 0.772, { keepUv: true, cast: false });
-  for (const s of [-1, 1]) {
-    batch.box(chrome, s * 0.392, 0.53, 0.772, 0.02, 0.4, 0.04);
-    batch.box(chrome, 0, 0.53 + s * 0.197, 0.772, 0.8, 0.018, 0.04);
-    batch.box(red, s * 0.452, 0.53, 0.765, 0.1, 0.4, 0.05);
-    batch.cyl(black, s * 0.452, 0.53, 0.791, 0.036, 0.036, 0.004, 24, { rx: Math.PI / 2 });
-    for (let k = 0; k < 7; k++) batch.cyl(chrome, s * 0.452 + (k ? Math.cos(k * 1.047) * 0.02 : 0), 0.53 + (k ? Math.sin(k * 1.047) * 0.02 : 0), 0.7935, 0.005, 0.005, 0.003, 8, { rx: Math.PI / 2 });
-  }
-  batch.box(black, 0, 0.245, 0.753, 0.98, 0.15, 0.01);
-  batch.box(chrome, 0, 0.292, 0.79, 0.3, 0.08, 0.08);
-  batch.box(black, 0, 0.285, 0.832, 0.24, 0.045, 0.004);
-  batch.add(chrome, sideProfile([[0.74, 0.13], [0.975, 0.13], [1.0, 0.16], [1.0, 0.24], [0.985, 0.25], [0.975, 0.24], [0.965, 0.17], [0.74, 0.155]], 0, 0.98, 0.003), 0, 0, 0);
-  const medal = lib.plate(0xdfe3e6, 0.25);
-  for (let i = 0; i < 26; i++) {
-    const a = i * 2.399;
-    const r = Math.sqrt(i / 26);
-    batch.cyl(medal, Math.cos(a) * r * 0.2, 0.172 + (1 - r) * 0.035, 0.87 + Math.sin(a) * r * 0.07, 0.0125, 0.0125, 0.0035, 14, { rx: Math.sin(i * 5) * 0.4, rz: Math.cos(i * 3) * 0.4 });
-  }
+  batch.box(black, 0, 0.345, 0.752, 0.2, 0.05, 0.02);
+  batch.add(lib.flat(0x141417, 0.42, 0.2), sideProfile([[0.72, 0.06], [0.99, 0.06], [1.02, 0.1], [1.02, 0.255], [1.0, 0.262], [0.975, 0.25], [0.962, 0.17], [0.72, 0.16]], 0, 0.985, 0.003), 0, 0, 0);
 }
 
-/** The two cabinets beside the live one: same machine, switched on, nobody playing. */
-function buildJugglerBank(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder): void {
-  for (const side of [-1, 1]) fixture(batch, parts, JUGGLER.x, 0, JUGGLER.z - side * JUGGLER.pitch, JUGGLER.yaw, () => {
-    pachislotShell(lib, batch, side < 0 ? 0x86101f : 0x7a0c2c, lib.neon(side < 0 ? 0xffa42a : 0xff3f7a, 1, 1));
-    REEL_NAMES.forEach((reel, i) => batch.add(lib.jugglerReel(reel), drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 4), (i - 1) * JUGGLER_DRUM.pitch, JUGGLER_DRUM.y, JUGGLER_DRUM.z, { rx: ((i * 5 + (side < 0 ? 2 : 9)) * TAU) / JUGGLER_REEL_STOPS, keepUv: true, cast: false }));
-    batch.add(lib.gogoLamp('idle'), new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.014, { keepUv: true, cast: false });
-    const led = lib.ledReadout('juggler-led:idle', 768, 112);
-    led.show([['50', 0.05], ['---', 0.39], [' 0', 0.78]]);
-    batch.add(led.mat, new THREE.PlaneGeometry(0.62, 0.0904), 0.13, 1.108, 0.765, { keepUv: true, cast: false });
-    for (let i = 0; i < 3; i++) batch.cyl(lib.flat(0x8a1422, 0.25), (i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, JUGGLER_STOP.z + 0.012, 0.041, 0.043, 0.03, 28, { rx: Math.PI / 2 });
-    const a = JUGGLER_LEVER.rest;
-    batch.cyl(lib.plate(), JUGGLER_LEVER.x, JUGGLER_LEVER.y - (Math.sin(a) * JUGGLER_LEVER.len) / 2, JUGGLER_LEVER.z + (Math.cos(a) * JUGGLER_LEVER.len) / 2, 0.008, 0.009, JUGGLER_LEVER.len, 12, { rx: Math.PI / 2 + a });
-    batch.add(lib.flat(0x14101a, 0.15), new THREE.SphereGeometry(0.027, 20, 14), JUGGLER_LEVER.x, JUGGLER_LEVER.y - Math.sin(a) * JUGGLER_LEVER.len, JUGGLER_LEVER.z + Math.cos(a) * JUGGLER_LEVER.len);
-    stool(parts, 0, 1.42, 0x8a1422);
-  });
-  // Corner sign on two posts above the row
-  fixture(batch, parts, JUGGLER.x, 0, JUGGLER.z, JUGGLER.yaw, () => {
-    const gold = lib.gold();
-    for (const s of [-1, 1]) batch.cyl(gold, s * 1.5, 2.24, 0.2, 0.025, 0.025, 0.32, 12);
-    batch.box(lib.flat(0x1a070c, 0.4), 0, 2.56, 0.2, 3.44, 0.46, 0.14);
-    const style: SignStyle = { width: 3.3, height: 0.38, background: '#2a0610', color: '#ffe9b0', glow: '#ff2f6a', border: '#ffd06a', emissive: 0.5 };
-    for (const s of [-1, 1]) batch.add(lib.sign('ジャグラー コーナー', style), new THREE.PlaneGeometry(3.3, 0.38), 0, 2.56, 0.2 + s * 0.074, { ry: s > 0 ? 0 : Math.PI, keepUv: true, cast: false });
+/** Ticket-machine style lender beside each cabinet: note slot, IC card slot, two keys and a chute. */
+function sandUnit(lib: MaterialLibrary, batch: GeometryBatch, denom: number): void {
+  const x = SAND.x;
+  batch.box(lib.plate(0x8f949f, 0.35), x, 0.86, 0.2, SAND.w, 1.72, 1.1);
+  batch.box(lib.flat(0x111217, 0.35, 0.2), x, 1.3, 0.752, SAND.w - 0.024, 0.78, 0.012);
+  const face = lib.canvas(`juggler-sand:${denom}`, 224, 976, (ctx, w, h) => {
+    ctx.fillStyle = '#0d0e13';
+    ctx.fillRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const text = (t: string, y: number, size: number, tone: string): void => {
+      ctx.font = `900 ${size}px "Hiragino Sans", "Arial Black", sans-serif`;
+      ctx.fillStyle = tone;
+      ctx.fillText(t, w / 2, y, w - 16);
+    };
+    ctx.fillStyle = '#d7b25a';
+    ctx.fillRect(0, 0, w, 92);
+    text(`${denom}スロ`, 48, 56, '#1a0d08');
+    text('紙幣', 142, 34, '#9fe8b8');
+    ctx.fillStyle = '#0a3a20';
+    ctx.fillRect(16, 172, w - 32, 168);
+    ctx.fillStyle = '#35f08a';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 26, 196 + i * 20);
+      ctx.lineTo(w / 2 + 26, 196 + i * 20);
+      ctx.lineTo(w / 2, 212 + i * 20);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(28, 280, w - 56, 16);
+    text('$1k / $10k', 380, 38, '#ffffff');
+    for (const [label, y, tone] of [['貸出', 470, '#1f63d8'], ['返却', 566, '#c0202e']] as const) {
+      ctx.beginPath();
+      ctx.roundRect(28, y - 36, w - 56, 72, 16);
+      ctx.fillStyle = tone;
+      ctx.fill();
+      text(label, y + 2, 42, '#ffffff');
+    }
+    text('IC CARD', 664, 34, '#9fd0ff');
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(28, 700, w - 56, 20);
+    ctx.strokeStyle = '#3a6fc4';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(28, 692, w - 56, 36);
+  }, 0.5);
+  batch.add(face, new THREE.PlaneGeometry(SAND.w - 0.03, 0.76), x, 1.3, 0.7595, { keepUv: true, cast: false });
+  // Nozzle swung over the tray
+  batch.box(lib.plate(), x + 0.05, 0.56, 0.86, 0.06, 0.05, 0.24, { ry: 0.5 });
+  batch.cyl(lib.plate(), x + 0.1, 0.5, 0.96, 0.026, 0.03, 0.1, 14);
+}
+const SAND = { x: -0.665, w: 0.205, led: { x: -0.665, y: 1.1655 } } as const;
+
+/** One denomination: three machines in a shared lacquer housing, their lenders, lamp boxes and the sign overhead. */
+function buildJugglerIsland(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const specs = JUGGLER_MACHINE_SPECS.filter((m) => Math.abs(m.pos.z - p.pos.z) < p.size.z / 2);
+  if (specs.length === 0) return;
+  const { denom } = specs[0];
+  const len = p.size.z;
+  const gold = lib.gold();
+  const housing = lib.lacquer(0x2a070f);
+  const black = lib.flat(0x0c0a0d, 0.35, 0.2);
+  fixture(batch, parts, p.pos.x, 0, p.pos.z, JUGGLER_YAW, () => {
+    // Back panel, plinth, shelf and cornice run the length of the island
+    batch.box(housing, 0, 1.2, -0.58, len, 2.4, 0.44);
+    batch.box(black, 0, 0.06, 0.1, len - 0.06, 0.12, 1.3);
+    batch.box(lib.flat(0x1a0d12, 0.4, 0.1), 0, 1.79, 0.2, len - 0.1, 0.014, 1.14);
+    batch.box(gold, 0, 1.79, 0.775, len - 0.1, 0.014, 0.014);
+    batch.box(housing, 0, 2.33, 0.1, len, 0.14, 1.28);
+    for (const y of [2.255, 2.405]) batch.box(gold, 0, y, 0.11, len + 0.03, 0.018, 1.3);
+    batch.box(lib.emissive(0xffb04a, 0.55), 0, 2.33, 0.745, len - 0.14, 0.02, 0.012, { cast: false });
+    for (const s of [-1, 1]) {
+      batch.box(housing, s * (len / 2 - 0.05), 1.2, 0.08, 0.1, 2.4, 1.28);
+      batch.box(gold, s * (len / 2 - 0.05), 1.2, 0.724, 0.06, 2.3, 0.01);
+    }
+    // Plain damask on the corridor side
+    batch.box(lib.surface('stucco', 0x6a1628, 0.85), 0, 1.25, -0.806, len - 0.6, 1.7, 0.02, { cast: false });
+    for (const m of specs) {
+      const x = -(m.pos.z - p.pos.z);
+      fixture(batch, parts, x, 0, 0, 0, () => {
+        pachislotShell(lib, batch);
+        sandUnit(lib, batch, denom);
+        // Filler between this machine and the next, with the number plate
+        batch.box(housing, 0.8975, 0.9, 0.18, 0.69, 1.76, 0.9);
+        for (const fx of [0.58, 1.21]) batch.box(gold, fx, 0.95, 0.634, 0.012, 1.6, 0.012);
+        const plate = lib.sign(String(m.machineNumber), { width: 0.34, height: 0.16, background: '#14060a', color: '#ffe2a0', border: '#d8a13a', emissive: 0.5 });
+        batch.add(plate, new THREE.PlaneGeometry(0.34, 0.16), 0.895, 1.55, 0.637, { keepUv: true, cast: false });
+        batch.box(lib.emissive(0xffb45a, 1.3), 0.895, 1.3, 0.634, 0.02, 0.22, 0.012, { cast: false });
+        // Lamp box over the shelf
+        batch.box(black, 0, DATA_LAMP.y, 0.17, DATA_LAMP.w + 0.05, DATA_LAMP.h + 0.04, 1.03);
+        for (const s of [-1, 1]) batch.box(gold, s * (DATA_LAMP.w / 2 + 0.014), DATA_LAMP.y, 0.69, 0.016, DATA_LAMP.h + 0.04, 0.02);
+        stool(parts, JUGGLER_SEAT.x, JUGGLER_SEAT.z, 0x8a1422, JUGGLER_SEAT.h);
+      });
+    }
+    // Aisle sign on two rods: both faces, and the ends for anyone walking the row
+    const y = 3.75;
+    for (const s of [-1, 1]) batch.cyl(gold, s * 1.3, (y + 0.45 + 7) / 2, 0.5, 0.018, 0.018, 7 - y - 0.45, 10, { cast: false });
+    batch.box(black, 0, y, 0.5, 3.2, 0.92, 0.9);
+    for (const s of [-1, 1]) batch.box(gold, 0, y + s * 0.47, 0.5, 3.28, 0.035, 0.98);
+    const face = (w: number): THREE.MeshStandardMaterial => lib.sign(`${denom}スロ`, { width: w, height: 0.84, background: '#12060a', color: '#ffe9b8', glow: '#ff9a3c', border: '#d8a13a', font: 'block', emissive: 0.5 });
+    for (const s of [-1, 1]) {
+      batch.add(face(3.1), new THREE.PlaneGeometry(3.1, 0.84), 0, y, 0.5 + s * 0.455, { ry: s > 0 ? 0 : Math.PI, keepUv: true, cast: false });
+      batch.add(face(0.86), new THREE.PlaneGeometry(0.86, 0.84), s * 1.605, y, 0.5, { ry: (s * Math.PI) / 2, keepUv: true, cast: false });
+    }
   });
 }
 
-/** The pachislot the player sits at: three free-running reels, start lever, stop buttons, GOGO! lamp and counters. */
+/** Geometry every live machine shares. */
+interface JugglerKit {
+  drum: THREE.BufferGeometry;
+  rod: THREE.BufferGeometry;
+  ball: THREE.BufferGeometry;
+  cap: THREE.BufferGeometry;
+  ring: THREE.BufferGeometry;
+  eject: THREE.BufferGeometry;
+  boxShell: THREE.BufferGeometry;
+  tray: ReturnType<typeof medalHeap>;
+  box: ReturnType<typeof medalHeap>;
+  halo: THREE.BufferGeometry;
+}
+let jugglerKit: JugglerKit | null = null;
+
+function sharedJugglerKit(): JugglerKit {
+  if (jugglerKit) return jugglerKit;
+  // Rod along +Z; positive rotation.x drops the ball
+  const rod = new THREE.CylinderGeometry(0.008, 0.01, JUGGLER_LEVER.len, 14);
+  rod.rotateX(Math.PI / 2);
+  rod.translate(0, 0, JUGGLER_LEVER.len / 2);
+  const ball = new THREE.SphereGeometry(0.031, 28, 20);
+  ball.translate(0, 0, JUGGLER_LEVER.len);
+  const cap = new THREE.CylinderGeometry(0.034, 0.036, 0.03, 32);
+  cap.rotateX(Math.PI / 2);
+  const eject = new THREE.CylinderGeometry(0.03, 0.032, 0.028, 32);
+  eject.rotateX(Math.PI / 2);
+  // Open smoked box: floor, four walls and a rolled lip
+  const { w, h, d } = DOLUBAKO;
+  const shell = new PartBuilder();
+  shell.box(0xffffff, 0, 0.005, 0, w, 0.01, d);
+  for (const s of [-1, 1]) {
+    shell.box(0xffffff, 0, h / 2, s * (d / 2 - 0.005), w, h, 0.01);
+    shell.box(0xffffff, s * (w / 2 - 0.005), h / 2, 0, 0.01, h, d);
+    shell.box(0xffffff, 0, h, s * d / 2, w + 0.03, 0.014, 0.026);
+    shell.box(0xffffff, s * w / 2, h, 0, 0.026, 0.014, d + 0.03);
+  }
+  jugglerKit = {
+    drum: drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 5),
+    rod, ball, cap, eject,
+    ring: new THREE.TorusGeometry(0.043, 0.0068, 10, 32),
+    boxShell: shell.build(),
+    tray: medalHeap(JUGGLER_TRAY.w, JUGGLER_TRAY.d, JUGGLER_TRAY.h, 110),
+    box: medalHeap(DOLUBAKO.w - 0.04, DOLUBAKO.d - 0.04, 0.055, 190),
+    halo: new THREE.PlaneGeometry(0.62, 0.62)
+  };
+  return jugglerKit;
+}
+
+const JUGGLER_BETS: JugglerTile[] = ['3', '2', '1'];
+const JUGGLER_STATUS: ReadonlyArray<readonly [JugglerTile, keyof JugglerMachineState['statusLamps']]> = [['START', 'start'], ['REPLAY', 'replay'], ['WAIT', 'wait'], ['INSERT|MEDALS', 'insertMedals']];
+/** Beyond this the small moving parts are not worth their draw calls. */
+const JUGGLER_NEAR = 12;
+
+/** The live half of one machine: reels, lever, buttons, lamps, counters, both medal vessels and the data lamp. */
 class JugglerRig {
   readonly group = new THREE.Group();
+  /** Pick targets. */
+  readonly box = new THREE.Group();
+  readonly eject = new THREE.Group();
+  readonly id: string;
+  readonly at: Vec3;
+  distance = Infinity;
+  private readonly fine = new THREE.Group();
   private readonly drums: THREE.Mesh[] = [];
   private readonly lever = new THREE.Group();
-  private readonly buttons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
+  private readonly caps: THREE.Mesh[] = [];
+  private readonly rings: THREE.Mesh[] = [];
+  private readonly ejectCap: THREE.Mesh;
+  private readonly tiles: Array<{ mesh: THREE.Mesh; label: JugglerTile; lit: boolean }> = [];
   private readonly lamp: THREE.MeshStandardMaterial;
-  private readonly halo: THREE.MeshBasicMaterial;
-  private readonly molding: THREE.MeshStandardMaterial;
-  private readonly led: ReturnType<MaterialLibrary['ledReadout']>;
+  private readonly halo: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private readonly led: ReturnType<MaterialLibrary['jugglerReadout']>;
+  private readonly data: ReturnType<MaterialLibrary['dataLamp']>;
+  private readonly tray = new THREE.Group();
+  private readonly fill = new THREE.Group();
+  private readonly fillBed: THREE.Mesh;
+  private readonly fillTop = new THREE.Group();
+  private readonly boxRing: THREE.Object3D;
+  private readonly cardLed: THREE.Mesh;
+  private readonly cardHalo: THREE.Mesh;
+  private trayLevel = 0;
+  private boxLevel = 0;
   private glow = 0;
 
-  constructor(lib: MaterialLibrary) {
-    this.group.name = 'juggler';
-    this.group.position.set(JUGGLER.x, 0, JUGGLER.z);
-    this.group.rotation.y = JUGGLER.yaw;
-    this.molding = lib.material('juggler-molding', () => new THREE.MeshStandardMaterial({ color: 0x8a6428, emissive: 0xffa42a, emissiveIntensity: 1.1, roughness: 0.4 }));
-    const batch = new GeometryBatch();
-    pachislotShell(lib, batch, 0x9c0f20, this.molding);
+  constructor(private readonly lib: MaterialLibrary, spec: JugglerMachineSpec) {
+    this.id = spec.id;
+    this.at = spec.pos;
+    this.group.name = spec.id;
+    this.group.position.set(spec.pos.x, 0, spec.pos.z);
+    this.group.rotation.y = JUGGLER_YAW;
+    const kit = sharedJugglerKit();
+    const medals = medalMaterials(lib);
+    const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, cast = false): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    };
+    this.group.add(this.fine);
 
     REEL_NAMES.forEach((reel, i) => {
-      const drum = new THREE.Mesh(drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 6), lib.jugglerReel(reel));
+      const drum = add(this.group, kit.drum, lib.jugglerReel(reel), (i - 1) * JUGGLER_DRUM.pitch, JUGGLER_DRUM.y, JUGGLER_DRUM.z);
       drum.name = `juggler-reel-${reel}`;
-      drum.position.set((i - 1) * JUGGLER_DRUM.pitch, JUGGLER_DRUM.y, JUGGLER_DRUM.z);
-      drum.receiveShadow = true;
       this.drums.push(drum);
-      this.group.add(drum);
     });
 
-    this.lamp = lib.gogoLamp('live');
-    batch.add(this.lamp, new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.014, { keepUv: true, cast: false });
-    this.led = lib.ledReadout('juggler-led', 768, 112);
-    batch.add(this.led.mat, new THREE.PlaneGeometry(0.62, 0.0904), 0.13, 1.108, 0.765, { keepUv: true, cast: false });
-    batch.build(this.group);
-    const seat = new PartBuilder();
-    stool(seat, 0.2, 1.42, 0x8a1422);
-    this.group.add(seat.mesh(lib.painted(0.55, 0.12)));
+    this.lamp = lib.gogoLamp(spec.id);
+    add(this.group, new THREE.PlaneGeometry(JUGGLER_LAMP.size, JUGGLER_LAMP.size), this.lamp, JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z - 0.006);
+    this.halo = new THREE.Mesh(kit.halo, lib.material(`juggler-halo:${spec.id}`, () => new THREE.MeshBasicMaterial({ color: 0xff3fae, map: lib.softGlow(), transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending })));
+    this.halo.position.set(JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.05);
+    this.halo.renderOrder = 4;
+    this.halo.visible = false;
+    this.group.add(this.halo);
 
-    this.halo = lib.material('juggler-halo', () => new THREE.MeshBasicMaterial({ color: 0xff3fae, map: lib.softGlow(), transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
-    const halo = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), this.halo);
-    halo.position.set(JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.05);
-    halo.renderOrder = 4;
-    this.group.add(halo);
+    this.led = lib.jugglerReadout(spec.id);
+    add(this.fine, new THREE.PlaneGeometry(0.6, 0.1031), this.led.mat, 0, 1.1435, 0.743);
+    JUGGLER_BETS.forEach((label, i) => this.tiles.push({ mesh: add(this.fine, new THREE.PlaneGeometry(0.095, 0.076), lib.jugglerTile(label, false), -0.432, 1.44 - i * 0.082, 0.7425), label, lit: false }));
+    JUGGLER_STATUS.forEach(([label], i) => this.tiles.push({ mesh: add(this.fine, new THREE.PlaneGeometry(0.104, 0.061), lib.jugglerTile(label, false), 0.44, 1.45 - i * 0.071, 0.7425), label, lit: false }));
 
-    const cap = new THREE.CylinderGeometry(0.041, 0.043, 0.034, 32);
-    cap.rotateX(Math.PI / 2);
     for (let i = 0; i < 3; i++) {
-      const mat = lib.material(`juggler-stop:${i}`, () => new THREE.MeshStandardMaterial({ color: 0x7c1626, emissive: 0x1464ff, emissiveIntensity: 0, roughness: 0.22 }));
-      const mesh = new THREE.Mesh(cap, mat);
-      mesh.castShadow = true;
-      mesh.position.set((i - 1) * JUGGLER_STOP.pitch, JUGGLER_STOP.y, JUGGLER_STOP.z + 0.013);
-      this.buttons.push({ mesh, mat });
-      this.group.add(mesh);
+      const x = (i - 1) * JUGGLER_STOP.pitch;
+      this.rings.push(add(this.fine, kit.ring, this.ringMaterial(false), x, JUGGLER_STOP.y, JUGGLER_STOP.z - 0.008));
+      this.caps.push(add(this.fine, kit.cap, lib.plate(0xd9dce2, 0.22), x, JUGGLER_STOP.y, JUGGLER_STOP.z));
     }
-
-    // Rod along +Z; positive rotation.x drops the ball
-    const rod = new THREE.CylinderGeometry(0.008, 0.01, JUGGLER_LEVER.len, 14);
-    rod.rotateX(Math.PI / 2);
-    rod.translate(0, 0, JUGGLER_LEVER.len / 2);
-    const arm = new THREE.Mesh(rod, lib.plate());
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.03, 28, 20), lib.lacquer(0x17121c));
-    ball.position.z = JUGGLER_LEVER.len;
-    arm.castShadow = ball.castShadow = true;
-    this.lever.add(arm, ball);
+    add(this.lever, kit.rod, lib.plate(), 0, 0, 0, true);
+    add(this.lever, kit.ball, lib.lacquer(0x0f0d12), 0, 0, 0, true);
     this.lever.position.set(JUGGLER_LEVER.x, JUGGLER_LEVER.y, JUGGLER_LEVER.z);
-    this.group.add(this.lever);
+    this.fine.add(this.lever);
+
+    // Credit-eject: a red cap in a chrome bezel, with a generous invisible target around it
+    this.eject.name = `${spec.id}:eject`;
+    this.eject.userData = { pickKind: 'juggler_eject', machineId: spec.id };
+    this.eject.position.set(JUGGLER_EJECT.x, JUGGLER_EJECT.y - 0.012, JUGGLER_EJECT.z);
+    const bezel = add(this.eject, kit.ring, lib.plate(), 0, 0, -0.008);
+    bezel.scale.setScalar(0.86);
+    this.ejectCap = add(this.eject, kit.eject, lib.material('juggler-eject', () => new THREE.MeshPhysicalMaterial({ color: 0xe0101f, emissive: 0xff1020, emissiveIntensity: 0.55, roughness: 0.2, clearcoat: 1 })), 0, 0, 0);
+    const target = add(this.eject, new THREE.BoxGeometry(0.14, 0.13, 0.09), lib.flat(0xffffff), 0, 0, 0.02);
+    target.visible = false;
+    this.fine.add(this.eject);
+
+    // Lower tray
+    this.tray.position.set(0, JUGGLER_TRAY.y, JUGGLER_TRAY.z);
+    add(this.tray, kit.tray.heap, medals.mat, 0, 0, 0);
+    this.tray.add(new THREE.Points(kit.tray.glints, medals.glint));
+    this.tray.visible = false;
+    this.fine.add(this.tray);
+
+    // Dolubako on the shelf
+    this.box.name = `${spec.id}:dolubako`;
+    this.box.userData = { pickKind: 'dolubako', machineId: spec.id };
+    this.box.position.set(0, DOLUBAKO.y, DOLUBAKO.z);
+    const smoked = lib.material('dolubako', () => new THREE.MeshStandardMaterial({ color: 0x2f86e0, roughness: 0.55, transparent: true, opacity: 0.11, emissive: 0x0a3a80, emissiveIntensity: 0.06, side: THREE.DoubleSide }));
+    add(this.box, kit.boxShell, smoked, 0, 0, 0).renderOrder = 2;
+    const bed = new THREE.BoxGeometry(DOLUBAKO.w - 0.03, 1, DOLUBAKO.d - 0.03);
+    bed.translate(0, 0.5, 0);
+    this.fillBed = add(this.fill, bed, medalWall(lib), 0, 0.011, 0);
+    add(this.fillTop, kit.box.heap, medals.mat, 0, 0, 0);
+    this.fillTop.add(new THREE.Points(kit.box.glints, medals.glint));
+    this.fill.add(this.fillTop);
+    this.fill.visible = false;
+    this.box.add(this.fill);
+    const ring = new GeometryBatch();
+    for (const s of [-1, 1]) for (const y of [0.004, DOLUBAKO.h + 0.01]) {
+      ring.box(medals.ring, 0, y, s * (DOLUBAKO.d / 2 + 0.018), DOLUBAKO.w + 0.05, 0.007, 0.007, { cast: false, receive: false });
+      ring.box(medals.ring, s * (DOLUBAKO.w / 2 + 0.022), y, 0, 0.007, 0.007, DOLUBAKO.d + 0.04, { cast: false, receive: false });
+    }
+    [this.boxRing] = ring.build(this.box);
+    this.boxRing.visible = false;
+    this.group.add(this.box);
+
+    this.data = lib.dataLamp(spec.id, spec.machineNumber);
+    add(this.group, new THREE.PlaneGeometry(DATA_LAMP.w, DATA_LAMP.h), this.data.mat, 0, DATA_LAMP.y, DATA_LAMP.z - 0.012);
+
+    // IC card slot: a cyan strip that glows while there is money on the card
+    this.cardLed = add(this.fine, new THREE.BoxGeometry(SAND.w - 0.06, 0.009, 0.008), this.cardMaterial(false), SAND.led.x, SAND.led.y - 0.026, 0.764);
+    this.cardHalo = add(this.fine, new THREE.PlaneGeometry(0.3, 0.16), lib.material('juggler-card-halo', () => new THREE.MeshBasicMaterial({ color: 0x2fb4ff, map: lib.softGlow(), transparent: true, opacity: 0.7, depthWrite: false, fog: false, blending: THREE.AdditiveBlending })), SAND.led.x, SAND.led.y - 0.02, 0.78);
+    this.cardHalo.visible = false;
+  }
+
+  private ringMaterial(lit: boolean): THREE.MeshStandardMaterial {
+    return this.lib.material(`juggler-stop-ring:${lit}`, () => new THREE.MeshStandardMaterial({ color: lit ? 0xff2436 : 0x7a0f1c, emissive: 0xff1a2e, emissiveIntensity: lit ? 1.5 : 0.08, roughness: 0.3 }));
+  }
+
+  private cardMaterial(lit: boolean): THREE.MeshStandardMaterial {
+    return this.lib.material(`juggler-card-led:${lit}`, () => new THREE.MeshStandardMaterial({ color: lit ? 0x9fe4ff : 0x1a2c3a, emissive: 0x2fb4ff, emissiveIntensity: lit ? 2.6 : 0.04, roughness: 0.35 }));
   }
 
   /** 0..1 strength of the lamp, for the light it throws into the hall. */
@@ -2645,25 +2975,60 @@ class JugglerRig {
     return this.glow;
   }
 
-  update(j: JugglerState, cash: number, t: number, dt: number): void {
+  update(j: JugglerMachineState, focus: Vec3, t: number, dt: number): void {
+    this.distance = Math.hypot(focus.x - this.at.x, focus.z - this.at.z);
     this.drums.forEach((d, i) => (d.rotation.x = j.reelAngles[i] % TAU));
-    this.lever.rotation.x = JUGGLER_LEVER.rest + clamp01(j.leverPull) * JUGGLER_LEVER.swing;
-    this.buttons.forEach(({ mesh, mat }, i) => {
-      mesh.position.z = JUGGLER_STOP.z + 0.013 - clamp01(j.buttonPress[i]) * JUGGLER_STOP.travel;
-      mat.emissiveIntensity = damp(mat.emissiveIntensity, j.reelSpinning[i] ? 1.1 : 0.03, 24, dt);
-    });
     // The lamp snaps on with the relay and lets go softly
     this.glow = j.gogoLit ? 1 : damp(this.glow, 0, 9, dt);
-    const beat = 0.88 + 0.12 * Math.sin(t * 9);
-    this.lamp.emissiveIntensity = this.glow * 0.95 * beat;
-    this.halo.opacity = this.glow * 0.13 * beat;
-    const bonus = j.activeBonus !== null;
-    if (bonus) this.molding.emissive.setHSL((t * 0.35) % 1, 1, 0.55);
-    else this.molding.emissive.setHex(j.gogoLit ? 0xff3fae : 0xffa42a);
-    this.molding.emissiveIntensity = bonus ? 1.7 + Math.sin(t * 16) * 0.8 : j.gogoLit ? 1.5 : 1.05 + Math.sin(t * 2) * 0.2;
-    const pad = (v: number, n: number): string => String(Math.max(0, Math.floor(v))).slice(-n).padStart(n, ' ');
-    const credit = Math.min(50, cash / Math.max(1, j.coinValue));
-    this.led.show([[pad(credit, 2), 0.05], [bonus ? pad(j.bonusMedalsRemaining, 3) : j.pendingBonus ? '777' : pad(j.gamesSinceBonus, 3), 0.39], [pad(j.lastPayoutMedals, 2), 0.78]]);
+    const beat = 0.9 + 0.1 * Math.sin(t * 9);
+    this.lamp.emissiveIntensity = this.glow * 1.25 * beat;
+    this.halo.visible = this.glow > 0.01;
+    this.halo.material.opacity = this.glow * 0.3 * beat;
+    this.data.show(j.dataLamp);
+    this.data.mat.emissiveIntensity = j.activeBonus ? 1 + 0.25 * Math.sin(t * 12) : 0.95;
+
+    // Medals ease to their new level instead of jumping
+    const level = (n: number, full: number): number => (n > 0 ? 0.16 + 0.84 * Math.min(1, n / full) ** 0.62 : 0);
+    this.boxLevel = damp(this.boxLevel, level(j.dolubakoMedals, 1500), 9, dt);
+    this.fill.visible = this.boxLevel > 0.02;
+    if (this.fill.visible) {
+      const top = this.boxLevel * (DOLUBAKO.h - 0.022);
+      if (Math.abs(this.fillBed.scale.y - top) > 1e-5) {
+        // Pressed against the wall the medals keep their size; only more rows come into sight
+        const uv = this.fillBed.geometry.getAttribute('uv');
+        const pos = this.fillBed.geometry.getAttribute('position');
+        for (let i = 0; i < 24; i++) if (i < 8 || i > 15) uv.setY(i, (pos.getY(i) * top) / DOLUBAKO.h);
+        uv.needsUpdate = true;
+      }
+      this.fillBed.scale.y = top;
+      this.fillTop.position.y = 0.008 + top;
+      this.fillTop.scale.y = 0.35 + 0.65 * this.boxLevel;
+    }
+    this.boxRing.visible = j.dolubakoMedals > 0 || j.trayMedals >= 50;
+
+    this.fine.visible = this.distance < JUGGLER_NEAR;
+    if (!this.fine.visible) return;
+    this.trayLevel = damp(this.trayLevel, level(j.trayMedals, 400), 9, dt);
+    this.tray.visible = this.trayLevel > 0.02;
+    this.tray.scale.set(0.45 + 0.55 * Math.min(1, this.trayLevel * 1.5), Math.max(0.05, this.trayLevel), 0.7 + 0.3 * this.trayLevel);
+
+    this.lever.rotation.x = JUGGLER_LEVER.rest + clamp01(j.leverPull) * JUGGLER_LEVER.swing;
+    for (let i = 0; i < 3; i++) {
+      this.caps[i].position.z = JUGGLER_STOP.z - clamp01(j.buttonPress[i]) * JUGGLER_STOP.travel;
+      this.rings[i].material = this.ringMaterial(j.reelSpinning[i]);
+    }
+    this.ejectCap.position.z = -clamp01(j.ejectButtonPress) * 0.014;
+    this.tiles.forEach((tile, i) => {
+      const lit = i < 3 ? j.betMedals >= 3 - i : j.statusLamps[JUGGLER_STATUS[i - 3][1]];
+      if (lit === tile.lit) return;
+      tile.lit = lit;
+      tile.mesh.material = this.lib.jugglerTile(tile.label, lit);
+    });
+    const card = j.icCardBalance > 0;
+    this.cardLed.material = this.cardMaterial(card);
+    this.cardHalo.visible = card;
+    const blank = (v: number, n: number): string => (v > 0 ? String(Math.floor(v)).slice(-n) : '').padStart(n, ' ');
+    this.led.show(String(Math.max(0, Math.min(50, Math.floor(j.credit)))).padStart(2, '0'), blank(j.bonusCountDisplay, 3), blank(j.payoutDisplay, 2));
   }
 }
 
@@ -2891,6 +3256,321 @@ function zoneWins(type: RouletteBetType, n: number): boolean {
   }
 }
 
+/* ------------------------------ card room --------------------------- */
+
+const POKER = { x: -6.5, y: 1.02, z: 2 } as const;
+const BACCARAT = { x: 6.5, y: 1.02, z: 2 } as const;
+/** Where the decks sit, table space: on the dealer's right hand. */
+const CARD_SHOE = { x: -1.55, y: 0.12, z: -0.72 } as const;
+/** Shoe mouth and the middle of the spread, for the dealer's hand. */
+export const CARD_TABLES = {
+  poker: { shoe: new THREE.Vector3(POKER.x + CARD_SHOE.x, POKER.y + 0.14, POKER.z + CARD_SHOE.z), spread: new THREE.Vector3(POKER.x, POKER.y + 0.12, POKER.z - 0.5) },
+  baccarat: { shoe: new THREE.Vector3(BACCARAT.x + CARD_SHOE.x, BACCARAT.y + 0.14, BACCARAT.z + CARD_SHOE.z), spread: new THREE.Vector3(BACCARAT.x, BACCARAT.y + 0.12, BACCARAT.z - 0.5) }
+} as const;
+/** Cards lie on shallow easels so the view over the player's shoulder can read them. */
+const EASEL = 0.3;
+
+/** A racetrack table: padded rail, printed cloth, chip tray, easels for the hands and seats for the other players. */
+function buildCardTable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: w, y: h, z: d } = p.size;
+  const poker = p.kind === 'poker_table';
+  const felt = poker ? POKER_FELT : BACCARAT_FELT;
+  const track = (tw: number, td: number, corner: number): THREE.Shape => {
+    const s = new THREE.Shape();
+    const [a, b, r] = [tw / 2, td / 2, corner];
+    s.moveTo(-a + r, -b);
+    s.lineTo(a - r, -b);
+    s.absarc(a - r, -b + r, r, -Math.PI / 2, 0, false);
+    s.lineTo(a, b - r);
+    s.absarc(a - r, b - r, r, 0, Math.PI / 2, false);
+    s.lineTo(-a + r, b);
+    s.absarc(-a + r, b - r, r, Math.PI / 2, Math.PI, false);
+    s.lineTo(-a, -b + r);
+    s.absarc(-a + r, -b + r, r, Math.PI, Math.PI * 1.5, false);
+    return s;
+  };
+  const corner = poker ? 0.96 : 0.5;
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, 0, () => {
+    const wood = lib.surface('wood', poker ? 0x5a2f1c : 0x3a2030, 0.45);
+    const slab = new THREE.ExtrudeGeometry(track(w - 0.12, d - 0.12, corner), { depth: 0.1, bevelEnabled: false, curveSegments: 20 });
+    slab.rotateX(-Math.PI / 2);
+    batch.add(wood, slab, 0, h - 0.1, 0);
+    const cloth = new THREE.ShapeGeometry(track(w - 0.3, d - 0.3, corner - 0.08), 20);
+    const pos = cloth.getAttribute('position');
+    const uv = cloth.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, pos.getX(i) / felt.w + 0.5, pos.getY(i) / felt.d + 0.5);
+    cloth.rotateX(-Math.PI / 2);
+    batch.add(poker ? lib.pokerFelt() : lib.baccaratFelt(), cloth, 0, h + 0.004, 0, { keepUv: true, cast: false });
+    // Leather rail as a tube swept round the track
+    const outline = track(w - 0.16, d - 0.16, corner).getSpacedPoints(96).map((v) => new THREE.Vector3(v.x, 0, v.y));
+    outline.pop();
+    parts.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outline, true), 128, 0.085, 10, true), poker ? 0x2a1410 : 0x14182e, 0, h + 0.02, 0);
+    for (const s of [-1, 1]) {
+      parts.cyl(0x4a2415, s * w * 0.26, (h - 0.1) / 2, 0, 0.2, 0.36, h - 0.1, 18);
+      parts.cyl(0xd8a13a, s * w * 0.26, 0.05, 0, 0.44, 0.48, 0.08, 22);
+    }
+    // Dealer's bank
+    parts.box(0x2a2430, 0.15, h + 0.02, -d / 2 + 0.3, 1.1, 0.05, 0.2);
+    for (let i = 0; i < 7; i++) for (let k = 0; k < 4; k++) parts.cyl(CHIP_TONES[i % 5], -0.27 + i * 0.14, h + 0.07, -d / 2 + 0.24 + k * 0.034, 0.05, 0.05, 0.028, 12, { rx: Math.PI / 2 });
+    // Deck or shoe
+    batch.at(CARD_SHOE.x, h, CARD_SHOE.z, -0.5, () => {
+      batch.box(lib.flat(poker ? 0x1a0d10 : 0x101a3a, 0.35, 0.2), 0, 0.085, 0, 0.3, 0.15, 0.44, { rx: 0.12 });
+      for (const s of [-1, 1]) batch.box(lib.gold(), s * 0.158, 0.095, 0, 0.02, 0.19, 0.46, { rx: 0.12 });
+      batch.box(lib.flat(0xfffaf0, 0.6), 0, 0.08, 0.22, 0.27, 0.1, 0.012, { rx: -0.6 });
+    });
+    const easel = (cx: number, z: number, len: number): void => {
+      batch.box(lib.flat(poker ? 0x0a3a28 : 0x0c1f58, 0.7, 0.05), cx, h + 0.014 + (CARD.h / 2) * Math.sin(EASEL), z, len, 0.014, CARD.h + 0.02, { rx: EASEL });
+      batch.box(lib.gold(), cx, h + 0.016, z + (CARD.h / 2 + 0.012) * Math.cos(EASEL), len, 0.026, 0.012);
+    };
+    if (poker) {
+      easel(0, POKER_FELT.board.z, 5 * POKER_FELT.board.gap + 0.02);
+      for (const { z } of [POKER_HANDS.player, POKER_HANDS.dealer]) easel(0, z, 0.72);
+    } else for (const { x: hx, z } of [BACCARAT_FELT.player, BACCARAT_FELT.banker]) easel(hx + 0.33, z, 1.06);
+    for (const [sx, sz] of poker ? [[-1.7, 1.55], [1.7, 1.55], [-2.75, 0.3], [2.75, 0.3]] : [[-1.75, 1.6], [1.75, 1.6]]) stool(parts, sx, sz, poker ? 0x1d5a3e : 0x1c3a8a, 0.66);
+    // A few stacks in front of the empty seats
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) chipStack(parts, s * (1.42 + i * 0.13), h + 0.008, 0.7 - (i % 2) * 0.1, 3 + ((i * 5) % 6), CHIP_TONES[(i + (s > 0 ? 2 : 0)) % 5]);
+  });
+}
+
+const POKER_HANDS = { player: { x: -0.17, z: 0.66 }, dealer: { x: -0.17, z: -0.72 } } as const;
+
+/** One fan of cards. Anything newly dealt leaves the shoe by itself, so it needs no timing from the simulation. */
+class DealtHand {
+  private readonly slots: Array<{ mesh: THREE.Mesh; key: string; wait: number; fly: number; turn: number }> = [];
+
+  constructor(private readonly lib: MaterialLibrary, parent: THREE.Object3D, geo: THREE.BufferGeometry, max: number, private readonly home: { x: number; z: number }, private readonly gap: number) {
+    for (let i = 0; i < max; i++) {
+      const mesh = new THREE.Mesh(geo, [lib.cardBack(), lib.cardBack()]);
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.visible = false;
+      parent.add(mesh);
+      this.slots.push({ mesh, key: '', wait: 0, fly: 0, turn: 0 });
+    }
+  }
+
+  /** `queue(k)` is the delay in seconds of the k-th card to arrive in this frame. */
+  lay(cards: readonly PlayingCard[], faceDown: boolean, dt: number, queue: (i: number) => number, rush = false): void {
+    let fresh = 0;
+    this.slots.forEach((slot, i) => {
+      const card = cards[i];
+      const { mesh } = slot;
+      if (!card) {
+        slot.key = '';
+        mesh.visible = false;
+        return;
+      }
+      const key = card.rank + card.suit;
+      if (slot.key !== key) {
+        slot.key = key;
+        slot.wait = queue(fresh++);
+        slot.fly = slot.turn = 0;
+      }
+      // A face-down card never carries its print, so no reflection or angle can give it away
+      mesh.material = [faceDown && slot.turn === 0 ? this.lib.cardBack() : this.lib.cardFace(card), this.lib.cardBack()];
+      slot.wait = rush ? 0 : Math.max(0, slot.wait - dt);
+      if (slot.wait === 0) slot.fly = Math.min(1, slot.fly + dt / 0.38);
+      if (!faceDown && slot.fly > 0.45) slot.turn = Math.min(1, slot.turn + dt / 0.28);
+      else if (faceDown) slot.turn = 0;
+      mesh.visible = slot.fly > 0;
+      const e = smooth(0, 1, slot.fly);
+      const f = smooth(0, 1, slot.turn);
+      const rest = 0.032 + (CARD.h / 2) * Math.sin(EASEL);
+      mesh.position.set(
+        THREE.MathUtils.lerp(CARD_SHOE.x, this.home.x + i * this.gap, e),
+        THREE.MathUtils.lerp(CARD_SHOE.y, rest, e) + Math.sin(slot.fly * Math.PI) * 0.16 + Math.sin(f * Math.PI) * 0.17,
+        THREE.MathUtils.lerp(CARD_SHOE.z, this.home.z, e)
+      );
+      mesh.rotation.set(EASEL * e, THREE.MathUtils.lerp(-0.9, (1 - i) * 0.02, e), Math.PI * (1 - f));
+    });
+  }
+}
+
+/** Hold'em against the house: two hands, the board, the pot and the player's stake. */
+class PokerRig {
+  readonly group = new THREE.Group();
+  private readonly player: DealtHand;
+  private readonly dealer: DealtHand;
+  private readonly board: DealtHand;
+  private readonly pot: ChipPile;
+  private readonly bet: ChipPile;
+  private readonly spot = new THREE.Vector3();
+
+  constructor(lib: MaterialLibrary) {
+    this.group.position.set(POKER.x, POKER.y, POKER.z);
+    const geo = cardGeometry();
+    this.player = new DealtHand(lib, this.group, geo, 2, POKER_HANDS.player, 0.34);
+    this.dealer = new DealtHand(lib, this.group, geo, 2, POKER_HANDS.dealer, 0.34);
+    this.board = new DealtHand(lib, this.group, geo, 5, { x: -2 * POKER_FELT.board.gap, z: POKER_FELT.board.z }, POKER_FELT.board.gap);
+    [this.pot, this.bet] = [new ChipPile(lib), new ChipPile(lib)];
+    this.group.add(this.pot.group, this.bet.group);
+  }
+
+  update(p: PokerState, dt: number): void {
+    this.player.lay(p.playerCards, false, dt, (i) => i * 0.36);
+    this.dealer.lay(p.dealerCards, p.dealerCardsHidden, dt, (i) => 0.18 + i * 0.36);
+    this.board.lay(p.communityCards, false, dt, (i) => i * 0.2);
+    const over = p.phase === 'showdown';
+    const live = p.phase !== 'idle';
+    const won = over && p.lastDelta > 0;
+    const lost = over && p.lastDelta < 0;
+    const { pot, bet } = POKER_FELT;
+    // The pot slides to whoever took it
+    this.pot.update(live ? p.pot : 0, won ? this.spot.set(0.75, 0.006, 0.72) : lost ? this.spot.set(0.15, 0.05, -0.95) : this.spot.set(pot.x, 0.006, pot.z), over ? dt * 0.35 : dt);
+    this.bet.update(live && !over ? p.playerBet : 0, this.spot.set(bet.x, 0.006, bet.z), dt);
+  }
+}
+
+/** Punto banco: PLAYER and BANKER hands side by side and a stake on one of three zones. */
+class BaccaratRig {
+  readonly group = new THREE.Group();
+  private readonly player: DealtHand;
+  private readonly banker: DealtHand;
+  private readonly bet: ChipPile;
+  private readonly payout: ChipPile;
+  private readonly glow: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private readonly spot = new THREE.Vector3();
+  private time = 0;
+
+  constructor(lib: MaterialLibrary) {
+    this.group.position.set(BACCARAT.x, BACCARAT.y, BACCARAT.z);
+    const geo = cardGeometry();
+    this.player = new DealtHand(lib, this.group, geo, 3, { x: BACCARAT_FELT.player.x, z: BACCARAT_FELT.player.z }, 0.33);
+    this.banker = new DealtHand(lib, this.group, geo, 3, { x: BACCARAT_FELT.banker.x, z: BACCARAT_FELT.banker.z }, 0.33);
+    [this.bet, this.payout] = [new ChipPile(lib), new ChipPile(lib)];
+    const plane = new THREE.PlaneGeometry(1.25, 0.72);
+    plane.rotateX(-Math.PI / 2);
+    this.glow = new THREE.Mesh(plane, new THREE.MeshBasicMaterial({ color: 0xffd45a, map: lib.softGlow(), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.glow.renderOrder = 3;
+    this.group.add(this.bet.group, this.payout.group, this.glow);
+  }
+
+  update(b: BaccaratState, dt: number): void {
+    this.time += dt;
+    const settled = b.phase === 'settled';
+    // Player, banker, player, banker, then the third cards
+    this.player.lay(b.playerCards, false, dt, (i) => i * 0.44, settled);
+    this.banker.lay(b.bankerCards, false, dt, (i) => 0.22 + i * 0.44, settled);
+    const zone = BACCARAT_FELT.bet[b.betSide ?? 'player'];
+    const won = settled && b.lastDelta > 0;
+    const lost = settled && b.lastDelta < 0;
+    const stake = b.phase === 'idle' || !b.betSide ? 0 : b.bet;
+    this.bet.update(stake, lost ? this.spot.set(0.15, 0.05, -0.95) : this.spot.set(zone.x - 0.33, 0.006, zone.z), lost ? dt * 0.35 : dt);
+    this.payout.update(won ? b.lastDelta : 0, this.spot.set(zone.x - 0.33, 0.006, zone.z + 0.24), dt);
+    this.glow.visible = settled && b.winner !== null;
+    if (b.winner) {
+      const w = BACCARAT_FELT.bet[b.winner];
+      this.glow.position.set(w.x, 0.016, w.z);
+      this.glow.material.opacity = 0.4 + 0.25 * Math.sin(this.time * 7);
+    }
+  }
+}
+
+/* --------------------------- cash-out points ------------------------ */
+
+/** Prize bar sealed in its clear case, the way the counter hands them over. Lies flat, face up, at the local origin. */
+function prizeBar(lib: MaterialLibrary, batch: GeometryBatch, x: number, y: number, z: number, large: boolean, rx = 0): void {
+  const [w, h] = large ? [0.2, 0.13] : [0.13, 0.085];
+  batch.box(lib.flat(large ? 0x7a0f22 : 0x16356e, 0.5, 0.1), x, y, z, w, 0.018, h, { rx });
+  batch.box(lib.gold(), x, y + 0.014, z, w * 0.66, 0.018, h * 0.62, { rx, cast: false });
+}
+
+/** Prize exchange: glass counter of gold, velvet shelves behind. Local +Z faces the guests. */
+function buildPrizeExchange(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: d, y: h, z: w } = p.size;
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, -Math.PI / 2, () => {
+    const gold = lib.gold();
+    const wood = lib.surface('wood', 0x3a1a14, 0.45);
+    batch.box(wood, 0, 0.36, 0, w, 0.72, d);
+    for (let i = 0; i < 6; i++) batch.box(gold, (i - 2.5) * (w / 6), 0.38, d / 2 + 0.006, w / 6 - 0.16, 0.44, 0.014, { cast: false });
+    batch.box(lib.flat(0x1c0508, 0.9), 0, 0.735, 0.25, w - 0.08, 0.03, d - 0.6);
+    // Display case: lit from under its brass lid
+    for (const s of [-1, 1]) {
+      batch.box(gold, s * (w / 2 - 0.02), (0.72 + h) / 2, d / 2 - 0.03, 0.035, h - 0.72, 0.035);
+      batch.box(gold, s * (w / 2 - 0.02), (0.72 + h) / 2, -0.35, 0.035, h - 0.72, 0.035);
+    }
+    batch.box(lib.emissive(0xffe2b0, 2), 0, h - 0.07, d / 2 - 0.09, w - 0.12, 0.018, 0.03, { cast: false });
+    batch.box(gold, 0, h - 0.045, d / 2 - 0.03, w, 0.025, 0.04);
+    batch.box(lib.surface('marble', 0xf0e0c4, 0.3), 0, h - 0.02, -0.62, w, 0.05, d - 1.24);
+    const glass = lib.glass(0xe8f6ff, 0.14);
+    batch.box(glass, 0, h - 0.02, 0.33, w, 0.016, 1.3, { cast: false });
+    batch.box(glass, 0, (0.74 + h) / 2, d / 2 - 0.02, w - 0.05, h - 0.78, 0.012, { cast: false });
+    // Two velvet steps: large bars in front, small ones behind
+    batch.box(lib.flat(0x5a0f1e, 0.95), 0, 0.79, 0.12, w - 0.3, 0.1, 0.5);
+    for (let i = 0; i < 13; i++) prizeBar(lib, batch, (i - 6) * 0.35, 0.775, 0.66, true, 0.22);
+    for (let r = 0; r < 2; r++) for (let i = 0; i < 17; i++) prizeBar(lib, batch, (i - 8) * 0.27, 0.865, 0.24 - r * 0.2, false, 0.22);
+    // Back wall: shelves of boxed prizes and a small safe
+    batch.box(wood, 0, 1.5, -d / 2 - 1.35, w, 3, 0.2);
+    for (let l = 0; l < 3; l++) {
+      batch.box(gold, 0, 1.15 + l * 0.55, -d / 2 - 1.12, w - 0.2, 0.03, 0.34);
+      batch.box(lib.emissive(0xffcf8a, 1.5), 0, 1.13 + l * 0.55, -d / 2 - 0.97, w - 0.24, 0.014, 0.014, { cast: false });
+      for (let i = 0; i < 11; i++) parts.box([0x8a1830, 0x1d3f7a, 0xe8dcc0, 0x2f6b4a, 0xc99a3a][(i * 3 + l) % 5], (i - 5) * 0.44, 1.28 + l * 0.55, -d / 2 - 1.14, 0.3, 0.16 + ((i + l) % 3) * 0.06, 0.22);
+    }
+    // Lit name over the counter
+    for (const s of [-1, 1]) batch.cyl(gold, s * (w / 2 - 0.3), 1.75, -d / 2 + 0.1, 0.035, 0.035, 3.5 - h + 1.0, 12);
+    batch.box(lib.flat(0x1c0a0c, 0.4), 0, 2.85, -d / 2 + 0.1, w, 0.72, 0.16);
+    const sign = lib.sign('景品交換所', { width: w - 0.16, height: 0.6, background: '#2a0810', color: '#ffe9b8', glow: '#ffae3c', border: '#ffd06a', emissive: 0.6 });
+    for (const s of [-1, 1]) batch.add(sign, new THREE.PlaneGeometry(w - 0.16, 0.6), 0, 2.85, -d / 2 + 0.1 + s * 0.084, { ry: s > 0 ? 0 : Math.PI, keepUv: true, cast: false });
+  });
+}
+
+/** IC card settlement machine: a white parlour kiosk with a lit screen. Local +Z faces the guest. */
+function buildSettlementKiosk(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: d, y: h, z: w } = p.size;
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, -Math.PI / 2, () => {
+    const shell = lib.lacquer(0xe6e9ee);
+    const navy = lib.flat(0x10203c, 0.35, 0.2);
+    batch.box(navy, 0, 0.06, 0, w - 0.06, 0.12, d - 0.04);
+    batch.add(shell, sideProfile([[-d / 2, 0.1], [d / 2, 0.1], [d / 2, 0.86], [d / 2 - 0.24, 1.0], [d / 2 - 0.42, 1.78], [d / 2 - 0.12, 1.84], [d / 2 - 0.12, h], [-d / 2, h]], 0, w, 0.02), 0, 0, 0);
+    for (const s of [-1, 1]) batch.box(lib.neon(0x2fb4ff, 2.6, 2.6), s * (w / 2 - 0.035), 0.5, d / 2 + 0.022, 0.02, 0.66, 0.012, { cast: false });
+    const head = lib.sign('精算機', { width: w - 0.14, height: 0.24, background: '#0a2a6a', color: '#ffffff', glow: '#5ac8ff', emissive: 0.45 });
+    batch.add(head, new THREE.PlaneGeometry(w - 0.14, 0.23), 0, 1.972, d / 2 - 0.094, { keepUv: true, cast: false });
+    const screen = lib.canvas('settlement-screen', 1024, 560, (ctx, cw, ch) => {
+      const g = ctx.createLinearGradient(0, 0, 0, ch);
+      g.addColorStop(0, '#e8f6ff');
+      g.addColorStop(1, '#9ad4ff');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.fillStyle = '#0a3a8a';
+      ctx.fillRect(0, 0, cw, 104);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 58px "Hiragino Sans", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('ICカード精算', cw / 2, 56);
+      ctx.fillStyle = '#0a2a5a';
+      ctx.font = '800 52px "Hiragino Sans", sans-serif';
+      ctx.fillText('カードを入れてください', cw / 2, 196);
+      // Card sliding into its slot
+      ctx.fillStyle = '#1f63d8';
+      ctx.beginPath();
+      ctx.roundRect(cw / 2 - 130, 262, 260, 160, 18);
+      ctx.fill();
+      ctx.fillStyle = '#ffd257';
+      ctx.fillRect(cw / 2 - 98, 306, 56, 44);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 44px Arial, sans-serif';
+      ctx.fillText('IC', cw / 2 + 66, 384);
+      ctx.fillStyle = '#e0303e';
+      ctx.beginPath();
+      ctx.moveTo(cw / 2 - 52, 450);
+      ctx.lineTo(cw / 2 + 52, 450);
+      ctx.lineTo(cw / 2, 520);
+      ctx.fill();
+    }, 0.42);
+    const lean = -Math.atan2(0.18, 0.78);
+    batch.box(navy, 0, 1.4, d / 2 - 0.316, w - 0.24, 0.72, 0.03, { rx: lean });
+    batch.add(screen, new THREE.PlaneGeometry(w - 0.34, 0.62), 0, 1.402, d / 2 - 0.298, { rx: lean, keepUv: true, cast: false });
+    // Card slot, note tray and keypad on the sloping desk
+    const desk = -Math.atan2(0.24, 0.14);
+    batch.box(navy, -0.42, 0.95, d / 2 - 0.1, 0.36, 0.13, 0.02, { rx: desk });
+    batch.box(lib.emissive(0x35e0ff, 2), -0.42, 0.96, d / 2 - 0.092, 0.26, 0.014, 0.02, { rx: desk, cast: false });
+    for (let r = 0; r < 2; r++) for (let k = 0; k < 4; k++) batch.box(lib.flat(0x3a4a66, 0.4), 0.28 + k * 0.1, 0.915 + r * 0.05, d / 2 - 0.085 - r * 0.085, 0.07, 0.02, 0.05);
+    batch.box(navy, 0, 0.66, d / 2 + 0.018, 0.86, 0.16, 0.02);
+    batch.box(lib.emissive(0x8affc0, 1.6), 0, 0.72, d / 2 + 0.028, 0.7, 0.014, 0.012, { cast: false });
+    cabinetLabel(lib, batch, '紙幣', 0, 0.53, d / 2 + 0.024, 0.3, 0.07, '#8affc0');
+  });
+}
+
 /** Cocktail bar with a mirrored, underlit back shelf. Local +Z faces the guests. */
 function buildBar(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, x: number, bottom: number, z: number, w: number, h: number, d: number, yaw: number, shelfGap: number): void {
   fixture(batch, parts, x, bottom, z, yaw, () => {
@@ -2937,6 +3617,8 @@ function buildCasinoHall(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
   const gold = lib.gold();
   const cream = lib.surface('marble', 0xf0e0c4, 0.35);
   const chase = chaseMaterials(lib);
+  const cx = (minX + maxX) / 2;
+  const cz = (minZ + maxZ) / 2;
 
   // Forecourt and a neon skyline seen through the south glazing
   batch.ground(lib.surface('pavers', 0x8a6a5a, 0.9), -80, 80, maxZ, 60, WALK_Y - 0.01);
@@ -2981,9 +3663,9 @@ function buildCasinoHall(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
 
   // Wainscot, damask panels, sconces and a cove on the three solid walls
   const walls: Array<[number, number, number, number]> = [
-    [0, minZ + 0.31, 0, maxX - minX - 0.6],
-    [minX + 0.31, 0, Math.PI / 2, maxZ - minZ - 0.6],
-    [maxX - 0.31, 0, -Math.PI / 2, maxZ - minZ - 0.6]
+    [cx, minZ + 0.31, 0, maxX - minX - 0.6],
+    [minX + 0.31, cz, Math.PI / 2, maxZ - minZ - 0.6],
+    [maxX - 0.31, cz, -Math.PI / 2, maxZ - minZ - 0.6]
   ];
   const damask = lib.surface('stucco', 0x6a1628, 0.85);
   for (const [x, z, yaw, len] of walls) fixture(batch, parts, x, 0, z, yaw, () => {
@@ -3004,7 +3686,8 @@ function buildCasinoHall(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
   });
 
   // Lobby arch between the front columns: the first thing you see
-  batch.at(0, 0, 8, 0, () => {
+  batch.at(0, 0, 11, 0, () => {
+    for (const s of [-1, 1]) for (const k of [3.2, 7.6]) batch.cyl(gold, s * k, (6.2 + H) / 2, 0, 0.035, 0.035, H - 6.2, 8, { cast: false });
     batch.box(lib.flat(0x24080f, 0.5, 0.2), 0, 5.45, 0, 17, 1.5, 0.5);
     for (const y of [4.66, 6.24]) batch.box(gold, 0, y, 0, 17.2, 0.1, 0.62);
     for (const s of [-1, 1]) {
@@ -3013,31 +3696,31 @@ function buildCasinoHall(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
     }
     batch.box(lib.neon(0xff2f7a, 3.2, 3.2), 0, 4.55, 0.28, 16.8, 0.06, 0.06, { cast: false });
   });
-  for (const s of [-1, 1]) neonPalm(lib, batch, s * 7.4, 0.1, 13.2, 0.8);
+  for (const s of [-1, 1]) neonPalm(lib, batch, s * 7.4, 0.1, 17.4, 0.8);
 
   // Exit boxes over the doorway, readable from the floor
   for (const [x, text] of [[-2.4, 'EXIT 街へ'], [2.4, 'EXIT 家へ']] as const) {
     batch.box(lib.flat(0x101a14, 0.5), x, 4.5, maxZ - 0.42, 2.3, 0.62, 0.16);
     batch.add(lib.sign(text, { width: 2.2, height: 0.54, background: '#04301c', color: '#eafff2', glow: '#2fff8a', border: '#6affb0', emissive: 1.5 }), new THREE.PlaneGeometry(2.2, 0.54), x, 4.5, maxZ - 0.51, { ry: Math.PI, keepUv: true, cast: false });
   }
-  batch.box(gold, 0, 5.3, maxZ, 7.4, 0.3, 0.7);
-  batch.box(lib.flat(0x24080f, 0.5, 0.2), 0, 6.1, maxZ, 7, 1.4, 0.5);
+  batch.box(gold, 0, 5.3, maxZ, 8.6, 0.3, 0.7);
+  batch.box(lib.flat(0x24080f, 0.5, 0.2), 0, 6.2, maxZ, 8.2, 1.6, 0.5);
 
   // Velvet ropes lead in from the doors
   for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
-    const z = 13.6 - i * 1.7;
-    parts.cyl(0xd8a13a, s * 3.9, 0.52, z, 0.03, 0.03, 0.95, 8);
-    parts.cyl(0xd8a13a, s * 3.9, 0.08, z, 0.16, 0.19, 0.06, 14);
-    parts.sphere(0xe8b95a, s * 3.9, 1.02, z, 0.06);
-    if (i < 2) for (let k = 0; k < 6; k++) parts.sphere(0x9a1426, s * 3.9, 0.88 - Math.sin(((k + 0.5) / 6) * Math.PI) * 0.2, z - ((k + 0.5) / 6) * 1.7, 0.05, 1, 1, 3, 6);
+    const z = 19.2 - i * 1.7;
+    parts.cyl(0xd8a13a, s * 4.6, 0.52, z, 0.03, 0.03, 0.95, 8);
+    parts.cyl(0xd8a13a, s * 4.6, 0.08, z, 0.16, 0.19, 0.06, 14);
+    parts.sphere(0xe8b95a, s * 4.6, 1.02, z, 0.06);
+    if (i < 2) for (let k = 0; k < 6; k++) parts.sphere(0x9a1426, s * 4.6, 0.88 - Math.sin(((k + 0.5) / 6) * Math.PI) * 0.2, z - ((k + 0.5) / 6) * 1.7, 0.05, 1, 1, 3, 6);
   }
-  for (const [x, z] of [[-18.6, 13], [18.6, 13], [-18.6, -14.6], [18.6, -14.6]]) pottedPlant(parts, x, z, 1.5, 0xc9983a);
+  for (const [x, z] of [[-26.4, 20], [26.4, 20], [-26.4, -18.2], [26.4, -18.2], [-4.6, -18.6], [14.6, -18.2]]) pottedPlant(parts, x, z, 1.5, 0xc9983a);
   // Lounge booth and cashier's cage fill the empty corners
   for (const s of [-1, 1]) {
-    parts.box(0x7a1626, s * 17.2, 0.36, 8.6, 1.0, 0.5, 4.2);
-    parts.box(0x7a1626, s * 17.75, 0.85, 8.6, 0.3, 0.9, 4.2);
-    parts.cyl(0x2a1a16, s * 15.6, 0.45, 8.6, 0.5, 0.08, 0.05, 20);
-    parts.cyl(0xd8a13a, s * 15.6, 0.25, 8.6, 0.05, 0.2, 0.42, 10);
+    parts.box(0x7a1626, s * 17.2, 0.36, 17.6, 1.0, 0.5, 4.2);
+    parts.box(0x7a1626, s * 17.75, 0.85, 17.6, 0.3, 0.9, 4.2);
+    parts.cyl(0x2a1a16, s * 15.6, 0.45, 17.6, 0.5, 0.08, 0.05, 20);
+    parts.cyl(0xd8a13a, s * 15.6, 0.25, 17.6, 0.05, 0.2, 0.42, 10);
   }
 
   // Coffered ceiling and chandeliers. It casts no shadow, so the key light can model the room from above.
@@ -3046,11 +3729,11 @@ function buildCasinoHall(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
   const rb = new GeometryBatch();
   const ceiling = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ);
   ceiling.rotateX(Math.PI / 2);
-  rb.add(lib.material('casino-ceiling', () => new THREE.MeshStandardMaterial({ color: 0x4a1a24, emissive: 0x5a1a1c, emissiveIntensity: 0.5, roughness: 0.9 })), ceiling, 0, H, 0, { cast: false });
-  for (let i = 0; i <= 8; i++) rb.box(gold, minX + 1 + (i / 8) * (maxX - minX - 2), H - 0.12, 0, 0.18, 0.24, maxZ - minZ, { cast: false });
-  for (let i = 0; i <= 6; i++) rb.box(gold, 0, H - 0.12, minZ + 1 + (i / 6) * (maxZ - minZ - 2), maxX - minX, 0.24, 0.18, { cast: false });
-  for (let i = 0; i < 8; i++) for (let k = 0; k < 6; k++) rb.cyl(lib.emissive(0xffd8a0, 2.2), minX + 1 + ((i + 0.5) / 8) * (maxX - minX - 2), H - 0.03, minZ + 1 + ((k + 0.5) / 6) * (maxZ - minZ - 2), 0.14, 0.14, 0.03, 12, { cast: false });
-  for (const [x, z, s] of [[0, 2, 1.35], [-13.5, 5.2, 0.8], [12.5, -2, 1], [0, -6.5, 0.9]] as const) chandelier(lib, rb, x, H, z, s);
+  rb.add(lib.material('casino-ceiling', () => new THREE.MeshStandardMaterial({ color: 0x4a1a24, emissive: 0x5a1a1c, emissiveIntensity: 0.5, roughness: 0.9 })), ceiling, cx, H, cz, { cast: false });
+  for (let i = 0; i <= 11; i++) rb.box(gold, minX + 1 + (i / 11) * (maxX - minX - 2), H - 0.12, cz, 0.18, 0.24, maxZ - minZ, { cast: false });
+  for (let i = 0; i <= 8; i++) rb.box(gold, cx, H - 0.12, minZ + 1 + (i / 8) * (maxZ - minZ - 2), maxX - minX, 0.24, 0.18, { cast: false });
+  for (let i = 0; i < 11; i++) for (let k = 0; k < 8; k++) rb.cyl(lib.emissive(0xffd8a0, 2.2), minX + 1 + ((i + 0.5) / 11) * (maxX - minX - 2), H - 0.03, minZ + 1 + ((k + 0.5) / 8) * (maxZ - minZ - 2), 0.14, 0.14, 0.03, 12, { cast: false });
+  for (const [x, z, s] of [[0, 4.6, 1.35], [-6.5, -4.4, 0.8], [6.5, -4.4, 0.8], [18.4, -8, 1.1], [0, -11, 0.9], [-15.6, 5.2, 0.8], [18.6, 6.4, 0.8], [0, 17.4, 0.9]] as const) chandelier(lib, rb, x, H, z, s);
   rb.build(roof);
   return roof;
 }
@@ -3282,6 +3965,9 @@ function dressInterior(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBu
   switch (b.id) {
     case 'home_house':
       dressHome(lib, batch, parts);
+      break;
+    case 'girls_bar':
+      dressVelvetPalm(lib, batch, parts, b);
       break;
     case 'corner_store': {
       // Wall of illuminated drink fridges along the north wall
@@ -3678,7 +4364,8 @@ function buildEnterable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartB
   const cx = (minX + maxX) / 2;
   const cz = (minZ + maxZ) / 2;
 
-  const marble = b.id === 'bank' || b.id === 'jewelry_store' || b.id === 'art_gallery' || b.id === 'shell_office';
+  const lounge = b.id === 'girls_bar';
+  const marble = lounge || b.id === 'bank' || b.id === 'jewelry_store' || b.id === 'art_gallery' || b.id === 'shell_office';
   const floorMat = lib.overlay(lib.surface(marble ? 'marble' : 'tile', b.floorColor, 0.32), 2);
   batch.ground(floorMat, minX, maxX, minZ, maxZ, WALK_Y + 0.012);
   for (const w of b.walls) buildWall(lib, batch, b, w);
@@ -3710,12 +4397,14 @@ function buildEnterable(lib: MaterialLibrary, batch: GeometryBatch, parts: PartB
     rb.box(trim, cx, h + 0.97, cz + s * (d / 2 - 0.14), w + 0.1, 0.1, 0.4);
     rb.box(trim, cx + s * (w / 2 - 0.14), h + 0.97, cz, 0.4, 0.1, d - 0.66);
   }
-  const ceiling = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ);
-  ceiling.rotateX(Math.PI / 2);
-  rb.add(ceilingMaterial(lib), ceiling, cx, h + 0.01, cz, { cast: false });
+  if (!lounge) {
+    const ceiling = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ);
+    ceiling.rotateX(Math.PI / 2);
+    rb.add(ceilingMaterial(lib), ceiling, cx, h + 0.01, cz, { cast: false });
+  } else velvetCeiling(lib, rb, b);
   const cool = b.id === 'corner_store' || b.id === 'pharmacy' || b.id === 'laundromat';
   const fixtureMat = lib.emissive(cool ? 0xf4f9ff : 0xffe3b0, 1.9);
-  const nx = Math.round((maxX - minX) / 6.5);
+  const nx = lounge ? 0 : Math.round((maxX - minX) / 6.5);
   const nz = Math.round((maxZ - minZ) / 6);
   for (let i = 0; i < nx; i++) {
     for (let j = 0; j < nz; j++) {
@@ -3790,16 +4479,16 @@ function buildStorefront(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
   const face = facade(b.bounds, dir);
   const yaw = DIR_YAW[dir];
   const classical = b.id === 'bank' || b.id === 'art_gallery';
-  const fasciaH = b.height > 6 ? 1.7 : 1.35;
+  const fasciaH = b.height > 6 ? 1.7 : b.id === 'girls_bar' ? 1.85 : 1.35;
   const fasciaY = b.height - fasciaH / 2 + 0.25;
-  const signW = Math.min(b.id === 'bank' ? 17 : 11, face.length - 3);
+  const signW = Math.min(b.id === 'bank' ? 17 : b.id === 'girls_bar' ? 8.4 : 11, face.length - 3);
   const signH = fasciaH * 0.84;
   const sign = lib.sign(b.displaySign, { ...ENTERABLE_SIGNS[b.id], width: signW, height: signH });
   const back = lib.flat(0x2a2422, 0.6);
 
   // Local +Z points out of the facade
   fixture(batch, parts, face.x, 0, face.z, yaw, () => {
-    batch.box(classical ? stone : b.id === 'shell_office' ? lib.flat(0x10151b, 0.25, 0.5) : accent, 0, fasciaY, 0.3, face.length + 1, fasciaH, 0.62);
+    batch.box(classical ? stone : b.id === 'shell_office' ? lib.flat(0x10151b, 0.25, 0.5) : b.id === 'girls_bar' ? lib.lacquer(VELVET.plum) : accent, 0, fasciaY, 0.3, face.length + 1, fasciaH, 0.62);
     batch.box(back, 0, fasciaY, 0.65, signW + 0.24, signH + 0.18, 0.12);
     batch.add(sign, new THREE.PlaneGeometry(signW, signH), 0, fasciaY, 0.722, { keepUv: true, cast: false });
     const doorway = b.id === 'bank' ? 5 : 3.6;
@@ -3835,6 +4524,8 @@ function buildStorefront(lib: MaterialLibrary, batch: GeometryBatch, parts: Part
           new THREE.PlaneGeometry(1.5, 3.4), s * 6.35, 2.9, 0.42, { keepUv: true }
         );
       }
+    } else if (b.id === 'girls_bar') {
+      dressVelvetFront(lib, batch, parts, b, face.length, fasciaY, fasciaH, signW, signH);
     } else if (b.id === 'shell_office' || b.id === 'laundromat') {
       // Slim cantilevered canopy with a light strip
       const glow = lib.emissive(b.accentColor, 2.2);
@@ -4234,7 +4925,68 @@ function buildStreetDetail(lib: MaterialLibrary, batch: GeometryBatch, parts: Pa
 const onBeachBuilding = (x: number, z: number, pad: number): boolean =>
   CITY_LAYOUT.decorativeBuildings.some((b) => inRect(b.bounds, x, z, pad));
 
+/** A nameless little kiosk by the beach road: dark tile, one frosted window and a lamp. Local +Z is the window side. */
+function buildTucBooth(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: ExteriorPropSpec): void {
+  const { x: w, y: h, z: d } = p.size;
+  const y = visualGroundY(p.pos.x, p.pos.z);
+  fixture(batch, parts, p.pos.x, y, p.pos.z, Math.PI + (p.yaw ?? 0), () => {
+    const tile = lib.surface('stucco', 0x4a4540, 0.8);
+    const dark = lib.flat(0x24201e, 0.6, 0.1);
+    const front = d / 2;
+    batch.box(dark, 0, 0.1, 0, w + 0.16, 0.2, d + 0.16);
+    batch.box(tile, 0, h / 2, 0, w, h, d);
+    batch.box(dark, 0, h + 0.07, 0.12, w + 0.4, 0.16, d + 0.6);
+    batch.box(lib.plate(0xb08a50, 0.4), 0, h - 0.03, front + 0.4, w + 0.36, 0.05, 0.04);
+    // Recessed window: warm room behind frosted glass, a brass sill and a pass-through drawer
+    batch.box(lib.flat(0x14100e, 0.7), 0.35, 1.62, front + 0.004, 1.7, 1.12, 0.02);
+    const room = lib.canvas('tuc-window', 768, 480, (ctx, cw, ch) => {
+      const g = ctx.createRadialGradient(cw / 2, ch * 0.3, 20, cw / 2, ch * 0.5, cw * 0.62);
+      g.addColorStop(0, '#fff1c8');
+      g.addColorStop(0.5, '#ffc46a');
+      g.addColorStop(1, '#8a4a1a');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, cw, ch);
+      // The clerk, no more than a shadow on the glass
+      ctx.fillStyle = 'rgba(70,34,14,0.55)';
+      ctx.beginPath();
+      ctx.arc(cw * 0.5, ch * 0.44, 52, 0, Math.PI * 2);
+      ctx.ellipse(cw * 0.5, ch * 0.86, 128, 128, 0, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.1)';
+      for (let x = 0; x < cw; x += 24) ctx.fillRect(x, 0, 12, ch);
+      ctx.fillStyle = '#20140c';
+      ctx.fillRect(0, ch * 0.8, cw, 10);
+      for (const x of [0.25, 0.75]) ctx.fillRect(cw * x - 4, 0, 8, ch * 0.8);
+      ctx.beginPath();
+      ctx.ellipse(cw * 0.5, ch * 0.9, 120, 30, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }, 1.05);
+    batch.add(room, new THREE.PlaneGeometry(1.56, 0.98), 0.35, 1.62, front + 0.018, { keepUv: true, cast: false });
+    const brass = lib.plate(0xd0a050, 0.3);
+    batch.box(brass, 0.35, 1.03, front + 0.12, 1.84, 0.05, 0.28);
+    for (const s of [-1, 1]) batch.box(brass, 0.35 + s * 0.83, 1.62, front + 0.03, 0.05, 1.16, 0.05);
+    batch.box(brass, 0.35, 2.2, front + 0.03, 1.71, 0.05, 0.05);
+    batch.box(lib.plate(0x9aa0a8, 0.35), 0.35, 0.86, front + 0.03, 0.62, 0.2, 0.06);
+    // Steel door for the staff, a camera, and the smallest sign that would do
+    batch.box(lib.flat(0x3a3f45, 0.5, 0.4), -1.35, 1.15, front + 0.02, 0.86, 2.0, 0.05);
+    batch.cyl(brass, -1.05, 1.1, front + 0.07, 0.03, 0.03, 0.05, 12, { rx: Math.PI / 2 });
+    batch.box(dark, 1.72, 2.55, front + 0.16, 0.12, 0.12, 0.26, { rx: 0.25 });
+    batch.add(lib.sign('TUC 質屋', { width: 1.2, height: 0.3, background: '#2a211a', color: '#ffdf9e', border: '#8a6a3a', emissive: 0.55 }), new THREE.PlaneGeometry(1.2, 0.3), 0.35, 2.5, front + 0.012, { keepUv: true, cast: false });
+    // One warm lamp under the eave and its pool on the paving
+    batch.cyl(dark, 0.35, h - 0.12, front + 0.24, 0.05, 0.13, 0.14, 16);
+    batch.cyl(lib.neon(0xffc06a, 3.4, 0.9), 0.35, h - 0.2, front + 0.24, 0.1, 0.1, 0.03, 16, { cast: false });
+    const pool = new THREE.PlaneGeometry(6.4, 5);
+    pool.rotateX(-Math.PI / 2);
+    batch.add(lib.streetPool(0xffa850, 0.5), pool, 0.35, 0.05, front + 1.3, { keepUv: true, cast: false, receive: false });
+    for (const s of [-1, 1]) {
+      parts.cyl(0x5a4a3a, s * (w / 2 - 0.25), 0.34, front + 0.36, 0.2, 0.15, 0.4, 14);
+      for (let i = 0; i < 7; i++) parts.box(0x3f6b3c, s * (w / 2 - 0.25) + Math.cos(i) * 0.1, 0.76, front + 0.36 + Math.sin(i) * 0.1, 0.05, 0.56, 0.1, { rx: Math.sin(i) * 0.35, rz: -Math.cos(i) * 0.35 });
+    }
+  });
+}
+
 function buildStreetProps(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, rnd: Rng, halos: number[]): void {
+  for (const p of exteriorProps('tuc_booth')) buildTucBooth(lib, batch, parts, p);
   const pole = lib.flat(0x3d4a4a, 0.5, 0.5);
   const lampHead = lib.neon(0xffd08a, 3.6, 0.8);
   const lampPool = lib.streetPool(0xffa850, 0.34);
@@ -4578,7 +5330,8 @@ const VALLEY_Y = -20;
 
 /** Hill profile: level yard, falling away toward the bay to the south and rising everywhere else. */
 function homeTerrain(x: number, z: number): number {
-  const dx = Math.max(0, Math.abs(x) - 27);
+  // Level shelf under the house, its yard and the garage wing to the east
+  const dx = Math.max(0, x > 0 ? x - 37 : -x - 27);
   const dz = Math.max(0, z > 0 ? z - 21 : -z - 21);
   const d = Math.hypot(dx, dz);
   if (d === 0) return 0;
@@ -4664,10 +5417,10 @@ function buildHomeGrounds(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
     post(x, HB.minZ - 0.2, true);
     if (x < 3.4 || x > 12.6) post(x, HB.maxZ + 0.2, true);
   }
-  for (let z = HB.minZ; z <= HB.maxZ; z += 0.62) for (const s of [-1, 1]) post(s * (HB.maxX + 0.2), z, false);
+  for (let z = HB.minZ; z <= HB.maxZ; z += 0.62) for (const x of [HB.minX - 0.2, HB.maxX + 0.2]) post(x, z, false);
   for (const y of [0.34, 0.74]) {
-    parts.box(0xf4eadb, 0, y, HB.minZ - 0.2, HB.maxX * 2, 0.07, 0.05);
-    for (const s of [-1, 1]) parts.box(0xf4eadb, s * (HB.maxX + 0.2), y, 0, 0.05, 0.07, HB.maxZ * 2);
+    parts.box(0xf4eadb, (HB.minX + HB.maxX) / 2, y, HB.minZ - 0.2, HB.maxX - HB.minX, 0.07, 0.05);
+    for (const x of [HB.minX - 0.2, HB.maxX + 0.2]) parts.box(0xf4eadb, x, y, (HB.minZ + HB.maxZ) / 2, 0.05, 0.07, HB.maxZ - HB.minZ);
     parts.box(0xf4eadb, (HB.minX + 3.4) / 2, y, HB.maxZ + 0.2, 3.4 - HB.minX, 0.07, 0.05);
     parts.box(0xf4eadb, (HB.maxX + 12.6) / 2, y, HB.maxZ + 0.2, HB.maxX - 12.6, 0.07, 0.05);
   }
@@ -4675,16 +5428,16 @@ function buildHomeGrounds(lib: MaterialLibrary, batch: GeometryBatch, parts: Par
   parts.box(0x7a5236, 3, 0.55, 16.4, 0.12, 1.1, 0.12);
   parts.box(0xc4302b, 3, 1.22, 16.4, 0.36, 0.3, 0.6);
   parts.box(0xf2b62c, 3.2, 1.4, 16.2, 0.04, 0.24, 0.12);
-  parts.cyl(0x2b3138, 17.6, 0.62, 6.4, 0.42, 0.3, 0.5, 16);
-  parts.sphere(0xc4302b, 17.6, 0.9, 6.4, 0.43, 1, 0.75, 1, 16);
-  for (let i = 0; i < 3; i++) parts.cyl(0x2b3138, 17.6 + Math.cos(i * 2.1) * 0.26, 0.25, 6.4 + Math.sin(i * 2.1) * 0.26, 0.02, 0.02, 0.5, 6);
-  for (const [x, z, s] of [[-18.5, 6, 1.1], [18.6, -8, 1.2], [-17.6, -13, 0.9], [16.4, 14, 1]] as const) saguaro(parts, x, z, s, rnd);
+  parts.cyl(0x2b3138, -12.6, 0.62, 8.2, 0.42, 0.3, 0.5, 16);
+  parts.sphere(0xc4302b, -12.6, 0.9, 8.2, 0.43, 1, 0.75, 1, 16);
+  for (let i = 0; i < 3; i++) parts.cyl(0x2b3138, -12.6 + Math.cos(i * 2.1) * 0.26, 0.25, 8.2 + Math.sin(i * 2.1) * 0.26, 0.02, 0.02, 0.5, 6);
+  for (const [x, z, s] of [[-18.5, 6, 1.1], [25.4, -14.2, 1.2], [-17.6, -13, 0.9], [32.4, 17.6, 1]] as const) saguaro(parts, x, z, s, rnd);
   for (let i = 0; i < 260; i++) {
     const a = rnd() * Math.PI * 2;
     const d = 28 + Math.pow(rnd(), 1.6) * 150;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (Math.abs(x) < 24 && Math.abs(z) < 20) continue;
+    if (x > -26 && x < 37 && Math.abs(z) < 24) continue;
     if (z > 15 && Math.abs(x - path(z)) < 7) continue;
     const y = homeTerrain(x, z);
     const s = 0.8 + rnd() * 0.9;
@@ -5756,14 +6509,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       const hues = [0xd8f4ff, 0x37e29a, 0xff5a78];
       for (let i = 0; i < 9; i++) lb.add(lib.material(`gem:${hues[i % 3]}`, () => new THREE.MeshStandardMaterial({ color: hues[i % 3], emissive: hues[i % 3], emissiveIntensity: 0.45, roughness: 0.05, metalness: 0.3, flatShading: true })), new THREE.OctahedronGeometry(0.045), -0.5 + (i % 5) * 0.12, 1.12, 0.64 + Math.floor(i / 5) * 0.14, { ry: i });
       lb.build(group);
-      const glyph = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 2.1), lib.glyph('$+', '#ffe08a', '#ffae1f'));
-      glyph.position.set(0, 4.1, 0.2);
-      group.add(glyph);
       visual.markerY = 3.4;
-      visual.update = (_s, t) => {
-        glyph.position.y = 4.1 + Math.sin(t * 1.7) * 0.12;
-        glyph.rotation.y = Math.sin(t * 0.8) * 0.7;
-      };
       break;
     }
     case 'enter_casino': {
@@ -5824,9 +6570,15 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
     case 'casino_slots':
     case 'casino_juggler':
     case 'casino_blackjack':
-    case 'casino_roulette': {
+    case 'casino_roulette':
+    case 'casino_poker':
+    case 'casino_baccarat':
+    case 'casino_prize_exchange':
+    case 'casino_settlement':
+    case 'girls_bar_seat':
+    case 'tuc_exchange': {
       group.position.y = WALK_Y;
-      const ring = floorRing(spec.type === 'casino_slots' || spec.type === 'casino_juggler' ? 0xff5ac0 : 0xffc04a, 0.7);
+      const ring = floorRing(spec.type === 'casino_slots' || spec.type === 'casino_juggler' || spec.type === 'girls_bar_seat' ? 0xff5ac0 : 0xffc04a, spec.type === 'casino_juggler' ? 0.42 : 0.7);
       group.add(ring.mesh);
       visual.update = (_s, t) => ring.update(t);
       break;
@@ -6185,17 +6937,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
       const inner = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.05, 0.16), lib.emissive(0x8dffbe, 1.8));
       inner.position.set(-0.9, 2.26, 0);
       group.add(inner);
-      const dollar = new THREE.Group();
-      dollar.position.set(-0.6, 4.1, 0);
-      const mat = lib.glyph('$', '#7dffb6', '#22ff88');
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), mat);
-      dollar.add(plane);
-      group.add(dollar);
       visual.markerY = 3;
-      visual.update = (_s, t) => {
-        dollar.rotation.y = Math.sin(t * 0.8) * 1.1 - Math.PI / 2;
-        dollar.position.y = 4.1 + Math.sin(t * 1.7) * 0.16;
-      };
       break;
     }
     case 'extract_gate': {
@@ -6411,6 +7153,1007 @@ class WasherDrums {
 }
 
 /* ------------------------------------------------------------------ */
+/* VELVET PALM: lounge front, bar, booths and the little stage         */
+/* ------------------------------------------------------------------ */
+
+const VELVET = { rose: 0xff3f8e, amber: 0xffa24a, wine: 0x5c1230, plum: 0x1a0c16, blush: 0xff8fb8 } as const;
+const velvet = (lib: MaterialLibrary, color: number): THREE.MeshStandardMaterial =>
+  lib.material(`velvet:${color}`, () => {
+    const mat = new THREE.MeshPhysicalMaterial({ color, roughness: 0.82, sheen: 1, sheenRoughness: 0.38, sheenColor: new THREE.Color(color).lerp(new THREE.Color(0xffb0c8), 0.45) });
+    return mat;
+  });
+
+/** Glass tubing bent along points in the local XY plane. */
+function neonTube(batch: GeometryBatch, mat: THREE.Material, pts: ReadonlyArray<readonly [number, number]>, z: number, r: number, closed = false): void {
+  const curve = new THREE.CatmullRomCurve3(pts.map(([x, y]) => new THREE.Vector3(x, y, 0)), closed, 'catmullrom', 0.5);
+  batch.add(mat, new THREE.TubeGeometry(curve, pts.length * 7, r, 7, closed), 0, 0, z, { cast: false });
+}
+
+/** Champagne coupe with rising bubbles, `s` metres tall, standing on (x, y). */
+function neonCoupe(lib: MaterialLibrary, batch: GeometryBatch, x: number, y: number, z: number, s: number): void {
+  const rose = lib.neon(VELVET.rose, 3.4, 1.7);
+  const amber = lib.neon(VELVET.amber, 3.2, 1.6);
+  const at = (pts: Array<[number, number]>): Array<[number, number]> => pts.map(([px, py]) => [x + px * s, y + py * s]);
+  neonTube(batch, rose, at([[-0.42, 0.98], [-0.36, 0.7], [-0.18, 0.55], [0, 0.5], [0.18, 0.55], [0.36, 0.7], [0.42, 0.98]]), z, 0.022 * s);
+  batch.box(rose, x, y + 0.98 * s, z, 0.86 * s, 0.035 * s, 0.035 * s, { cast: false });
+  batch.box(rose, x, y + 0.26 * s, z, 0.035 * s, 0.5 * s, 0.035 * s, { cast: false });
+  batch.box(rose, x, y + 0.01 * s, z, 0.46 * s, 0.035 * s, 0.035 * s, { cast: false });
+  batch.box(amber, x, y + 0.82 * s, z, 0.68 * s, 0.028 * s, 0.03 * s, { cast: false });
+  for (const [bx, by, r] of [[-0.12, 1.13, 0.045], [0.1, 1.24, 0.06], [-0.02, 1.42, 0.04], [0.2, 1.48, 0.03]]) batch.add(amber, new THREE.TorusGeometry(r * s, 0.012 * s, 6, 18), x + bx * s, y + by * s, z, { cast: false });
+}
+
+const heartCurve = (s: number, x = 0, y = 0): Array<[number, number]> =>
+  Array.from({ length: 22 }, (_, i) => {
+    const a = (i / 22) * TAU;
+    return [x + (s * 16 * Math.sin(a) ** 3) / 17, y + (s * (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a))) / 17];
+  });
+
+/** Dark lacquered front under rose and amber tubing. Local +Z points out of the facade. */
+function dressVelvetFront(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec, length: number, fasciaY: number, fasciaH: number, signW: number, signH: number): void {
+  const rose = lib.neon(VELVET.rose, 3.2, 1.5);
+  const amber = lib.neon(VELVET.amber, 2.8, 1.4);
+  const gold = lib.gold();
+  const half = length / 2;
+  // Tubes run the length of the fascia, round the signboard and down both corners
+  for (const [y, mat] of [[fasciaY + fasciaH / 2 + 0.06, rose], [fasciaY - fasciaH / 2 - 0.09, amber]] as const) batch.box(mat, 0, y, 0.66, length + 0.9, 0.06, 0.06, { cast: false });
+  for (const s of [-1, 1]) {
+    batch.box(rose, 0, fasciaY + s * (signH / 2 + 0.12), 0.75, signW + 0.34, 0.045, 0.045, { cast: false });
+    batch.box(rose, s * (signW / 2 + 0.15), fasciaY, 0.75, 0.045, signH + 0.28, 0.045, { cast: false });
+    for (const [o, mat] of [[0.42, rose], [0.2, amber]] as const) batch.box(mat, s * (half + o), b.height / 2 - 0.3, 0.46, 0.06, b.height - 1.1, 0.06, { cast: false });
+    neonCoupe(lib, batch, s * (signW / 2 + 2.1), fasciaY - 0.52, 0.72, 0.74);
+    // Gold fins between the windows, each washed from the pavement
+    for (const x of [3.6, 7.5, 11.4, 15.3, 18.6]) {
+      batch.box(gold, s * x, 2.0, 0.36, 0.07, 3.7, 0.16);
+      batch.box(lib.emissive(VELVET.blush, 1.5), s * x, 0.16, 0.5, 0.3, 0.05, 0.1, { cast: false });
+    }
+  }
+  // Porte-cochère: velvet-dark canopy with a bulb-lit soffit on brass poles
+  batch.box(lib.lacquer(VELVET.plum), 0, 3.28, 1.55, 6.6, 0.3, 2.9);
+  batch.box(gold, 0, 3.12, 3.02, 6.7, 0.06, 0.06);
+  batch.box(rose, 0, 3.28, 3.03, 6.5, 0.08, 0.05, { cast: false });
+  for (const s of [-1, 1]) {
+    batch.box(rose, s * 3.33, 3.28, 1.55, 0.05, 0.08, 2.8, { cast: false });
+    batch.cyl(gold, s * 3.05, 1.6, 2.78, 0.055, 0.055, 3.1, 16);
+    batch.cyl(gold, s * 3.05, 0.1, 2.78, 0.16, 0.2, 0.14, 20);
+  }
+  const bulbs = chaseMaterials(lib);
+  for (let i = 0; i < 11; i++) for (let k = 0; k < 4; k++) batch.add(bulbs[(i + k) % 3], new THREE.SphereGeometry(0.05, 10, 7), -2.9 + i * 0.58, 3.1, 0.5 + k * 0.72, { cast: false });
+  // Wine-red runner between rope stanchions
+  batch.ground(lib.overlay(velvet(lib, VELVET.wine), 2), -1.5, 1.5, 0.35, 5.2, WALK_Y + 0.018);
+  for (const s of [-1, 1]) {
+    batch.ground(lib.overlay(lib.flat(0xc9983a, 0.4, 0.6), 3), s > 0 ? 1.42 : -1.5, s > 0 ? 1.5 : -1.42, 0.35, 5.2, WALK_Y + 0.022);
+    for (const z of [3.5, 5.1]) {
+      batch.cyl(gold, s * 1.95, WALK_Y + 0.5, z, 0.03, 0.03, 0.96, 12);
+      batch.cyl(gold, s * 1.95, WALK_Y + 0.03, z, 0.15, 0.17, 0.05, 22);
+      batch.add(gold, new THREE.SphereGeometry(0.055, 14, 10), s * 1.95, WALK_Y + 1.02, z);
+    }
+    const rope = new THREE.CatmullRomCurve3([new THREE.Vector3(s * 1.95, WALK_Y + 0.9, 3.5), new THREE.Vector3(s * 1.95, WALK_Y + 0.62, 4.3), new THREE.Vector3(s * 1.95, WALK_Y + 0.9, 5.1)]);
+    batch.add(velvet(lib, 0x9c1740), new THREE.TubeGeometry(rope, 16, 0.032, 8), 0, 0, 0);
+    // Glass menu case beside the door
+    parts.box(0xc9983a, s * 3.0, 1.55, 0.34, 0.74, 1.02, 0.08);
+    batch.add(lib.canvas(`velvet-menu:${s}`, 256, 360, (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#2a0c1e');
+      g.addColorStop(1, '#12060d');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff9cc2';
+      ctx.font = 'italic 800 34px "Snell Roundhand", Georgia, serif';
+      ctx.fillText('Velvet Palm', w / 2, 52);
+      ctx.fillStyle = '#ffd9a0';
+      ctx.font = '600 20px "Hiragino Mincho ProN", serif';
+      const lines = s < 0 ? ['レイナ', 'ミユ', 'カレン', '', '本日出勤'] : ['カクテル', 'シャンパン', 'ドンペリ', '', '20:00 - LATE'];
+      lines.forEach((l, i) => ctx.fillText(l, w / 2, 118 + i * 46));
+      ctx.strokeStyle = '#c9983a';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(12, 12, w - 24, h - 24);
+    }, 0.55), new THREE.PlaneGeometry(0.64, 0.9), s * 3.0, 1.55, 0.386, { keepUv: true, cast: false });
+  }
+  // Roofline palm beside the sign
+  neonPalm(lib, batch, -half + 2.6, b.height + 0.9, -0.2, 0.62);
+  neonPalm(lib, batch, half - 2.6, b.height + 0.9, -0.2, 0.62);
+}
+
+/** Customers' side is local +Z. */
+function buildVelvetBar(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: w, y: h, z: d } = p.size;
+  const gold = lib.gold();
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, Math.PI, () => {
+    batch.box(lib.lacquer(VELVET.plum), 0, (h - 0.1) / 2, -0.04, w - 0.1, h - 0.1, d - 0.28);
+    batch.add(lib.surface('marble', 0x2c1a26, 0.12), new RoundedBoxGeometry(w, 0.09, d, 3, 0.035), 0, h - 0.045, 0);
+    batch.box(gold, 0, h - 0.045, d / 2 + 0.002, w - 0.12, 0.022, 0.012, { cast: false });
+    // Deep-buttoned velvet front between gold reveals, lit from under the top and along the kick
+    const n = Math.round(w / 1.0);
+    const pitch = (w - 0.3) / n;
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * pitch;
+      batch.add(velvet(lib, 0x7a1a3e), new RoundedBoxGeometry(pitch - 0.05, h - 0.42, 0.13, 4, 0.06), x, h * 0.5 + 0.02, d / 2 - 0.19);
+      for (const [bx, by] of [[-0.22, 0.2], [0.22, 0.2], [0, 0], [-0.22, -0.2], [0.22, -0.2]]) batch.add(gold, new THREE.SphereGeometry(0.014, 8, 6), x + bx, h * 0.5 + by, d / 2 - 0.122, { cast: false });
+      batch.box(gold, x + pitch / 2, h * 0.5, d / 2 - 0.16, 0.025, h - 0.3, 0.1, { cast: false });
+    }
+    batch.box(lib.emissive(VELVET.amber, 2.2), 0, h - 0.13, d / 2 - 0.1, w - 0.3, 0.025, 0.05, { cast: false });
+    batch.box(lib.emissive(VELVET.rose, 2.4), 0, 0.09, d / 2 - 0.18, w - 0.3, 0.03, 0.05, { cast: false });
+    batch.cyl(gold, 0, 0.24, d / 2 + 0.12, 0.026, 0.026, w - 0.5, 12, { rz: Math.PI / 2 });
+    for (let i = 0; i < 9; i++) batch.cyl(gold, (i - 4) * (w - 0.8) / 8, 0.16, d / 2 + 0.06, 0.014, 0.014, 0.2, 8, { rx: 0.7 });
+
+    // Table top: candle lamps, coupes, ice buckets with champagne, roses. The middle stays clear for the guest's own glass.
+    for (const x of [-6.7, -4.1, -1.35, 1.35, 4.1, 6.7]) {
+      batch.cyl(gold, x, h + 0.02, -0.08, 0.055, 0.065, 0.04, 18);
+      batch.cyl(lib.glass(0xffc690, 0.4, 0.8), x, h + 0.11, -0.08, 0.05, 0.042, 0.15, 18, { cast: false });
+      batch.add(lib.emissive(0xffb04a, 3.4), new THREE.SphereGeometry(0.018, 8, 8).scale(1, 2, 1), x, h + 0.1, -0.08, { cast: false });
+    }
+    const coupe = (x: number, z: number, drink: number): void => {
+      const crystal = lib.glass(0xf6eef2, 0.3, 1.2);
+      batch.add(crystal, lathe([[0.034, 0], [0.006, 0.008], [0.005, 0.09], [0.02, 0.1], [0.047, 0.122], [0.052, 0.15]], 20), x, h, z, { cast: false });
+      batch.add(lib.liquid(drink, 0.9), lathe([[0, 0.104], [0.02, 0.104], [0.044, 0.124], [0.047, 0.135], [0, 0.136]], 18), x, h, z, { cast: false });
+    };
+    ([[-5.9, 0.28, 0xffc46a], [-5.62, 0.22, 0xff7aa8], [-2.9, 0.3, 0xff5a7a], [-0.5, -0.22, 0xffd88a], [3.1, 0.26, 0x7ad8ff], [5.5, 0.3, 0xffc46a], [5.78, 0.22, 0xffc46a], [7.3, 0.18, 0xff7aa8]] as const).forEach(([x, z, c]) => coupe(x, z, c));
+    for (const x of [-5.15, 5.05]) {
+      batch.cyl(lib.chrome(0.18), x, h + 0.13, -0.05, 0.14, 0.105, 0.26, 26);
+      for (let i = 0; i < 7; i++) batch.add(lib.glass(0xe8f6ff, 0.5, 1.2), new RoundedBoxGeometry(0.055, 0.055, 0.055, 2, 0.012), x + Math.cos(i * 0.9) * 0.085, h + 0.25, -0.05 + Math.sin(i * 0.9) * 0.085, { rx: i, ry: i * 2, cast: false });
+      parts.add(lathe([[0, 0], [0.046, 0.005], [0.047, 0.2], [0.032, 0.255], [0.017, 0.29], [0.015, 0.33]], 20), 0x16321f, x + 0.02, h + 0.14, -0.05, { rz: 0.26 });
+      parts.add(lathe([[0.0175, 0], [0.016, 0.07], [0.021, 0.075], [0.021, 0.1], [0, 0.104]], 16), 0xe9dcb4, x - 0.062, h + 0.448, -0.05, { rz: 0.26 });
+      parts.add(lathe([[0.049, 0], [0.049, 0.075]], 20), 0xf4efe2, x - 0.008, h + 0.245, -0.05, { rz: 0.26 });
+    }
+    for (const x of [-7.4, 2.35, -2.3]) {
+      batch.add(lib.glass(0xffd8e6, 0.4, 1), lathe([[0.04, 0], [0.05, 0.03], [0.03, 0.1], [0.045, 0.16]], 18), x, h, -0.18, { cast: false });
+      for (let i = 0; i < 6; i++) {
+        const a = i * 1.05;
+        parts.cyl(0x2f6a3a, x + Math.cos(a) * 0.02, h + 0.17, -0.18 + Math.sin(a) * 0.02, 0.004, 0.004, 0.18, 5, { rx: Math.sin(a) * 0.3, rz: -Math.cos(a) * 0.3 });
+        parts.sphere(i % 2 ? 0xd81e50 : 0xff8fae, x + Math.cos(a) * 0.058, h + 0.265 + (i % 2) * 0.02, -0.18 + Math.sin(a) * 0.058, 0.032, 1, 0.9, 1, 10);
+      }
+    }
+    // Low-backed stools in two-tone velvet, leaving the guest's own place open in the middle
+    for (const x of [-6.9, -5.3, -3.7, -2.1, 2.1, 3.7, 5.3, 6.9]) {
+      const z = d / 2 + 0.62;
+      batch.cyl(gold, x, 0.03, z, 0.2, 0.23, 0.05, 26);
+      batch.cyl(gold, x, 0.36, z, 0.03, 0.03, 0.66, 14);
+      batch.add(gold, new THREE.TorusGeometry(0.16, 0.012, 8, 26), x, 0.28, z, { rx: Math.PI / 2 });
+      batch.cyl(velvet(lib, 0xa42456), x, 0.74, z, 0.22, 0.2, 0.12, 28);
+      const back = new THREE.TorusGeometry(0.21, 0.055, 10, 24, Math.PI);
+      back.rotateX(Math.PI / 2);
+      batch.add(velvet(lib, 0xa42456), back, x, 0.93, z);
+      for (const a of [0.35, Math.PI / 2, Math.PI - 0.35]) batch.cyl(gold, x + Math.cos(a) * 0.21, 0.85, z + Math.sin(a) * 0.21, 0.01, 0.01, 0.16, 8);
+    }
+  });
+}
+
+/** Wall of backlit spirits. Local +Z faces the room. */
+function buildBottleShelf(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: w, y: h, z: d } = p.size;
+  const gold = lib.gold();
+  const rnd = createRng(2207);
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, Math.PI, () => {
+    batch.box(lib.lacquer(0x1f0d19), 0, h / 2, -d / 2 + 0.05, w, h, 0.1);
+    batch.box(lib.lacquer(0x1f0d19), 0, 0.42, 0, w, 0.84, d);
+    batch.box(lib.surface('marble', 0x2c1a26, 0.15), 0, 0.86, 0, w + 0.06, 0.05, d + 0.04);
+    for (let i = 0; i < 10; i++) {
+      batch.box(gold, -w / 2 + 0.75 + i * 1.5, 0.43, d / 2 + 0.006, 1.38, 0.7, 0.012, { cast: false });
+      batch.box(lib.lacquer(0x34142a), -w / 2 + 0.75 + i * 1.5, 0.43, d / 2 + 0.014, 1.33, 0.65, 0.012, { cast: false });
+    }
+    // Five bays: outer pairs amber, centre rose
+    const bays = 5;
+    const bw = (w - 0.3) / bays;
+    const tones = [0x8f2b4e, 0xb9652a, 0xc22f6c, 0xb9652a, 0x8f2b4e];
+    const glowFace = (i: number): THREE.MeshStandardMaterial =>
+      lib.canvas(`velvet-glow:${i}`, 64, 128, (ctx, cw, ch) => {
+        const hex = `#${tones[i].toString(16).padStart(6, '0')}`;
+        ctx.fillStyle = '#160812';
+        ctx.fillRect(0, 0, cw, ch);
+        const g = ctx.createRadialGradient(cw / 2, ch * 0.5, 4, cw / 2, ch * 0.5, ch * 0.62);
+        g.addColorStop(0, hex);
+        g.addColorStop(1, '#2a0d1c');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, cw, ch);
+      }, 1.0);
+    const spirits = [0xd98a2b, 0x8f3d10, 0x2f9d5c, 0x2b7fd0, 0xe8e0ea, 0xc4244e, 0xf0c04a, 0x7a3fb8, 0x38c4c0];
+    const shapes: Outline[] = [
+      [[0, 0], [0.042, 0.004], [0.044, 0.2], [0.03, 0.235], [0.014, 0.255], [0.013, 0.33], [0, 0.33]],
+      [[0, 0], [0.055, 0.004], [0.06, 0.1], [0.05, 0.16], [0.018, 0.19], [0.016, 0.25], [0, 0.25]],
+      [[0, 0], [0.034, 0.004], [0.036, 0.25], [0.015, 0.3], [0.013, 0.37], [0, 0.37]],
+      [[0, 0], [0.05, 0.004], [0.052, 0.15], [0.02, 0.2], [0.018, 0.28], [0, 0.28]]
+    ];
+    for (let i = 0; i < bays; i++) {
+      const cx = (i - (bays - 1) / 2) * bw;
+      batch.add(glowFace(i), new THREE.PlaneGeometry(bw - 0.12, h - 1.0), cx, 0.9 + (h - 1.0) / 2, -d / 2 + 0.108, { keepUv: true, cast: false });
+      for (let r = 0; r < 4; r++) {
+        const y = 0.9 + r * 0.51;
+        if (r) batch.box(lib.glass(0xffd9c0, 0.34, 1.1), cx, y - 0.012, -0.02, bw - 0.12, 0.022, d - 0.28, { cast: false });
+        batch.box(lib.emissive(i === 2 ? 0xff5f9c : 0xffb060, 1.7), cx, y + 0.004, -d / 2 + 0.14, bw - 0.2, 0.014, 0.03, { cast: false });
+        const count = 15;
+        for (let k = 0; k < count; k++) {
+          if (rnd() < 0.08) continue;
+          const x = cx + ((k + 0.5) / count - 0.5) * (bw - 0.24);
+          const c = spirits[Math.floor(rnd() * spirits.length)];
+          const shape = shapes[(k + r + i) % 4];
+          const sy = 0.94 + rnd() * 0.2;
+          const z = 0.02 + (k % 2) * 0.1;
+          const labelR = Math.max(shape[1][0], shape[2][1] < 0.14 ? shape[2][0] : 0) + 0.003;
+          const top = shape[shape.length - 1][1] * sy;
+          batch.add(lib.material(`spirit:${c}`, () => new THREE.MeshPhysicalMaterial({ color: c, emissive: c, emissiveIntensity: 0.42, roughness: 0.08, clearcoat: 1, clearcoatRoughness: 0.05 })), lathe(shape, 12).scale(1, sy, 1), x, y, z, { cast: false });
+          parts.cyl(k % 3 ? 0xd8a83a : 0x17100f, x, y + top + 0.012, z, 0.016, 0.016, 0.034, 10);
+          parts.cyl([0xf4ead2, 0x1c1418, 0xe8cf96][(k + i) % 3], x, y + 0.085 * sy, z, labelR, labelR, 0.055, 14);
+        }
+      }
+      batch.box(gold, cx - bw / 2, 0.88 + (h - 0.95) / 2, 0, 0.06, h - 0.92, d - 0.06);
+    }
+    batch.box(gold, w / 2 - 0.15, 0.88 + (h - 0.95) / 2, 0, 0.06, h - 0.92, d - 0.06);
+    batch.box(lib.lacquer(0x1f0d19), 0, h + 0.05, 0, w + 0.1, 0.16, d + 0.06);
+    batch.box(gold, 0, h - 0.02, d / 2 + 0.02, w + 0.1, 0.03, 0.03, { cast: false });
+    // Script sign and heart over the middle bay
+    const sign: SignStyle = { ...ENTERABLE_SIGNS.girls_bar, width: 5.6, height: 0.92 };
+    parts.box(0x12060d, 0, h + 0.74, -0.1, 5.9, 1.1, 0.1);
+    wallSign(lib, batch, 'Velvet Palm', sign, 0, h + 0.74, -0.045, 0);
+    for (const s of [-1, 1]) neonTube(batch, lib.neon(VELVET.rose, 3, 2.2), heartCurve(0.36, s * 3.75, h + 0.74), -0.05, 0.022, true);
+  });
+}
+
+/** Deep horseshoe of channelled velvet round a cocktail table, open towards local +X. */
+function buildBooth(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec, yaw: number): void {
+  const { x: w, z: d } = p.size;
+  const gold = lib.gold();
+  const plush = velvet(lib, p.color);
+  // Half-capsule outline `inset` metres inside the footprint
+  const outline = (inset: number): THREE.Vector2[] => {
+    const r = d / 2 - inset;
+    const cx = -w / 2 + d / 2;
+    const pts = [new THREE.Vector2(w / 2, -r)];
+    for (let i = 0; i <= 20; i++) {
+      const a = -Math.PI / 2 - (i / 20) * Math.PI;
+      pts.push(new THREE.Vector2(cx + Math.cos(a) * r, Math.sin(a) * r));
+    }
+    pts.push(new THREE.Vector2(w / 2, r));
+    return pts;
+  };
+  const band = (a: number, b: number, y0: number, y1: number, bevel: number, mat: THREE.Material): void => {
+    const shape = new THREE.Shape([...outline(a + bevel), ...outline(b - bevel).reverse()]);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: y1 - y0 - bevel * 2, bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 4, curveSegments: 4 });
+    geo.rotateX(Math.PI / 2);
+    batch.add(mat, geo, 0, y1 - bevel, 0);
+  };
+  fixture(batch, parts, p.pos.x, WALK_Y, p.pos.z, yaw, () => {
+    band(0.06, 0.8, 0.02, 0.14, 0, lib.lacquer(VELVET.plum));
+    band(0.16, 0.86, 0.12, 0.46, 0.05, plush);
+    band(0.0, 0.2, 0.06, 1.02, 0.06, plush);
+    // Channels: upright rolls round the inside of the back
+    const path = outline(0.24);
+    const curve = new THREE.CurvePath<THREE.Vector2>();
+    for (let i = 1; i < path.length; i++) curve.add(new THREE.LineCurve(path[i - 1], path[i]));
+    const length = curve.getLength();
+    const rolls = Math.round(length / 0.19);
+    for (let i = 0; i < rolls; i++) {
+      const q = curve.getPointAt((i + 0.5) / rolls);
+      batch.add(plush, new THREE.CapsuleGeometry(0.088, 0.38, 5, 12), q.x, 0.72, -q.y);
+    }
+    const rim = outline(0.1).map((q) => new THREE.Vector3(q.x, 1.045, -q.y));
+    batch.add(gold, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, false, 'catmullrom', 0.1), 70, 0.016, 8), 0, 0, 0);
+    const glow = outline(0.84).map((q) => new THREE.Vector3(q.x, 0.06, -q.y));
+    batch.add(lib.emissive(VELVET.rose, 2.1), new THREE.TubeGeometry(new THREE.CatmullRomCurve3(glow, false, 'catmullrom', 0.1), 70, 0.016, 6), 0, 0, 0, { cast: false });
+    // Cushions, table, drinks and a low lamp
+    for (const [x, z, r, c] of [[-1.5, 0.55, 0.6, 0xffb9d1], [-1.55, -0.5, -0.5, 0xd8a83a], [1.5, 0.92, 0.1, 0xffb9d1], [0.9, -0.94, -0.2, 0x3a1028]] as const) {
+      batch.add(velvet(lib, c), new RoundedBoxGeometry(0.36, 0.34, 0.13, 4, 0.06), x, 0.63, z, { ry: Math.abs(z) > 0.8 ? (z > 0 ? Math.PI : 0) + r : Math.PI / 2 + r, rx: -0.25 });
+    }
+    batch.cyl(gold, 0.35, 0.03, 0, 0.26, 0.3, 0.05, 30);
+    batch.cyl(gold, 0.35, 0.32, 0, 0.035, 0.035, 0.56, 16);
+    batch.cyl(lib.surface('marble', 0x2c1a26, 0.12), 0.35, 0.62, 0, 0.5, 0.5, 0.04, 44);
+    batch.add(gold, new THREE.TorusGeometry(0.5, 0.014, 8, 48), 0.35, 0.62, 0, { rx: Math.PI / 2 });
+    batch.cyl(gold, 0.35, 0.66, 0, 0.05, 0.06, 0.04, 18);
+    batch.cyl(lib.emissive(0xffb878, 1.5), 0.35, 0.78, 0, 0.055, 0.085, 0.16, 20, { cast: false });
+    for (const [x, z, c] of [[0.1, 0.24, 0xff7aa8], [0.62, 0.2, 0xffc46a], [0.58, -0.26, 0x7ad8ff]] as const) {
+      batch.cyl(lib.glass(0xf6eef2, 0.3, 1.2), x, 0.7, z, 0.036, 0.03, 0.12, 16, { cast: false });
+      batch.cyl(lib.liquid(c, 0.9), x, 0.685, z, 0.032, 0.028, 0.08, 16, { cast: false });
+    }
+  });
+}
+
+/** Knee-high stage with a sequinned backdrop, microphone and a mirror ball. Local +Z faces the room. */
+function buildNeonStage(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: w, y: h, z: d } = p.size;
+  const gold = lib.gold();
+  const rose = lib.neon(VELVET.rose, 3.2, 2.4);
+  const violet = lib.neon(0x9a5aff, 3, 2.2);
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, Math.PI, () => {
+    batch.box(lib.lacquer(0x1b0a17), 0, h / 2, 0, w, h, d);
+    batch.box(lib.surface('marble', 0x24101e, 0.08), 0, h + 0.012, 0, w - 0.16, 0.024, d - 0.16);
+    for (const [y, mat] of [[h - 0.05, rose], [0.1, violet]] as const) {
+      batch.box(mat, 0, y, d / 2 + 0.012, w, 0.04, 0.03, { cast: false });
+      for (const s of [-1, 1]) batch.box(mat, s * (w / 2 + 0.012), y, 0, 0.03, 0.04, d, { cast: false });
+    }
+    // Chequer of light tiles under the performer
+    for (let i = 0; i < 8; i++) for (let k = 0; k < 4; k++) if ((i + k) % 2) batch.box(lib.emissive([VELVET.rose, 0x8a4dff, VELVET.amber][(i + k * 2) % 3], 0.55), -2.45 + i * 0.7, h + 0.026, -1.05 + k * 0.7, 0.62, 0.008, 0.62, { cast: false });
+    const bz = -d / 2 + 0.16;
+    for (let i = 0; i < 27; i++) batch.cyl(velvet(lib, i % 2 ? 0x6b1534 : 0x7d1a40), -w / 2 + 0.12 + i * (w - 0.24) / 26, h + 1.75, bz + (i % 2) * 0.05, 0.13, 0.16, 3.5, 10);
+    batch.box(gold, 0, h + 3.52, bz + 0.06, w + 0.1, 0.1, 0.26);
+    neonTube(batch, rose, heartCurve(0.98, 0, h + 2.05), bz + 0.3, 0.04, true);
+    neonTube(batch, violet, heartCurve(1.2, 0, h + 2.05), bz + 0.27, 0.026, true);
+    // Microphone, monitors and speakers
+    batch.cyl(gold, 0, h + 0.03, 0.45, 0.17, 0.19, 0.04, 26);
+    batch.cyl(lib.chrome(0.2), 0, h + 0.72, 0.45, 0.014, 0.014, 1.4, 12);
+    parts.sphere(0x2b2d33, 0, h + 1.47, 0.47, 0.05, 1, 1.2, 1, 16);
+    batch.cyl(lib.chrome(0.3), 0, h + 1.4, 0.47, 0.03, 0.018, 0.1, 14);
+    for (const s of [-1, 1]) {
+      parts.box(0x131116, s * (w / 2 - 0.42), h + 0.75, -0.55, 0.56, 1.5, 0.5);
+      for (const [y, r] of [[0.4, 0.2], [0.95, 0.15], [1.28, 0.07]]) {
+        parts.cyl(0x2a262d, s * (w / 2 - 0.42), h + y, -0.29, r, r, 0.02, 28, { rx: Math.PI / 2 });
+        parts.cyl(0x0c0a0e, s * (w / 2 - 0.42), h + y, -0.277, r * 0.55, r * 0.55, 0.02, 24, { rx: Math.PI / 2 });
+      }
+      batch.box(rose, s * (w / 2 - 0.42), h + 1.53, -0.55, 0.58, 0.03, 0.52, { cast: false });
+    }
+    // Mirror ball
+    const facets = new THREE.IcosahedronGeometry(0.34, 3);
+    facets.computeVertexNormals();
+    batch.add(lib.chrome(0.06), facets, 0, h + 3.95, 0.5);
+    parts.cyl(0x1a1519, 0, h + 4.6, 0.5, 0.012, 0.012, 0.9, 6);
+  });
+}
+
+/** Everything between the layout's props: panelling, drapes, carpet, pendants and the ceiling coves' glow on the walls. */
+function dressVelvetPalm(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, b: EnterableBuildingSpec): void {
+  const { minX, maxX, minZ, maxZ } = b.bounds;
+  const gold = lib.gold();
+  const cx = (minX + maxX) / 2;
+  // Plum carpet with a gold border from the door to the bar
+  batch.ground(lib.overlay(velvet(lib, 0x4a1030), 3), cx - 7.4, cx + 7.4, 78.2, 86.4, WALK_Y + 0.02);
+  for (const [x0, x1, z0, z1] of [[-7.2, 7.2, 78.4, 78.47], [-7.2, 7.2, 86.13, 86.2], [-7.2, -7.13, 78.4, 86.2], [7.13, 7.2, 78.4, 86.2]]) batch.ground(lib.overlay(lib.flat(0xc9983a, 0.4, 0.6), 4), cx + x0, cx + x1, z0, z1, WALK_Y + 0.024);
+  const wallRun = (x: number, z: number, yaw: number, len: number, skip: (o: number) => boolean): void => fixture(batch, parts, x, 0, z, yaw, () => {
+    const n = Math.max(2, Math.round(len / 1.9));
+    const pitch = len / n;
+    for (let i = 0; i < n; i++) {
+      const o = (i - (n - 1) / 2) * pitch;
+      if (skip(o)) continue;
+      // Padded dado, gilt dado rail, damask panel above
+      batch.add(velvet(lib, 0x54122f), new RoundedBoxGeometry(pitch - 0.06, 1.05, 0.1, 3, 0.045), o, 0.62, 0.05);
+      batch.box(lib.lacquer(0x2b1020), o, 2.6, 0.02, pitch - 0.3, 2.5, 0.03);
+      for (const s of [-1, 1]) {
+        batch.box(gold, o, 2.6 + s * 1.26, 0.035, pitch - 0.28, 0.025, 0.025, { cast: false });
+        batch.box(gold, o + s * (pitch / 2 - 0.15), 2.6, 0.035, 0.025, 2.54, 0.025, { cast: false });
+      }
+      if (i % 2 === 0) {
+        // Shell sconce throwing a pool up the panel
+        batch.cyl(gold, o, 2.1, 0.1, 0.03, 0.06, 0.16, 14);
+        batch.add(lib.emissive(0xffa868, 2.2), new THREE.SphereGeometry(0.11, 18, 10, 0, TAU, 0, Math.PI / 2).rotateX(Math.PI), o, 2.3, 0.13, { cast: false });
+        batch.add(lib.lightPool(0xff8a5a, 0.34), new THREE.PlaneGeometry(2.4, 2.6), o, 2.85, 0.07, { keepUv: true, cast: false, receive: false });
+      }
+    }
+    batch.box(gold, 0, 1.2, 0.07, len, 0.045, 0.06, { cast: false });
+    batch.box(lib.emissive(VELVET.rose, 1.9), 0, 5.02, 0.16, len, 0.04, 0.05, { cast: false });
+    batch.box(lib.lacquer(0x1f0d19), 0, 4.94, 0.12, len, 0.1, 0.24, { cast: false });
+  });
+  wallRun(minX + 0.26, 85, Math.PI / 2, 17.4, () => false);
+  wallRun(maxX - 0.26, 85, -Math.PI / 2, 17.4, () => false);
+  wallRun(cx, maxZ - 0.26, Math.PI, 37.4, (o) => Math.abs(o) < 7.6 || (o < -8.6 && o > -15.3));
+  // Rose drapes gathered beside every shop window
+  for (const [x0, x1] of [[minX, -95.5], [-90.5, maxX]]) {
+    const len = x1 - x0;
+    batch.box(gold, (x0 + x1) / 2, 3.5, minZ + 0.42, len - 0.3, 0.05, 0.05);
+    const n = Math.max(1, Math.floor((len - 1.4) / 4.4));
+    for (let i = 0; i <= n; i++) {
+      const c = x0 + (len / n) * i;
+      for (let k = -3; k <= 3; k++) {
+        const x = c + k * 0.12;
+        if (x < x0 + 0.3 || x > x1 - 0.3) continue;
+        batch.cyl(velvet(lib, k % 2 ? 0x8c1c48 : 0x731539), x, 1.78, minZ + 0.42 + (k % 2) * 0.05, 0.07, 0.085, 3.4, 9);
+      }
+    }
+  }
+  // Smoked-glass pendants over the bar and a tiered chandelier in the middle of the room
+  for (let i = 0; i < 9; i++) {
+    const x = cx - 7 + i * 1.75;
+    parts.cyl(0x17100f, x, 4.45, 87.9, 0.008, 0.008, 1.9, 5);
+    batch.cyl(gold, x, 3.5, 87.9, 0.03, 0.05, 0.08, 14);
+    batch.add(lib.glass(0xffb08a, 0.34, 1), lathe([[0.05, 0.3], [0.14, 0.2], [0.16, 0.08], [0.11, 0]], 24), x, 3.18, 87.9, { cast: false });
+    batch.add(lib.emissive(0xffc078, 3.4), new THREE.SphereGeometry(0.045, 12, 10), x, 3.34, 87.9, { cast: false });
+  }
+  for (const [r, y, n] of [[1.15, 4.2, 20], [0.75, 3.9, 14], [0.38, 3.65, 8]] as const) {
+    batch.add(gold, new THREE.TorusGeometry(r, 0.022, 8, 56), cx, y, 81.6, { rx: Math.PI / 2 });
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU;
+      batch.add(lib.emissive(0xffd0a0, 2), new THREE.SphereGeometry(0.03, 8, 6), cx + Math.cos(a) * r, y + 0.07, 81.6 + Math.sin(a) * r, { cast: false });
+      batch.add(lib.glass(0xfff0f4, 0.5, 1.4), new THREE.OctahedronGeometry(0.045).scale(0.8, 1.9, 0.8), cx + Math.cos(a) * r, y - 0.12, 81.6 + Math.sin(a) * r, { cast: false });
+    }
+  }
+  parts.cyl(0xc9983a, cx, 4.75, 81.6, 0.02, 0.02, 1.3, 8);
+  for (const [x, z] of [[minX + 1.2, 77.5], [maxX - 1.2, 77.5], [maxX - 1.2, 87.4]]) pottedPlant(parts, x, z, 1.15, 0xc9983a);
+}
+
+/** Dark ceiling sown with fibre-optic stars, rose and amber coves, and pin spots over the bar. */
+function velvetCeiling(lib: MaterialLibrary, rb: GeometryBatch, b: EnterableBuildingSpec): void {
+  const { minX, maxX, minZ, maxZ } = b.bounds;
+  const h = b.height;
+  const rnd = createRng(515);
+  const plane = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ);
+  plane.rotateX(Math.PI / 2);
+  rb.add(lib.material('velvet-ceiling', () => new THREE.MeshStandardMaterial({ color: 0x1c0d19, emissive: 0x4a1830, emissiveIntensity: 0.32, roughness: 0.9 })), plane, (minX + maxX) / 2, h + 0.01, (minZ + maxZ) / 2, { cast: false });
+  const star = lib.emissive(0xffd8e4, 2.4);
+  for (let i = 0; i < 190; i++) rb.add(star, new THREE.CircleGeometry(0.012 + rnd() * 0.018, 6).rotateX(Math.PI / 2), minX + 0.6 + rnd() * (maxX - minX - 1.2), h - 0.005, minZ + 0.6 + rnd() * (maxZ - minZ - 1.2), { cast: false });
+  // Floating tray over the floor with light spilling round its edge
+  const cx = (minX + maxX) / 2;
+  rb.box(lib.lacquer(0x241020), cx, h - 0.18, 82, 12, 0.1, 5.4, { cast: false });
+  for (const s of [-1, 1]) {
+    rb.box(lib.emissive(VELVET.amber, 2), cx, h - 0.1, 82 + s * 2.55, 11.7, 0.04, 0.05, { cast: false });
+    rb.box(lib.emissive(VELVET.rose, 2), cx + s * 5.85, h - 0.1, 82, 0.05, 0.04, 5.1, { cast: false });
+  }
+  for (let i = 0; i < 8; i++) for (const z of [89.9, 91.9]) {
+    rb.cyl(lib.gold(), cx - 7 + i * 2, h - 0.02, z, 0.11, 0.11, 0.05, 20, { cast: false });
+    rb.cyl(lib.emissive(0xffd2a0, 2.8), cx - 7 + i * 2, h - 0.05, z, 0.075, 0.075, 0.02, 18, { cast: false });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Wanted bulletin boards                                              */
+/* ------------------------------------------------------------------ */
+
+const BOARD_PX = { w: 1024, h: 760 } as const;
+const BOARD_FACE = { w: 2.02, h: 1.5, y: 1.42 } as const;
+
+/** Pen sketch of a face, filling a box `s` wide whose top-left corner is the origin. `kind` 0 is the protagonist. */
+function mugshot(ctx: CanvasRenderingContext2D, s: number, h: number, kind: number): void {
+  const tone = ['#b98a62', '#a8764e', '#dcb08a', '#7c5236'][kind];
+  const hair = ['#201612', '#2b211c', '#5b2f22', '#171312'][kind];
+  const shirt = ['#23242a', '#5b4a38', '#3c4f63', '#4a2a2a'][kind];
+  const cx = s / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, s, h);
+  ctx.clip();
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#c9c4b6');
+  g.addColorStop(1, '#a49e90');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, h);
+  ctx.strokeStyle = 'rgba(40,36,30,.35)';
+  ctx.lineWidth = Math.max(1, s * 0.006);
+  for (let i = 1; i < 7; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, (h * i) / 7);
+    ctx.lineTo(s, (h * i) / 7);
+    ctx.stroke();
+  }
+  ctx.fillStyle = shirt;
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 1.1, s * 0.46, h * 0.36, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = tone;
+  // Bare shoulders either side of the protagonist's vest
+  if (kind === 0) for (const k of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(cx + k * s * 0.36, h * 0.98, s * 0.15, h * 0.2, k * 0.35, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillRect(cx - s * 0.1, h * 0.58, s * 0.2, h * 0.24);
+  if (kind === 2) {
+    ctx.fillStyle = hair;
+    ctx.beginPath();
+    ctx.ellipse(cx, h * 0.48, s * 0.27, h * 0.37, 0, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = tone;
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.44, s * 0.19, h * 0.25, 0, 0, TAU);
+  ctx.fill();
+  for (const k of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(cx + k * s * 0.19, h * 0.46, s * 0.03, h * 0.05, 0, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = hair;
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.27, s * 0.2, h * 0.12, 0, Math.PI, TAU);
+  ctx.ellipse(cx, h * 0.285, s * 0.2, h * (kind === 2 ? 0.07 : 0.03), 0, 0, Math.PI);
+  ctx.fill();
+  if (kind === 0 || kind === 3) {
+    // Stubble
+    ctx.globalAlpha = kind ? 0.9 : 0.42;
+    ctx.beginPath();
+    ctx.ellipse(cx, h * 0.55, s * 0.17, h * 0.145, 0, 0, Math.PI);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = '#16110f';
+  for (const k of [-1, 1]) {
+    ctx.fillRect(cx + k * s * 0.08 - s * 0.028, h * 0.425, s * 0.056, h * 0.018);
+    ctx.fillRect(cx + k * s * 0.08 - s * 0.045, h * (kind ? 0.385 : 0.392), s * 0.09, h * (kind ? 0.013 : 0.02));
+  }
+  ctx.fillStyle = 'rgba(70,28,22,.8)';
+  ctx.fillRect(cx - s * 0.055, h * 0.585, s * 0.11, h * 0.014);
+  ctx.fillStyle = 'rgba(60,40,28,.35)';
+  ctx.fillRect(cx - s * 0.012, h * 0.47, s * 0.024, h * 0.06);
+  if (kind === 0) {
+    ctx.strokeStyle = '#c9a04a';
+    ctx.lineWidth = s * 0.018;
+    ctx.beginPath();
+    ctx.arc(cx, h * 0.7, s * 0.14, 0.25, Math.PI - 0.25);
+    ctx.stroke();
+    // Aviators hooked over the vest's neckline
+    ctx.lineWidth = s * 0.01;
+    for (const k of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(cx + k * s * 0.05, h * 0.92, s * 0.045, h * 0.03, 0, 0, TAU);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** Paper pinned to the cork: tilted sheet with a soft shadow, drawn in its own local frame. */
+function pinned(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, tilt: number, paper: string, draw: () => void, pin = '#c8281e'): void {
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate(tilt);
+  ctx.translate(-w / 2, -h / 2);
+  ctx.shadowColor = 'rgba(20,10,4,.55)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = paper;
+  ctx.fillRect(0, 0, w, h);
+  ctx.shadowColor = 'transparent';
+  // Sun and rain
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, 'rgba(120,80,30,.06)');
+  g.addColorStop(0.6, 'rgba(120,80,30,0)');
+  g.addColorStop(1, 'rgba(110,70,24,.28)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  draw();
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.beginPath();
+  ctx.arc(w / 2 + 2, 12, 7, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = pin;
+  ctx.beginPath();
+  ctx.arc(w / 2, 9, 7, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.6)';
+  ctx.beginPath();
+  ctx.arc(w / 2 - 2, 7, 2.2, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+const MINCHO = '"Hiragino Mincho ProN", "Yu Mincho", serif';
+const GOTHIC = '"Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
+const FUGITIVES = [
+  { name: 'ビクター・リオス', bounty: '$48,000', face: 1 },
+  { name: 'エレナ・クルーズ', bounty: '$32,000', face: 2 },
+  { name: 'マーカス・リード', bounty: '$75,000', face: 3 }
+] as const;
+
+function drawWantedBoard(ctx: CanvasRenderingContext2D, seed: number, listed: boolean): void {
+  const { w, h } = BOARD_PX;
+  const rnd = createRng(seed);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#a97a48';
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 5200; i++) {
+    ctx.fillStyle = ['rgba(70,40,16,.35)', 'rgba(230,186,128,.4)', 'rgba(120,78,38,.4)'][i % 3];
+    const r = 1 + rnd() * 3.4;
+    ctx.fillRect(rnd() * w, rnd() * h, r, r * (0.6 + rnd()));
+  }
+  // Old pin holes and a torn corner somebody left behind
+  ctx.fillStyle = 'rgba(40,20,6,.6)';
+  for (let i = 0; i < 60; i++) ctx.fillRect(rnd() * w, rnd() * h, 2.4, 2.4);
+
+  const poster = (x: number, y: number, pw: number, ph: number, tilt: number, f: (typeof FUGITIVES)[number]): void => pinned(ctx, x, y, pw, ph, tilt, '#eadcb8', () => {
+    ctx.fillStyle = '#7a1a14';
+    ctx.font = `900 ${pw * 0.2}px "Arial Black", Impact, sans-serif`;
+    ctx.fillText('WANTED', pw / 2, ph * 0.155);
+    ctx.save();
+    ctx.translate(pw * 0.17, ph * 0.2);
+    mugshot(ctx, pw * 0.66, ph * 0.46, f.face);
+    ctx.restore();
+    ctx.fillStyle = '#2a1c12';
+    ctx.font = `700 ${pw * 0.1}px ${GOTHIC}`;
+    ctx.fillText(f.name, pw / 2, ph * 0.765);
+    ctx.fillStyle = '#7a1a14';
+    ctx.font = `900 ${pw * 0.155}px "Arial Black", Impact, sans-serif`;
+    ctx.fillText(f.bounty, pw / 2, ph * 0.905);
+  });
+  const notice = (x: number, y: number, pw: number, ph: number, tilt: number, paper: string, title: string, ink: string, lines: number, pin?: string): void => pinned(ctx, x, y, pw, ph, tilt, paper, () => {
+    ctx.fillStyle = ink;
+    ctx.font = `800 ${pw * 0.115}px ${GOTHIC}`;
+    ctx.fillText(title, pw / 2, ph * 0.27, pw * 0.88);
+    ctx.fillStyle = 'rgba(40,34,28,.6)';
+    for (let i = 0; i < lines; i++) ctx.fillRect(pw * 0.12, ph * 0.38 + i * ph * (0.5 / lines), pw * (0.76 - (i === lines - 1 ? 0.3 : rnd() * 0.08)), Math.max(2, ph * 0.02));
+  }, pin);
+
+  // The middle column is where a fresh poster would go; without one it holds tide tables and a lost cat
+  poster(36, 44, 232, 322, -0.035, FUGITIVES[0]);
+  poster(54, 404, 222, 310, 0.03, FUGITIVES[1]);
+  poster(762, 52, 228, 318, 0.028, FUGITIVES[2]);
+  notice(770, 420, 218, 142, -0.045, '#dfe9f2', '防犯パトロール', '#1d3f7a', 4, '#2b6fd0');
+  notice(790, 590, 186, 130, 0.05, '#f6e7a2', '夏祭り 参加者募集', '#9a3c12', 3, '#e0a020');
+  if (!listed) {
+    notice(322, 60, 380, 250, 0.012, '#f2efe4', '迷い猫をさがしています', '#3a2a1a', 6, '#3a9a5a');
+    notice(330, 356, 176, 220, -0.03, '#f3d9dc', 'ヨガ教室', '#9c2c5a', 6, '#e0a020');
+    notice(530, 372, 190, 180, 0.04, '#e4efdc', 'フリーマーケット', '#2f6a3a', 5, '#2b6fd0');
+    notice(372, 600, 300, 118, -0.012, '#ece4d2', 'パームベイ市役所からのお知らせ', '#3a3428', 3);
+    return;
+  }
+  // Underneath, edges of the older notices still show
+  notice(306, 78, 200, 200, -0.09, '#f2efe4', '', '#3a2a1a', 6, '#3a9a5a');
+  notice(548, 540, 200, 170, 0.1, '#e4efdc', '', '#2f6a3a', 5, '#2b6fd0');
+  pinned(ctx, 312, 34, 404, 688, -0.008, '#f4e7c4', () => {
+    const pw = 404;
+    ctx.strokeStyle = '#8e1710';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(13, 13, pw - 26, 662);
+    ctx.fillStyle = '#9c160e';
+    ctx.font = '900 80px "Arial Black", Impact, sans-serif';
+    ctx.fillText('WANTED', pw / 2, 100, pw - 46);
+    ctx.font = `900 58px ${MINCHO}`;
+    ctx.fillText('指名手配', pw / 2, 166);
+    ctx.save();
+    ctx.translate(72, 186);
+    mugshot(ctx, 260, 296, 0);
+    ctx.strokeStyle = '#2a1c12';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(0, 0, 260, 296);
+    ctx.fillStyle = '#17120e';
+    ctx.fillRect(52, 252, 156, 34);
+    ctx.fillStyle = '#f4efe2';
+    ctx.font = '700 22px "Courier New", monospace';
+    ctx.fillText('PBPD 0417', 130, 276);
+    ctx.restore();
+    ctx.fillStyle = '#2a1c12';
+    ctx.font = `800 31px ${GOTHIC}`;
+    ctx.fillText('連続強盗・逃走犯', pw / 2, 528);
+    ctx.fillStyle = '#9c160e';
+    ctx.font = `900 42px ${GOTHIC}`;
+    ctx.fillText('懸賞金 支払', pw / 2, 584);
+    ctx.fillStyle = '#2a1c12';
+    ctx.font = `600 21px ${GOTHIC}`;
+    ctx.fillText('見かけた方は最寄りの警察署まで', pw / 2, 622);
+    ctx.font = '700 19px "Courier New", monospace';
+    ctx.fillText('PALM BAY POLICE DEPT.', pw / 2, 650);
+  });
+  // Strips of tape over the corners
+  for (const [x, y, a] of [[318, 44, -0.75], [712, 46, 0.75], [316, 712, 0.72], [712, 710, -0.72]]) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(a);
+    ctx.fillStyle = 'rgba(244,236,206,.72)';
+    ctx.fillRect(-46, -14, 92, 28);
+    ctx.fillStyle = 'rgba(255,255,255,.25)';
+    ctx.fillRect(-46, -14, 92, 7);
+    ctx.restore();
+  }
+}
+
+/** Framed cork noticeboard under a shingled awning. Its sheet is repainted in place, without a word, when the poster goes up or comes down. */
+class WantedBoard {
+  readonly group = new THREE.Group();
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly texture: THREE.CanvasTexture;
+  private readonly material: THREE.MeshStandardMaterial;
+  private listed = false;
+
+  constructor(lib: MaterialLibrary, p: ExteriorPropSpec, private readonly seed: number) {
+    this.group.name = p.id;
+    // Faces whoever stands at the matching viewing spot
+    const viewer = CITY_LAYOUT.heistNodes.filter((n) => n.type === 'wanted_board').sort((a, b) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) - Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z))[0];
+    this.group.position.set(p.pos.x, visualGroundY(p.pos.x, p.pos.z), p.pos.z);
+    this.group.rotation.y = viewer ? Math.round(Math.atan2(viewer.pos.x - p.pos.x, viewer.pos.z - p.pos.z) / (Math.PI / 2)) * (Math.PI / 2) : p.yaw ?? 0;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = BOARD_PX.w;
+    canvas.height = BOARD_PX.h;
+    this.ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+    drawWantedBoard(this.ctx, seed, false);
+    this.texture = new THREE.CanvasTexture(canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.anisotropy = 8;
+    this.material = new THREE.MeshStandardMaterial({ map: this.texture, emissiveMap: this.texture, emissive: 0xffffff, roughness: 0.94 });
+    lib.nightGlow(this.material, 0.06, 0.34);
+
+    const batch = new GeometryBatch();
+    const parts = new PartBuilder();
+    const oak = lib.surface('wood', 0x6b4428, 0.8);
+    const iron = lib.flat(0x23272c, 0.5, 0.6);
+    const { w, h, y } = BOARD_FACE;
+    const hw = w / 2 + 0.07;
+    for (const s of [-1, 1]) {
+      batch.box(oak, s * hw, 1.26, 0, 0.13, 2.52, 0.13);
+      batch.box(iron, s * hw, 0.09, 0, 0.19, 0.18, 0.19);
+      batch.box(oak, s * hw, 2.5, 0.16, 0.09, 0.09, 0.62);
+      batch.box(oak, s * hw, 2.27, 0.2, 0.07, 0.07, 0.5, { rx: 0.85 });
+      for (const k of [-0.55, 0.55]) batch.cyl(iron, s * hw, y + k, 0.075, 0.022, 0.022, 0.03, 10, { rx: Math.PI / 2 });
+    }
+    // Plank back, frame rails, cork set a finger's width behind them
+    for (let i = 0; i < 6; i++) batch.box(lib.surface('wood', i % 2 ? 0x7c5233 : 0x704a2d, 0.9), 0, y - h / 2 + (i + 0.5) * (h / 6), -0.045, w, h / 6 - 0.012, 0.04);
+    for (const s of [-1, 1]) batch.box(oak, 0, y + s * (h / 2 + 0.045), 0.02, w + 0.02, 0.1, 0.14);
+    // Header plate
+    const plate: SignStyle = { width: 1.5, height: 0.2, background: '#14316f', color: '#ffffff', border: '#dfe8ff', emissive: 0.35 };
+    batch.box(iron, 0, 2.34, 0.05, 1.58, 0.25, 0.05);
+    batch.add(lib.sign('掲示板 BULLETIN', plate), new THREE.PlaneGeometry(1.5, 0.2), 0, 2.34, 0.078, { keepUv: true, cast: false });
+    // Little shingled awning pitched to shed the rain behind, lamp tucked under its lip
+    for (let r = 0; r < 4; r++) for (let i = 0; i < 9; i++) parts.box([0x8a3b2a, 0x9c4733, 0x7c3325][(i * 2 + r) % 3], -1.16 + i * 0.29, 2.63 - r * 0.028 + 0.055, 0.42 - r * 0.2, 0.275, 0.03, 0.25, { rx: -0.16 });
+    batch.box(oak, 0, 2.6, 0.12, 2.6, 0.04, 0.84, { rx: -0.14 });
+    batch.box(oak, 0, 2.62, 0.53, 2.64, 0.1, 0.05);
+    batch.cyl(iron, 0, 2.53, 0.46, 0.03, 0.03, 1.5, 12, { rz: Math.PI / 2 });
+    batch.box(lib.neon(0xffdca0, 2.8, 0.7), 0, 2.505, 0.455, 1.4, 0.02, 0.04, { cast: false });
+    const pool = new THREE.PlaneGeometry(3.4, 2.2);
+    pool.rotateX(-Math.PI / 2);
+    batch.add(lib.streetPool(0xffc080, 0.3), pool, 0, 0.03, 1.0, { keepUv: true, cast: false, receive: false });
+    batch.build(this.group);
+    parts.buildInto(this.group, lib.painted(0.85, 0.02));
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.material);
+    face.position.set(0, y, 0.002);
+    face.receiveShadow = true;
+    this.group.add(face);
+  }
+
+  update(listed: boolean): void {
+    if (listed === this.listed) return;
+    this.listed = listed;
+    drawWantedBoard(this.ctx, this.seed, listed);
+    this.texture.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.texture.dispose();
+    this.material.dispose();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Safehouse garage: two bays added east of the house                  */
+/* ------------------------------------------------------------------ */
+
+type GarageTier = PlayerState['garageTier'];
+
+const EXT = { x1: 14, x2: 22.5, x3: 31.5, z0: -10, z1: 4 } as const;
+const dynamicWalls = (...ids: string[]): WallSegment[] =>
+  HOME_LAYOUT.enterableBuildings.flatMap((b) => b.walls.filter((w) => w.dynamicId !== undefined && ids.includes(w.dynamicId)));
+
+interface GarageStage {
+  group: THREE.Group;
+  roof: THREE.Group;
+  spec: EnterableBuildingSpec;
+}
+
+/** Lights, paint and polish that come with each garage level. Every stage shows or hides as a unit. */
+class GarageWing {
+  readonly group = new THREE.Group();
+  readonly stages: [GarageStage, GarageStage];
+  /** Outer wall of the first bay: gone once the showroom opens beyond it. */
+  private readonly divider = new THREE.Group();
+
+  constructor(lib: MaterialLibrary, home: EnterableBuildingSpec) {
+    this.group.name = 'garage-wing';
+    this.stages = [this.bay(lib, home), this.showroom(lib, home)];
+    for (const s of this.stages) this.group.add(s.group);
+    this.show(0);
+  }
+
+  show(tier: GarageTier): void {
+    this.stages[0].group.visible = tier >= 1;
+    this.stages[1].group.visible = tier >= 2;
+    this.divider.visible = tier < 2;
+  }
+
+  private stage(lib: MaterialLibrary, home: EnterableBuildingSpec, name: string, x0: number, x1: number, batch: GeometryBatch, parts: PartBuilder, rb: GeometryBatch, walls: readonly WallSegment[]): GarageStage {
+    const group = new THREE.Group();
+    group.name = name;
+    const roof = new THREE.Group();
+    rb.build(roof);
+    batch.build(group);
+    if (!parts.isEmpty) parts.buildInto(group, lib.painted(0.6, 0.15));
+    const shade = new ContactShade();
+    shadeWalls(shade, walls);
+    shade.build(group, lib);
+    group.add(roof);
+    return { group, roof, spec: { ...home, bounds: { minX: x0, maxX: x1, minZ: EXT.z0, maxZ: EXT.z1 } } };
+  }
+
+  /** Outlined parking bay with its number, nose towards the yard. */
+  private marks(lib: MaterialLibrary, batch: GeometryBatch, x: number, label: string, color: number, y: number): void {
+    const paint = lib.overlay(lib.flat(color, 0.75), 4);
+    const half = 1.62;
+    for (const s of [-1, 1]) batch.ground(paint, x + s * half - 0.06, x + s * half + 0.06, -5.9, 3.3, y);
+    batch.ground(paint, x - half, x + half, -5.96, -5.84, y);
+    for (let i = 0; i < 3; i++) batch.ground(paint, x - 0.5, x + 0.5, 2.1 + i * 0.36, 2.28 + i * 0.36, y);
+    const stencil = lib.canvas(`bay:${label}:${color}`, 128, 128, (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 92px "Arial Black", Impact, sans-serif';
+      ctx.fillText(label, w / 2, h / 2 + 4);
+    });
+    stencil.transparent = true;
+    stencil.depthWrite = false;
+    stencil.polygonOffset = true;
+    stencil.polygonOffsetFactor = -6;
+    stencil.polygonOffsetUnits = -18;
+    const geo = new THREE.PlaneGeometry(1.1, 1.1);
+    geo.rotateX(-Math.PI / 2);
+    batch.add(stencil, geo, x, y + 0.004, -7.0, { keepUv: true, cast: false });
+  }
+
+  /** Lv.1: poured-concrete double bay under a flat steel roof. */
+  private bay(lib: MaterialLibrary, home: EnterableBuildingSpec): GarageStage {
+    const batch = new GeometryBatch();
+    const parts = new PartBuilder();
+    const rb = new GeometryBatch();
+    const G = WALK_Y + 0.012;
+    const { x1, x2, z0, z1 } = EXT;
+    const cx = (x1 + x2) / 2;
+    const cz = (z0 + z1) / 2;
+    const skin: Skin = { wall: lib.surface('concrete', 0xd6d1c7, 0.9), frame: lib.flat(0x2b3138, 0.5, 0.4), accent: lib.flat(0xf2b62c, 0.7) };
+    const steel = lib.flat(0x2b3138, 0.45, 0.55);
+    const walls = dynamicWalls('garage_ext1_north', 'garage_ext1_east');
+    for (const w of walls.filter((w) => w.dynamicId === 'garage_ext1_north')) buildWall(lib, batch, home, w, skin);
+    batch.ground(lib.overlay(lib.surface('concrete', 0xb4b1ab, 0.72), 3), x1 - 0.25, x2, z0, z1, G + 0.006);
+    // Apron joining both bays to the drive
+    batch.ground(lib.overlay(lib.surface('concrete', 0xcdc3b3, 0.95)), 12, x2 + 0.2, z1, 11.6, WALK_Y - 0.006);
+    for (const x of [14, 18.4]) batch.ground(lib.overlay(lib.flat(0x8f877b, 1), 2), x - 0.02, x + 0.02, z1, 11.6, WALK_Y);
+    HOME_LAYOUT.garageBays.filter((b) => b.minTier === 1).forEach((b, i) => this.marks(lib, batch, b.pos.x, String(i + 2), 0xf2b62c, G + 0.012));
+    // Header where the old house wall stood, and the beam across the open front
+    batch.box(steel, x1, home.height - 0.22, cz, 0.56, 0.44, z1 - z0 + 0.5);
+    for (const z of [z0 + 0.3, z1]) batch.box(steel, x1, home.height / 2, z, 0.56, home.height, 0.5);
+    batch.box(steel, cx, 3.98, z1, x2 - x1, 0.52, 0.42);
+    batch.box(lib.emissive(0xfff0d2, 2), cx, 3.7, z1 - 0.1, x2 - x1 - 0.8, 0.04, 0.08, { cast: false });
+    // Rolled shutter housing and guide rails
+    batch.cyl(lib.surface('metal', 0xc9ced3, 0.5, 0.5), cx, 3.62, z1 - 0.42, 0.24, 0.24, x2 - x1 - 0.9, 22, { rz: Math.PI / 2 });
+    for (const x of [x1 + 0.4, x2 - 0.02]) batch.box(steel, x, 1.9, z1, 0.16, 3.8, 0.34);
+    wallSign(lib, batch, 'GARAGE', { width: 2.6, height: 0.36, background: '#20262d', color: '#ffd25a', border: '#f2b62c', emissive: 0.7 }, cx, 3.99, z1 + 0.216, 0);
+    // North wall: slatted tool wall, drawers, tyre rack, compressor
+    fixture(batch, parts, cx, G, z0 + 0.25, 0, () => {
+      for (let i = 0; i < 9; i++) parts.box(i % 2 ? 0x3a434c : 0x434d57, 0, 1.25 + i * 0.17, 0.03, 7.4, 0.155, 0.04);
+      const tools: Array<[number, number, number, number]> = [[-3.3, 0.5, 0.05, 0xc6d0d7], [-3.0, 0.62, 0.05, 0xc6d0d7], [-2.7, 0.44, 0.06, 0xe0762c], [-2.4, 0.56, 0.05, 0xc6d0d7], [-2.05, 0.36, 0.14, 0x2f6f86], [-1.65, 0.5, 0.05, 0xe0762c]];
+      for (const [x, l, w, c] of tools) parts.box(c, x, 2.1, 0.08, w, l, 0.035);
+      parts.box(0xc4302b, -2.3, 0.45, 0.34, 2.4, 0.86, 0.6);
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
+        parts.box(0xdb4239, -3.08 + k * 0.78, 0.2 + r * 0.26, 0.65, 0.73, 0.22, 0.02);
+        parts.box(0xe8ecef, -3.08 + k * 0.78, 0.27 + r * 0.26, 0.67, 0.5, 0.02, 0.02);
+      }
+      parts.box(0x23282e, -2.3, 0.9, 0.34, 2.5, 0.05, 0.66);
+      // Wheels on pegs
+      for (let i = 0; i < 4; i++) {
+        const x = 0.35 + i * 0.95;
+        parts.add(new THREE.TorusGeometry(0.28, 0.1, 12, 30), 0x17191c, x, 2.05, 0.16);
+        parts.cyl(0xc2c9d0, x, 2.05, 0.16, 0.2, 0.2, 0.1, 24, { rx: Math.PI / 2 });
+        for (let k = 0; k < 5; k++) parts.box(0x2b3138, x + Math.cos(k * 1.257) * 0.1, 2.05 + Math.sin(k * 1.257) * 0.1, 0.215, 0.14, 0.035, 0.01, { rz: k * 1.257 });
+      }
+      parts.capsule(0x2f6fae, 2.9, 0.36, 0.45, 0.24, 0.62, { rz: Math.PI / 2 });
+      parts.box(0x23282e, 2.9, 0.68, 0.45, 0.42, 0.22, 0.3);
+      for (const s of [-1, 1]) parts.cyl(0x17191c, 2.9 + s * 0.36, 0.11, 0.45, 0.1, 0.1, 0.08, 16, { rx: Math.PI / 2 });
+      for (let i = 0; i < 3; i++) parts.cyl([0xc4302b, 0x3b82c4, 0xf2b62c][i], 1.3 + i * 0.42, 0.2, 0.4, 0.14, 0.14, 0.38, 18);
+      batch.box(lib.emissive(0xffe2ae, 2.2), 0, 2.82, 0.08, 7.4, 0.04, 0.05, { cast: false });
+    });
+    // The bench's tool board loses the wall behind it: give it legs and a back
+    parts.box(0x2b3138, 13.68, 1.0, -8.2, 0.06, 2.0, 0.07);
+    parts.box(0x2b3138, 13.68, 1.0, -4.8, 0.06, 2.0, 0.07);
+    parts.box(0x384149, 13.66, 1.95, -6.5, 0.05, 1.56, 3.66);
+
+    // East side while this is the last bay
+    const db = new GeometryBatch();
+    for (const w of walls.filter((w) => w.dynamicId === 'garage_ext1_east')) buildWall(lib, db, home, w, skin);
+    db.build(this.divider);
+    const ds = new ContactShade();
+    shadeWalls(ds, walls.filter((w) => w.dynamicId === 'garage_ext1_east'));
+    ds.build(this.divider, lib);
+
+    // Flat roof tucked just under the house eaves
+    const top = home.height - 0.06;
+    rb.box(lib.surface('metal', 0x8d959c, 0.7, 0.3), (x1 + x2) / 2 + 0.3, top - 0.1, cz, x2 - x1 + 0.1, 0.16, z1 - z0 + 0.5);
+    rb.box(steel, cx + 0.3, top - 0.02, z1 + 0.26, x2 - x1 + 0.1, 0.34, 0.08);
+    rb.box(steel, cx + 0.3, top - 0.02, z0 - 0.26, x2 - x1 + 0.1, 0.34, 0.08);
+    for (let i = 0; i < 3; i++) for (let k = 0; k < 4; k++) {
+      // Recessed panels: dark bezel, soft white diffuser
+      const x = x1 + 1.6 + i * 2.65;
+      const z = z0 + 2 + k * 3.3;
+      rb.box(steel, x, top - 0.185, z, 0.94, 0.03, 0.94, { cast: false });
+      rb.box(lib.emissive(0xfff2dc, 2.3), x, top - 0.205, z, 0.8, 0.02, 0.8, { cast: false });
+    }
+    for (let i = 0; i < 4; i++) rb.box(steel, cx, top - 0.24, z0 + 3.65 + i * 3.3 - 0.0, x2 - x1, 0.12, 0.1, { cast: false });
+    const stage = this.stage(lib, home, 'garage-lv1', x1, x2, batch, parts, rb, walls.filter((w) => w.dynamicId === 'garage_ext1_north'));
+    stage.group.add(this.divider);
+    return stage;
+  }
+
+  /** Lv.2: glass-roofed showroom, polished floor, light running round every plinth. */
+  private showroom(lib: MaterialLibrary, home: EnterableBuildingSpec): GarageStage {
+    const batch = new GeometryBatch();
+    const parts = new PartBuilder();
+    const rb = new GeometryBatch();
+    const G = WALK_Y + 0.012;
+    const { x2, x3, z0, z1 } = EXT;
+    const cx = (x2 + x3) / 2;
+    const cz = (z0 + z1) / 2;
+    const W = x3 - x2;
+    const D = z1 - z0;
+    const gold = lib.gold();
+    const frame = lib.flat(0x1b2026, 0.35, 0.65);
+    const marble = lib.surface('marble', 0xf3eee6, 0.18);
+    const cool = lib.emissive(0xdff2ff, 2.6);
+    const warm = lib.emissive(0xffc46a, 2.4);
+    const glass = lib.glass(0xbfe6f2, 0.2, 1);
+    const walls = dynamicWalls('garage_ext2_north', 'garage_ext2_east');
+    // Curtain wall: marble kerb, dark mullions, clear panes
+    for (const w of walls) {
+      const f = wallFrame(w);
+      const len = f.end - f.start;
+      wallBox(batch, marble, f, f.start - 0.25, f.end + 0.25, 0, 0.5, w.thickness);
+      wallBox(batch, gold, f, f.start, f.end, 0.5, 0.54, w.thickness + 0.04, 0, false);
+      wallBox(batch, frame, f, f.start - 0.25, f.end + 0.25, w.height - 0.4, w.height, w.thickness);
+      wallBox(batch, glass, f, f.start, f.end, 0.54, w.height - 0.4, 0.05, 0, false);
+      const n = Math.round(len / 2.25);
+      for (let i = 0; i <= n; i++) {
+        const c = f.start + (len * i) / n;
+        wallBox(batch, frame, f, c - 0.06, c + 0.06, 0.5, w.height - 0.4, 0.26);
+      }
+      wallBox(batch, frame, f, f.start, f.end, 2.6, 2.66, 0.14);
+    }
+    // Mirror-dark epoxy inside a marble margin, gold inlay between them
+    batch.ground(lib.overlay(marble, 2), x2, x3, z0, z1, G + 0.004);
+    batch.ground(lib.overlay(lib.surface('marble', 0x23272e, 0.07), 3), x2 + 0.55, x3 - 0.6, z0 + 0.7, z1 - 0.35, G + 0.008);
+    const inlay = lib.overlay(lib.flat(0xd8a83a, 0.3, 0.8), 4);
+    for (const [a, b, c, d] of [[x2 + 0.5, x3 - 0.55, z0 + 0.65, z0 + 0.7], [x2 + 0.5, x3 - 0.55, z1 - 0.35, z1 - 0.3], [x2 + 0.5, x2 + 0.55, z0 + 0.65, z1 - 0.3], [x3 - 0.6, x3 - 0.55, z0 + 0.65, z1 - 0.3]]) batch.ground(inlay, a, b, c, d, G + 0.012);
+    batch.ground(lib.overlay(lib.surface('concrete', 0xcdc3b3, 0.95)), x2 + 0.2, x3, z1, 11.6, WALK_Y - 0.006);
+    batch.ground(lib.overlay(marble, 2), x2, x3, z1 + 0.25, z1 + 1.5, WALK_Y + 0.006);
+    HOME_LAYOUT.garageBays.filter((b) => b.minTier === 2).forEach((b, i) => {
+      // Display pad: a ring of light flush with the floor round each car
+      const pad = (r0: number, r1: number, mat: THREE.Material, y: number): void => {
+        const geo = new THREE.RingGeometry(r0, r1, 72);
+        geo.rotateX(-Math.PI / 2);
+        geo.scale(0.62, 1, 1);
+        batch.add(mat, geo, b.pos.x, G + y, b.pos.z, { cast: false });
+      };
+      pad(2.92, 3.0, lib.overlay(i ? warm : cool, 5), 0.016);
+      pad(2.74, 2.78, lib.overlay(lib.flat(0xd8a83a, 0.3, 0.8), 5), 0.014);
+      const spill = new THREE.PlaneGeometry(4.3, 7.2);
+      spill.rotateX(-Math.PI / 2);
+      batch.add(lib.lightPool(i ? 0xffb860 : 0xa8dcff, 0.3), spill, b.pos.x, G + 0.02, b.pos.z, { keepUv: true, cast: false, receive: false });
+      this.marks(lib, batch, b.pos.x, String(i + 4), 0xd8a83a, G + 0.014);
+      // Name rail and spot bar above
+      batch.box(frame, b.pos.x, 4.0, b.pos.z - 1.2, 2.6, 0.06, 0.06, { cast: false });
+      for (const o of [-1, -0.33, 0.33, 1]) {
+        batch.cyl(frame, b.pos.x + o, 3.88, b.pos.z - 1.16, 0.055, 0.075, 0.2, 16, { rx: -0.35, cast: false });
+        batch.cyl(lib.emissive(0xfff4e0, 4), b.pos.x + o, 3.79, b.pos.z - 1.125, 0.05, 0.05, 0.012, 16, { rx: -0.35, cast: false });
+      }
+    });
+    // Light strips along the kerbs, up the corners and round the opening
+    batch.box(cool, cx, 0.1, z0 + 0.3, W - 0.6, 0.035, 0.04, { cast: false });
+    batch.box(cool, x3 - 0.3, 0.1, cz, 0.04, 0.035, D - 0.6, { cast: false });
+    batch.box(warm, cx, 0.58, z0 + 0.24, W - 0.6, 0.025, 0.04, { cast: false });
+    batch.box(warm, x3 - 0.24, 0.58, cz, 0.04, 0.025, D - 0.6, { cast: false });
+    batch.box(frame, cx, 4.0, z1, W, 0.5, 0.36);
+    batch.box(warm, cx, 3.73, z1, W - 0.5, 0.035, 0.1, { cast: false });
+    for (const x of [x2, x3]) {
+      batch.box(marble, x, 2.1, z1, 0.5, 4.2, 0.5);
+      batch.box(warm, x + (x === x2 ? 0.27 : -0.27), 2.0, z1, 0.03, 3.3, 0.06, { cast: false });
+    }
+    wallSign(lib, batch, 'SHOWROOM', { width: 3.4, height: 0.38, background: '#171b21', color: '#ffe9b8', border: '#d8a83a', font: 'serif', glow: '#ffb84a', emissive: 1 }, cx, 4.0, z1 + 0.19, 0);
+    // Trophy plinths and a leather bench at the back
+    for (const [x, k] of [[x2 + 1.1, 0], [cx, 1], [x3 - 1.1, 2]] as const) {
+      batch.box(marble, x, 0.5, z0 + 1.1, 0.5, 1.0, 0.5);
+      batch.box(k === 1 ? warm : cool, x, 0.06, z0 + 1.1, 0.56, 0.04, 0.56, { cast: false });
+      batch.cyl(gold, x, 1.04, z0 + 1.1, 0.12, 0.15, 0.08, 24);
+      batch.add(gold, lathe([[0.02, 0], [0.03, 0.05], [0.02, 0.12], [0.1, 0.2], [0.14, 0.34], [0.15, 0.42]], 26), x, 1.08, z0 + 1.1);
+      for (const s of [-1, 1]) batch.add(gold, new THREE.TorusGeometry(0.07, 0.014, 8, 20), x + s * 0.17, 1.36, z0 + 1.1);
+    }
+
+    // Glass roof: steel portal frames carrying five rows of skylights
+    const top = home.height - 0.06;
+    const bays = 5;
+    rb.box(frame, x2 + 0.02, top - 0.12, cz, 0.36, 0.26, D + 0.5);
+    rb.box(frame, x3, top - 0.05, cz, 0.56, 0.3, D + 0.5);
+    for (let i = 0; i <= bays; i++) {
+      const z = z0 + (D * i) / bays;
+      rb.box(frame, cx, top - 0.08, z, W + 0.3, 0.2, i === 0 || i === bays ? 0.5 : 0.14);
+      if (i > 0 && i < bays) rb.box(cool, cx, top - 0.195, z, W - 0.9, 0.025, 0.06, { cast: false });
+    }
+    for (const k of [1 / 3, 2 / 3]) rb.box(frame, x2 + W * k, top - 0.05, cz, 0.08, 0.12, D, { cast: false });
+    rb.box(lib.glass(0xcdeefa, 0.16, 1.1), cx, top + 0.02, cz, W - 0.3, 0.04, D - 0.2, { cast: false });
+    return this.stage(lib, home, 'garage-lv2', x2, x3, batch, parts, rb, walls);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Safehouse: three standards of living                                */
 /* ------------------------------------------------------------------ */
 
@@ -6419,6 +8162,8 @@ type HouseTier = PlayerState['houseTier'];
 interface HomeShell {
   group: THREE.Group;
   roof: THREE.Group;
+  /** East wall and its trim: taken down once the garage grows past it. */
+  east: THREE.Group;
 }
 
 /** Walls, floor, facade and roof of the house at one tier. Furniture is shared, so only the finish changes. */
@@ -6428,8 +8173,9 @@ function buildHomeShell(lib: MaterialLibrary, b: EnterableBuildingSpec, tier: Ho
   const cz = (minZ + maxZ) / 2;
   const h = b.height;
   const rnd = createRng(90 + tier);
-  const batch = new GeometryBatch();
-  const parts = new PartBuilder();
+  const main = { batch: new GeometryBatch(), parts: new PartBuilder() };
+  const side = { batch: new GeometryBatch(), parts: new PartBuilder() };
+  let { batch, parts } = main;
   const gold = lib.gold();
   const skin: Skin = [
     { wall: lib.surface('wood', 0xb3a28c, 1), frame: lib.flat(0x6e5a48, 0.9), accent: lib.flat(0x5d4a3b, 0.95) },
@@ -6440,13 +8186,17 @@ function buildHomeShell(lib: MaterialLibrary, b: EnterableBuildingSpec, tier: Ho
 
   const floor = [lib.surface('wood', 0x8a745c, 0.95), lib.surface('wood', b.floorColor, 0.75), lib.surface('marble', 0xf1e6d6, 0.2)][tier];
   batch.ground(lib.overlay(floor, 2), minX, maxX, minZ, maxZ, WALK_Y + 0.012);
-  for (const w of b.walls) buildWall(lib, batch, b, w, skin);
+  for (const w of b.walls) if (!w.dynamicId) buildWall(lib, batch, b, w, skin);
+  const eastWalls = b.walls.filter((w) => w.dynamicId === 'garage_wall_tier0');
+  for (const w of eastWalls) buildWall(lib, side.batch, b, w, skin);
   buildHomeFacade(lib, batch, parts, b, skin.wall, timber);
 
   // Local +Z points out of each outside wall
   const outside = (dir: Dir, fn: (length: number) => void): void => {
     const f = facade(b.bounds, dir);
+    ({ batch, parts } = dir === 'E' ? side : main);
     fixture(batch, parts, f.x, 0, f.z, DIR_YAW[dir], () => fn(f.length));
+    ({ batch, parts } = main);
   };
 
   const roof = new THREE.Group();
@@ -6579,8 +8329,14 @@ function buildHomeShell(lib: MaterialLibrary, b: EnterableBuildingSpec, tier: Ho
   group.name = `home-tier-${tier}`;
   batch.build(group);
   parts.buildInto(group, lib.painted(0.8, 0.02));
-  group.add(roof);
-  return { group, roof };
+  const east = new THREE.Group();
+  side.batch.build(east);
+  if (!side.parts.isEmpty) side.parts.buildInto(east, lib.painted(0.8, 0.02));
+  const shade = new ContactShade();
+  shadeWalls(shade, eastWalls);
+  shade.build(east, lib);
+  group.add(roof, east);
+  return { group, roof, east };
 }
 
 /** Height of the sentry's gun axis above its feet. */
@@ -7033,10 +8789,17 @@ export class CityVisuals {
   private lastNodeTime = 0;
   private readonly shells: HomeShell[] = [];
   private tier: HouseTier = 0;
+  private wing: GarageWing | null = null;
+  private garage: GarageTier = 0;
+  private readonly boards: WantedBoard[];
   private readonly kit: HomeKit;
   private readonly yacht: THREE.Group;
   private readonly slots: SlotRig;
-  private readonly juggler: JugglerRig;
+  private readonly jugglers: JugglerRig[];
+  private readonly poker: PokerRig;
+  private readonly baccarat: BaccaratRig;
+  /** Clickable groups on the gaming floor, tagged with `pickKind` and `machineId`. */
+  readonly pickRoots: THREE.Object3D[] = [];
   private readonly blackjack: BlackjackRig;
   private readonly roulette: RouletteRig;
   /** Seconds the slot bank keeps celebrating. */
@@ -7055,15 +8818,18 @@ export class CityVisuals {
     this.chase = chaseMaterials(lib);
 
     this.rack = this.buildHome(lib);
-    this.homePalms = new PalmGrove(lib, createRng(77), [[-17, 9.5], [-12.4, 14.6], [17.4, 2.2], [-19, -6], [19.4, 15.6]]);
+    this.homePalms = new PalmGrove(lib, createRng(77), [[-17, 9.5], [-12.4, 14.6], [17.2, -14.4], [-19, -6], [31.6, 13.8]]);
     this.kit = new HomeKit(lib);
     this.homeGroup.add(this.homePalms.group, this.kit.group);
     this.buildCasino(lib);
     this.slots = new SlotRig(lib);
-    this.juggler = new JugglerRig(lib);
+    this.jugglers = JUGGLER_MACHINE_SPECS.map((spec) => new JugglerRig(lib, spec));
+    for (const j of this.jugglers) this.pickRoots.push(j.box, j.eject);
+    this.poker = new PokerRig(lib);
+    this.baccarat = new BaccaratRig(lib);
     this.blackjack = new BlackjackRig(lib);
     this.roulette = new RouletteRig(lib);
-    this.casinoGroup.add(this.slots.group, this.juggler.group, this.blackjack.group, this.roulette.group);
+    this.casinoGroup.add(this.slots.group, this.blackjack.group, this.roulette.group, this.poker.group, this.baccarat.group, ...this.jugglers.map((j) => j.group));
 
     const rnd = createRng(1987);
     const batch = new GeometryBatch();
@@ -7073,6 +8839,8 @@ export class CityVisuals {
     buildPlaza(lib, batch);
     for (const b of CITY_LAYOUT.enterableBuildings) this.addBuilding(lib, batch, parts, b, rnd);
     for (const b of CITY_LAYOUT.decorativeBuildings) buildDecorative(lib, batch, b, rnd);
+    this.boards = exteriorProps('wanted_board').map((p, i) => new WantedBoard(lib, p, 300 + i * 17));
+    this.cityGroup.add(...this.boards.map((b) => b.group));
     const halos: number[] = [];
     buildStreetProps(lib, batch, parts, rnd, halos);
     buildStreetDetail(lib, batch, parts, createRng(616));
@@ -7204,8 +8972,11 @@ export class CityVisuals {
     batch.build(this.homeGroup);
     const shade = new ContactShade();
     for (const b of HOME_LAYOUT.enterableBuildings) {
-      shadeWalls(shade, b.walls);
+      shadeWalls(shade, b.walls.filter((w) => !w.dynamicId));
       shadeProps(shade, b.interiorProps);
+      this.wing = new GarageWing(lib, b);
+      this.homeGroup.add(this.wing.group);
+      for (const s of this.wing.stages) this.roofs.push({ map: 'home', spec: s.spec, group: s.roof });
     }
     shade.build(this.homeGroup, lib);
     parts.buildInto(this.homeGroup, lib.painted(0.8, 0.02));
@@ -7233,9 +9004,15 @@ export class CityVisuals {
   }
 
   /** Poses the gaming rigs exactly as the simulation describes them. */
-  updateCasino(casino: CasinoState, cash: number, t: number, dt: number): void {
+  updateCasino(casino: CasinoState, focus: Vec3, t: number, dt: number): void {
     this.slots.update(casino, t);
-    this.juggler.update(casino.juggler, cash, t, dt);
+    shimmerMedals(t);
+    for (const rig of this.jugglers) {
+      const m = casino.jugglerMachines?.find((j) => j.id === rig.id);
+      if (m) rig.update(m, focus, t, dt);
+    }
+    if (casino.poker) this.poker.update(casino.poker, dt);
+    if (casino.baccarat) this.baccarat.update(casino.baccarat, dt);
     this.blackjack.update(casino, dt);
     this.roulette.update(casino, t, dt);
   }
@@ -7261,6 +9038,13 @@ export class CityVisuals {
       this.tier = tier;
       this.shells.forEach((shell, i) => (shell.group.visible = i === tier));
     }
+    const garage = s.player.garageTier ?? 0;
+    if (garage !== this.garage) {
+      this.garage = garage;
+      this.wing?.show(garage);
+      for (const shell of this.shells) shell.east.visible = garage < 1;
+    }
+    for (const b of this.boards) b.update(s.player.isWantedCriminal === true);
     if (this.map === 'home') this.kit.update(s, events, t, dt);
     else if (this.map === 'casino') {
       for (const e of events) if (e.type === 'casino_result' && e.delta > 0) this.party = e.jackpot ? 5 : 1.6;
@@ -7304,7 +9088,7 @@ export class CityVisuals {
       });
     } else if (map === 'home') this.homePalms.update(t);
 
-    const byDistance = LIGHT_ANCHORS[map].map((a) => ({ a, d: Math.hypot(a.x - focus.x, a.z - focus.z) })).sort((p, q) => p.d - q.d);
+    const byDistance = LIGHT_ANCHORS[map].filter((a) => (a.garage ?? 0) <= this.garage).map((a) => ({ a, d: Math.hypot(a.x - focus.x, a.z - focus.z) })).sort((p, q) => p.d - q.d);
     this.interiorLights.forEach((l, i) => {
       const hit = byDistance[i];
       const home = map === 'home' ? HOME_LIGHTING[this.tier] : null;
@@ -7314,13 +9098,19 @@ export class CityVisuals {
       l.color.setHex(hit.a.color);
       if (home) l.color.lerp(this.tint.setHex(home.tint), 0.55);
     });
-    // The lit lamp borrows the farthest hall light, which has nothing to show from this corner
-    const lamp = map === 'casino' ? this.juggler.lampGlow : 0;
-    const spare = this.interiorLights[this.interiorLights.length - 1];
-    if (lamp > 0.01 && Math.hypot(focus.x - JUGGLER.x, focus.z - JUGGLER.z) < 9) {
-      spare.intensity = lamp * 0.6;
-      spare.color.setHex(0xff3fae);
-      spare.position.set(JUGGLER.x + JUGGLER_LAMP.z + 0.3, JUGGLER_LAMP.y, JUGGLER.z - JUGGLER_LAMP.x);
+    if (map === 'casino') {
+      // More lamps than lights: the last one to qualify fades in and out instead of popping
+      const edge = byDistance[this.interiorLights.length]?.d ?? Infinity;
+      this.interiorLights.forEach((l, i) => (l.intensity *= clamp01((edge - byDistance[i].d) / 3.5)));
+      // The nearest lit GOGO! lamp borrows the farthest hall light, which has nothing to show from this corner
+      let lit: JugglerRig | null = null;
+      for (const j of this.jugglers) if (j.lampGlow > 0.01 && j.distance < 9 && (!lit || j.distance < lit.distance)) lit = j;
+      if (lit) {
+        const spare = this.interiorLights[this.interiorLights.length - 1];
+        spare.intensity = lit.lampGlow * 0.35;
+        spare.color.setHex(0xff3fae);
+        fromJuggler(lit.at, JUGGLER_LAMP.x, JUGGLER_LAMP.y, JUGGLER_LAMP.z + 0.3, spare.position);
+      }
     }
 
     // Defensive: a camera above a roof while the player is under it would see nothing but tiles.
@@ -7378,6 +9168,7 @@ export class CityVisuals {
   }
 
   dispose(): void {
+    for (const b of this.boards) b.dispose();
     disposeObject(this.root);
     this.root.clear();
   }

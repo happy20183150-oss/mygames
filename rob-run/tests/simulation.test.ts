@@ -6,7 +6,8 @@ import { distance, elevated, forward, hasLineOfSight, moveCircleSubstepped, offs
 import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
 import { eye, updateCamera } from '../src/engine/cameraRig';
 import { createGameSimulation, createInitialWorld, GameSimulation } from '../src/simulation/gameSimulation';
-import { drawJugglerFlag } from '../src/simulation/jugglerEngine';
+import { evaluatePokerHand, shuffledDeck } from '../src/simulation/pokerEngine';
+import { bankerDraws, dealBaccarat, finishBaccarat, newBaccarat } from '../src/simulation/baccaratEngine';
 import { readSave, updateRank } from '../src/simulation/heistSystems';
 
 const idle: InputState = {
@@ -14,6 +15,7 @@ const idle: InputState = {
   interactHeld: false, interactPressed: false, vehicleTogglePressed: false, maskTogglePressed: false,
   shoutPressed: false, subduePressed: false, suppressorTogglePressed: false, smokePressed: false, medkitPressed: false,
   fireHeld: false, firePressed: false, aimHeld: false, reloadPressed: false, firstPersonTogglePressed: false,
+  meleePunchPressed: false, meleeKickPressed: false, jugglerInsertHeld: false, jugglerInsertPressed: false,
   weaponSlotPressed: null, lookDeltaYaw: 0, lookDeltaPitch: 0
 };
 const boxes = buildStaticColliders();
@@ -48,7 +50,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe('world physics', () => {
   it.each([...HOME_LAYOUT.enterableBuildings, ...CITY_LAYOUT.enterableBuildings])('walks through $id door and stops at the adjacent wall', b => {
     const map = b.id === 'home_house' ? 'home' : 'city';
-    const yaw = b.doorFacing === 'W' ? -Math.PI / 2 : 0;
+    const yaw = b.doorFacing === 'W' ? -Math.PI / 2 : b.doorFacing === 'N' ? Math.PI : 0;
     const start = offset(b.doorCenter, forward(yaw), -2.5);
     const { g, p } = scenario(start, yaw, false, map);
     run(g, 1, { forward: 1 });
@@ -287,12 +289,12 @@ describe('continuous collision and contact resolution', () => {
     Object.assign(officer, { role: 'police', pos: pos(0, 17.2), hp: 130, suppressedRemaining: 10 });
     s.npcs = [officer];
     frame(g, { vehicleTogglePressed: true });
-    expect(officer.hp).toBe(60);
+    expect(officer.hp).toBe(43);
     expect(officer.pos.z).toBeLessThan(17.2);
     expect(p.wantedLevel).toBeGreaterThanOrEqual(2);
     officer.seatedInVehicleId = car.id;
     frame(g);
-    expect(officer.hp).toBe(60);
+    expect(officer.hp).toBe(43);
     expect(officer.pos).toEqual(car.pos);
   });
 });
@@ -1310,7 +1312,7 @@ describe('vehicle impacts and officer deployment', () => {
     const car = s.vehicles[1], officer = s.npcs.find(n => n.id === car.occupantDriverId)!;
     s.npcs = [officer];
     s.vehicles = [s.vehicles[0], car];
-    car.pos = pos(-105, 77);
+    car.pos = pos(-116, 74); // 19.4 m away, outside the new bar.
     car.yaw = 0;
     Object.assign(p, { wantedLevel: 1, heatCooldown: 12.5, heatCooldownMax: 12.5 });
     expect(frame(g)).toContainEqual(expect.objectContaining({ type: 'vehicle_door', entering: false }));
@@ -1433,7 +1435,7 @@ it('restores a city save with tuned car, inventory, seated officers and open vau
   expect(city.currentMap).toBe('city');
   expect(city.player.lootBag).toEqual(p.lootBag);
   expect(city.vehicles[0].tuning).toEqual(p.carTuning);
-  expect(city.npcs.filter(n => n.seatedInVehicleId)).toHaveLength(5);
+  expect(city.npcs.filter(n => n.role === 'police' && n.seatedInVehicleId)).toHaveLength(5);
   run(resumed, 1.25, { forward: 1 });
   expect(resumed.getSnapshot().player.pos.z).toBeLessThan(-124);
 });
@@ -1636,8 +1638,8 @@ describe('v4 inventory, cash and persistence', () => {
 });
 
 describe('Golden Palm Casino', () => {
-  function table(game: 'blackjack' | 'slots' | 'roulette' | 'juggler') {
-    const spec = CASINO_LAYOUT.heistNodes.find(n => n.id === 'casino_' + game)!;
+  function table(game: keyof typeof CASINO_STATIONS) {
+    const spec = CASINO_LAYOUT.heistNodes.find(n => n.id === (game === 'juggler' ? 'juggler_20_1' : 'casino_' + game))!;
     const setup = scenario(pos(spec.pos.x, spec.pos.z), 0, false, 'casino');
     frame(setup.g, { interactPressed: true });
     expect(setup.s).toMatchObject({ phase: 'casino', casino: { activeGame: game } });
@@ -1648,7 +1650,7 @@ describe('Golden Palm Casino', () => {
     return events.flatMap(e => e.type === 'casino_sfx' ? [e.kind] : []);
   }
 
-  it.each([14.9, 16.4])('returns to the plaza using interact at z=%s with a clear getaway spawn', z => {
+  it.each([19.1, 21.6])('returns to the plaza using interact at z=%s with a clear getaway spawn', z => {
     const { g } = scenario(pos(-2.6, z), 0, false, 'casino');
     expect(frame(g, { interactPressed: true })).toContainEqual({ type: 'map_changed', map: 'city' });
     const { player, vehicles } = g.getSnapshot();
@@ -1660,7 +1662,7 @@ describe('Golden Palm Casino', () => {
   });
 
   it('walks through the front entrance into the city without pressing interact', () => {
-    const { g } = scenario(pos(0, 16.3), Math.PI, false, 'casino');
+    const { g } = scenario(pos(0, 21.5), Math.PI, false, 'casino');
     const events = run(g, 0.65, { forward: 1 });
     expect(events.filter(e => e.type === 'map_changed')).toEqual([{ type: 'map_changed', map: 'city' }]);
     expect(g.getSnapshot().currentMap).toBe('city');
@@ -1673,7 +1675,7 @@ describe('Golden Palm Casino', () => {
     function machine() {
       const { g, s, p } = table('juggler');
       p.cash = 10000;
-      const j = s.casino.juggler;
+      const j = s.casino.jugglerMachines[0];
       function stop(bases: number[], order: readonly (0 | 1 | 2)[] = orders[0]) {
         bases.forEach((v, i) => j.reelAngles[i] = (v - 0.1) * step);
         for (const i of order) {
@@ -1689,289 +1691,322 @@ describe('Golden Palm Casino', () => {
       return { g, s, p, j, stop };
     }
 
-    it('frames the cabinet at 48 degrees and clips the arm before the pillar', () => {
-      const { g, s } = machine();
-      const view = updateCamera(s, 0, [], closed, 0, true);
-      expect(view.pos.x).toBeCloseTo(-9.45);
-      expect(view.pos.y).toBeCloseTo(1.96);
-      expect(view.pos.z).toBeCloseTo(8.25);
-      run(g, 2);
-      expect(s.camera.pos.x).toBeLessThan(-9.6);
-      expect(s.camera.fov).toBeCloseTo(48);
-      expect(s.camera.lookAt.x).toBeCloseTo(-12.85);
-      expect(s.camera.lookAt.y).toBeCloseTo(1.38);
-      expect(s.camera.lookAt.z).toBeCloseTo(7.2);
-    });
-
-    it('spins the three 21-stop strips downward and locks each button independently', () => {
-      const { j, g, p } = machine();
-      expect(Object.values(JUGGLER_REELS).map(a => a.length)).toEqual([21, 21, 21]);
-      expect(j).toMatchObject({ mode: 'vip', coinValue: 100, reelStoppedIndex: [6,19,6] });
-      const initial = [...j.reelAngles];
-      vi.spyOn(Math, 'random').mockReturnValue(0.99);
-      g.jugglerBet(1);
-      expect(j.phase).toBe('idle');
-      g.jugglerLever();
-      g.jugglerLever();
-      expect(p.cash).toBe(9700);
-      expect(j).toMatchObject({ phase: 'spinning', reelSpinning: [true,true,true], leverPull: 1, totalGames: 1 });
-      expect(sounds(frame(g))).toEqual(['juggler_bet','juggler_lever']);
-      initial.forEach((angle, i) => expect(j.reelAngles[i]).toBeCloseTo(angle + 0.4));
-      g.jugglerStop(1);
-      const locked = j.reelAngles[1];
-      g.jugglerStop(1);
-      expect(j.buttonPress[1]).toBe(1);
-      expect(sounds(frame(g))).toEqual(['juggler_stop']);
-      expect(j.reelAngles[1]).toBe(locked);
-      expect(j.reelSpinning).toEqual([true,false,true]);
-    });
-
-    it('keeps VIP and real6 lottery intervals distinct and suppresses duplicate bonuses', () => {
-      for (const [mode, denominators] of [
-        ['vip', [76,200,98,245,5.5,7.3,26,240,240]], ['real6', [355,905,364,850,5.8,7.3,35.5,1092,1092]]
-      ] as const) {
-        let start = 0;
-        const roles = ['big_solo','big_cherry','reg_solo','reg_cherry','grape','replay','cherry','bell','pierrot'];
-        denominators.forEach((d, i) => {
-          for (const f of [0.001, 0.999]) {
-            expect(drawJugglerFlag(mode, false, start + f/d)).toBe(roles[i]);
-            expect(drawJugglerFlag(mode, true, start + f/d)).toBe(i < 4 ? 'miss' : roles[i]);
-          }
-          start += 1/d;
-        });
-        expect(drawJugglerFlag(mode, false, start + 0.001)).toBe('miss');
-      }
-    });
-
-    it('locks the mode and denomination at bet time, rejects invalid rates and checks funds', () => {
-      const { j, g, p } = machine();
-      g.jugglerSetCoinValue(500);
-      g.jugglerSetMode('real6');
-      g.jugglerSetCoinValue(-2);
-      g.jugglerSetMode('bad' as never);
-      p.cash = 1499;
-      g.jugglerLever();
-      expect(j.phase).toBe('idle');
+    it('keeps all nine cabinets private, uses independent odds and resets today at midnight', () => {
+      const storage = mockStorage();
+      const { s, g, j } = machine();
+      expect(s.casino.jugglerMachines.map(m => m.denom)).toEqual([20,20,20,100,100,100,500,500,500]);
+      const before = j.dataLamp.prevDay1Peka;
+      expect(before).toBeGreaterThan(0);
+      Object.assign(j.dataLamp, { totalGames: 70, bbCount: 2, rbCount: 1, pekaCount: 3 });
+      s.time.hour = 23.999;
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
+      frame(g);
+      expect(random).toHaveBeenCalledTimes(9);
+      expect(s.time.dayCount).toBe(2);
+      expect(j.dataLamp).toMatchObject({ prevDay2Peka: before, prevDay1Peka: 3, prevDay1Bb: 2,
+        totalGames: 0, bbCount: 0, rbCount: 0, pekaCount: 0, slumpPoints: [0], bonusHistoryBars: [] });
+      for (const m of g.getSnapshot().casino.jugglerMachines) expect(m).not.toHaveProperty('setting');
+      g.manualSave();
+      expect(storage.get(saveKey)).not.toContain('"setting":');
+      // This roll falls inside the high-rate BIG interval but outside the low-rate one.
+      j.credit = 9;
+      random.mockReturnValueOnce(0.0028).mockReturnValue(0.99);
       g.jugglerBet(3);
-      expect(p.cash).toBe(1499);
-      p.cash++;
-      g.jugglerBet(3);
-      g.jugglerSetMode('vip');
-      g.jugglerSetCoinValue(20);
+      g.jugglerLever();
+      for (const i of orders[0]) g.jugglerStop(i);
+      expect(j.pendingBonus).toBe('big');
+    });
+
+    it.each(CASINO_LAYOUT.jugglerMachines)('uses the correct seat, view and sand unit for $id', spec => {
+      const { g,s,p } = scenario({ ...spec.seatPos },0,false,'casino');
+      frame(g,{ interactPressed: true });
+      const m = s.casino.jugglerMachines.find(j => j.id === spec.id)!;
+      expect(s.casino.activeJugglerId).toBe(spec.id);
+      expect(p.activeJugglerId).toBe(spec.id);
+      expect(s.camera).toMatchObject({ pos: pos(spec.pos.x + 2.05, spec.pos.z - 0.56,1.56),
+        lookAt: pos(spec.pos.x + 0.05,spec.pos.z + 0.02,1.52), fov: 54, isFirstPerson: false });
+      p.cash = 1000;
+      g.jugglerCashIn(1000);
       expect(p.cash).toBe(0);
-      expect(j).toMatchObject({ mode: 'real6', coinValue: 500, phase: 'ready' });
-      g.selectCasinoGame('slots');
-      expect(p.cash).toBe(1500);
-      g.jugglerLever();
-      expect(j.phase).toBe('idle');
-    });
-
-    it.each([[15,2], [11,2], [0,0]])('handles BAR aim or missed cherries from stop %i', (left, payout) => {
-      const { g, j, stop } = machine();
-      vi.spyOn(Math, 'random').mockReturnValue(0.37);
-      g.jugglerLever();
-      stop([left, 18, 20], orders[3]);
-      expect(j.lastPayoutMedals).toBe(payout);
-      if (payout) expect(j.reelStoppedIndex[0]).toBe(15);
-      if (left === 11) expect(j.reelSlipFrames[0]).toBe(4);
-    });
-
-    it.each([[0.1,1,0,2,5], [0.392,3,4,5,14], [0.396,2,3,0,10]])(
-      'pulls the rolled role on a five-line path for every stop order (roll %s)', (roll, a, b, c, medals) => {
-        vi.spyOn(Math, 'random').mockReturnValue(roll);
-        for (const order of orders) {
-          const { g, j, stop, p } = machine();
-          g.jugglerLever();
-          const events = stop([a,b,c], order);
-          expect(j.lastPayoutMedals).toBe(medals);
-          expect(p.cash).toBe(10000 + (medals - 3) * 100);
-          expect(sounds(events)).toContain('juggler_payout');
-        }
-      });
-
-    it('kicks a forced three-bell line and corner cherries on a miss', () => {
-      const { g, j, stop } = machine();
-      vi.spyOn(Math, 'random').mockReturnValue(0.99);
-      for (const bases of [[3,4,18], [15,20,18], [6,19,6], [1,0,2]]) {
-        g.jugglerLever();
-        stop(bases);
-        const rows = [[0,0,0], [1,1,1], [-1,-1,-1], [1,0,-1], [-1,0,1]].map(line =>
-          Object.values(JUGGLER_REELS).map((reel,i) => reel[(j.reelStoppedIndex[i]! + line[i] + 21) % 21]));
-        expect(rows.some(([a,b,c]) => a === b && (b === c || (b === 'seven' && c === 'bar')))).toBe(false);
-        expect([rows[1][0], rows[2][0]]).not.toContain('cherry');
-        expect(j.lastPayoutMedals).toBe(0);
-      }
-    });
-
-    it('carries exactly one free replay without refunding imaginary cash on exit', () => {
-      const { g, j, stop, p } = machine();
-      vi.spyOn(Math, 'random').mockReturnValueOnce(0.3).mockReturnValue(0.99);
-      g.jugglerLever();
-      expect(sounds(stop([4,1,1]))).toContain('juggler_replay');
-      expect(j.isReplayBet).toBe(true);
-      g.jugglerLever();
-      expect(p.cash).toBe(9700);
-      stop([0,0,0]);
-      expect(j.isReplayBet).toBe(false);
-      g.jugglerLever();
-      expect(p.cash).toBe(9400);
-    });
-
-    it.each([0.249,0.25])('announces a cherry bonus once at the 25 percent boundary (%s)', timing => {
-      const { g, j, stop } = machine();
-      vi.spyOn(Math, 'random').mockReturnValueOnce(0.015).mockReturnValueOnce(timing).mockReturnValue(0.99);
-      g.jugglerLever();
-      const pre = timing < 0.25;
-      expect(j.gogoLit).toBe(pre);
-      expect(j.gogoPreAnnounced).toBe(pre);
-      expect(sounds(frame(g)).includes('juggler_gako')).toBe(pre);
-      const events = stop([15,0,0]);
-      expect(sounds(events).includes('juggler_gako')).toBe(!pre);
-      expect(j).toMatchObject({ gogoLit: true, pendingBonus: 'big', gogoTriggerId: 1, lastPayoutMedals: 2 });
-      g.jugglerLever();
-      expect(j.betMedals).toBe(1);
-      stop([10,8,9]);
-      expect(j).toMatchObject({ gogoLit: true, pendingBonus: 'big', gogoTriggerId: 1, activeBonus: null });
-    });
-
-    it.each([['big',0.005,6,252], ['reg',0.022,3,96]] as const)(
-      'aligns %s with one medal and pays the full net bonus without adding games', (bonus, roll, right, total) => {
-        const { g, j, p, stop } = machine();
-        vi.spyOn(Math, 'random').mockReturnValueOnce(roll).mockReturnValue(0.99);
-        g.jugglerLever();
-        stop([0,0,0]);
-        expect(j.pendingBonus).toBe(bonus);
-        g.jugglerBet(1);
-        expect(p.cash).toBe(9600);
-        g.jugglerLever();
-        const events = stop([6,19,right], orders[4]);
-        expect(j).toMatchObject({ activeBonus: bonus, pendingBonus: null, gogoLit: false, gamesSinceBonus: 0,
-          bigCount: Number(bonus === 'big'), regCount: Number(bonus === 'reg'), bonusMedalsRemaining: total });
-        expect(sounds(events)).toContain('juggler_fanfare_' + bonus);
-        expect(events).toContainEqual({ type: 'casino_result', game: 'juggler', delta: -100, jackpot: bonus === 'big' });
-        for (let i = 0; i < total/12; i++) {
-          const before = p.cash;
-          g.jugglerLever();
-          expect(p.cash).toBe(before - 200);
-          stop([i, (i+6)%21, (i+15)%21], orders[i % 6]);
-          expect(j.lastPayoutMedals).toBe(14);
-          expect(p.cash).toBe(before + 1200);
-        }
-        expect(j).toMatchObject({ activeBonus: null, bonusMedalsRemaining: 0, bonusMedalsWon: total,
-          totalGames: 2, gamesSinceBonus: 0, lastRoleLabel: bonus.toUpperCase() + ' BONUS 終了! +' + total + '枚' });
-        expect(p.cash).toBe(9600 + total * 100);
-      });
-
-    it.each([
-      [[1,14,1], [1,1,1]], [[1,15,6], [1,0,-1]], [[2,19,2], [0,0,0]],
-      [[3,19,1], [-1,0,1]], [[3,20,3], [-1,-1,-1]]
-    ])('finds the only reachable BIG payline from %j in all six orders', (bases, line) => {
-      vi.spyOn(Math, 'random').mockReturnValue(0.99);
-      for (const order of orders) {
-        const { g, j, stop } = machine();
-        j.pendingBonus = 'big';
-        j.gogoLit = true;
-        g.jugglerLever();
-        stop(bases, order);
-        expect(j.activeBonus).toBe('big');
-        expect(Object.values(JUGGLER_REELS).map((strip, i) =>
-          strip[(j.reelStoppedIndex[i]! + line[i] + 21) % 21])).toEqual(['seven','seven','seven']);
-      }
-    });
-
-    it('kicks the wrong bonus and still pays a corner cherry with the lamp on', () => {
-      const { g, j, stop, p } = machine();
-      j.pendingBonus = 'reg';
-      j.gogoLit = true;
-      vi.spyOn(Math, 'random').mockReturnValueOnce(0.99).mockReturnValue(0.37);
-      g.jugglerLever();
-      stop([6,19,6]);
-      expect(j).toMatchObject({ pendingBonus: 'reg', gogoLit: true, activeBonus: null });
-      expect(j.reelStoppedIndex[2]).not.toBe(6);
+      expect(m.trayMedals).toBe(1000 / spec.denom);
       g.jugglerBet(3);
       g.jugglerLever();
-      stop([15,0,0]);
-      expect(j).toMatchObject({ pendingBonus: 'reg', gogoLit: true, lastPayoutMedals: 2 });
-      expect(p.cash).toBe(9800);
+      expect(m).toMatchObject({ phase: 'idle', credit: 0, betMedals: 0, statusLamps: { insertMedals: true } });
+      expect(sounds(frame(g))).toEqual(['juggler_sand_dispense']);
     });
 
-    it('keeps the replay credit when a free bet is cancelled', () => {
-      const { g, j, stop, p } = machine();
-      vi.spyOn(Math, 'random').mockReturnValue(0.3);
+    it('locks the card, dispenses thousands and auto-ejects to the settlement balance', () => {
+      const { g, p, j, s } = machine();
+      p.cash = 30000;
+      g.jugglerCashIn(10000);
+      g.jugglerDispenseMedals();
+      g.jugglerCashIn(10000);
+      expect(j).toMatchObject({ icCardBalance: 9000, trayMedals: 50, credit: 0 });
+      expect(p.cash).toBe(20000);
+      g.jugglerEjectCard();
+      g.jugglerCashIn(10000);
+      g.closeCasino();
+      expect(sounds(frame(g)).filter(name => name === 'juggler_card_eject')).toHaveLength(2);
+      expect(j.icCardBalance).toBe(0);
+      expect(p.icCardBalance).toBe(19000);
+      g.settleIcCard();
+      expect(p.cash).toBe(10000);
+      p.pos = pos(23,11.5);
+      frame(g,{ interactPressed: true });
+      expect(s).toMatchObject({ phase: 'settlement', exchangeMode: 'ic_settlement' });
+      g.settleIcCard();
+      g.settleIcCard();
+      expect(p).toMatchObject({ cash: 29000, icCardBalance: 0 });
+      g.closeExchange();
+      expect(s.phase).toBe('playing');
+    });
+
+    it('accelerates held insertion, caps credit at 50 and ejects into the tray', () => {
+      const { j, g, p } = machine();
+      g.jugglerCashIn(1000);
+      g.jugglerCashIn(1000);
+      frame(g,{ jugglerInsertPressed: true, jugglerInsertHeld: true });
+      expect(j.credit).toBe(1);
+      run(g,0.2,{ jugglerInsertHeld: true });
+      expect(j.credit).toBe(1);
+      run(g,0.75,{ jugglerInsertHeld: true });
+      expect(j.credit).toBeGreaterThanOrEqual(5);
+      expect(j.credit).toBeLessThan(9);
+      const previous = j.credit;
+      run(g,1,{ jugglerInsertHeld: true });
+      expect(j.credit - previous).toBeGreaterThanOrEqual(9);
+      expect(j.credit - previous).toBeLessThanOrEqual(10);
+      run(g,5,{ jugglerInsertHeld: true });
+      expect(j).toMatchObject({ credit: 50, trayMedals: 50, playerOwnedMedals: true });
+      g.jugglerEjectCredits();
+      expect(j).toMatchObject({ credit: 0, trayMedals: 100, ejectButtonPress: 1 });
+      expect(sounds(frame(g))).toContain('juggler_eject');
+      g.jugglerCollectTray(j.id);
+      g.jugglerInsertMedalStep();
+      expect(p.medals[20]).toBe(99);
+      expect(j.credit).toBe(1);
+    });
+
+    it('requires credit and an explicit bet, locks reels independently and enforces 4.1s between starts', () => {
+      const { g,j,stop } = machine();
+      vi.spyOn(Math,'random').mockReturnValue(0.99);
+      j.credit = 2;
+      g.jugglerBet(3);
+      g.jugglerLever();
+      expect(j).toMatchObject({ phase: 'idle', credit: 2, betMedals: 0 });
+      j.credit = 8;
+      g.jugglerBet(3);
+      g.jugglerBet(1);
+      expect(j).toMatchObject({ credit: 5, betMedals: 3, statusLamps: { start: true } });
+      g.jugglerLever();
+      g.jugglerLever();
+      expect(j.reelSpinning).toEqual([true,true,true]);
+      stop([1,2,3]);
+      g.jugglerBet(1);
+      g.jugglerLever();
+      expect(j.phase).toBe('waiting');
+      expect(j.waitRemainingSec).toBeCloseTo(4.05);
+      expect(j.statusLamps.wait).toBe(true);
+      expect(sounds(run(g,4))).toContain('juggler_wait');
+      expect(j.phase).toBe('waiting');
+      frame(g);
+      expect(j.phase).toBe('spinning');
+      expect(j.statusLamps.wait).toBe(false);
+      g.jugglerStop(1);
+      g.jugglerStop(1);
+      expect(j.reelSpinning).toEqual([true,false,true]);
+      expect(j.dataLamp.totalGames).toBe(2);
+    });
+
+    it('carries a replay bet into the next spin for free', () => {
+      const { g,j,stop } = machine();
+      j.credit = 3;
+      vi.spyOn(Math,'random').mockReturnValue(0.28);
+      g.jugglerBet(3);
       g.jugglerLever();
       stop([4,1,1]);
-      g.jugglerBet(3);
-      g.closeCasino();
-      expect(p.cash).toBe(9700);
-      expect(j).toMatchObject({ isReplayBet: true, phase: 'idle', betMedals: 0 });
+      expect(j).toMatchObject({ credit: 0, isReplayBet: true, betMedals: 3, statusLamps: { replay: true, start: true } });
+      g.jugglerBet(1);
+      g.jugglerLever();
+      expect(j.phase).toBe('waiting');
     });
 
-    it('resumes a partial spin, fast-settles on title and keeps a late lamp through map changes', () => {
-      mockStorage();
-      const { g, j } = machine();
-      vi.spyOn(Math, 'random').mockReturnValueOnce(0.022).mockReturnValue(0.99);
+    it.each(['single','double'] as const)('lands a %s corner cherry and drains one medal per tick', kind => {
+      const random = vi.spyOn(Math,'random').mockReturnValue(0);
+      const { g,j,stop,p } = machine();
+      random.mockReturnValue(kind === 'single' ? 0.0047 : 0.02);
+      j.credit = 50;
+      g.jugglerBet(1);
       g.jugglerLever();
-      j.reelAngles[0] = 0;
+      stop([6,17,3]);
+      expect(j.lastCherryKind).toBe(kind);
+      const [left,center,right] = j.reelStoppedIndex as number[];
+      expect([left-1,left+1].some(i => JUGGLER_REELS.left[i] === 'cherry')).toBe(true);
+      expect([center-1,center,center+1].includes(18) || [right-1,right,right+1].includes(4)).toBe(kind === 'double');
+      expect(j).toMatchObject({ phase: 'payout', payoutRemaining: 2, payoutDisplay: 2, credit: 49 });
+      const events = g.step(0.035,idle);
+      expect(sounds(events)).toEqual(['juggler_payout_tick']);
+      expect(j).toMatchObject({ credit: 50, payoutRemaining: 1, payoutDisplay: 1 });
+      expect(run(g,0.1).some(e => e.type === 'toast')).toBe(false);
+      expect(j).toMatchObject({ phase: 'idle', credit: 50, trayMedals: 1, payoutDisplay: 0 });
+      expect(p.cash).toBe(10000);
+    });
+
+    it.each([['grape',0.1,[1,0,2],8],['bell',0.3364,[3,4,5],14],['pierrot',0.3374,[2,3,0],10]] as const)(
+      'pays the %s role on aligned reels', (_role,roll,bases,amount) => {
+        const random = vi.spyOn(Math,'random').mockReturnValue(0);
+        const { g,j,stop } = machine();
+        random.mockReturnValue(roll);
+        j.credit = 3;
+        g.jugglerBet(3);
+        g.jugglerLever();
+        stop([...bases]);
+        expect(j.payoutDisplay).toBe(amount);
+        run(g,1.25);
+        expect(j.credit).toBe(amount);
+      });
+
+    it.each(['big','reg'] as const)('aligns %s, updates the history and ends only after the last payout tick', bonus => {
+      const { g,j,stop } = machine();
+      vi.spyOn(Math,'random').mockReturnValue(0.99);
+      j.credit = 20;
+      j.pendingBonus = bonus;
+      j.gogoLit = true;
+      j.dataLamp.bonusHistoryBars = Array(12).fill(55);
+      j.dataLamp.currentGames = 123;
+      g.jugglerBet(1);
+      g.jugglerLever();
+      stop([6,19,bonus === 'big' ? 6 : 3]);
+      expect(j.activeBonus).toBe(bonus);
+      expect(j.dataLamp.bonusHistoryBars).toHaveLength(12);
+      expect(j.dataLamp.bonusHistoryBars.at(-1)).toBe(124);
+      run(g,4.1);
+      const target = bonus === 'big' ? 252 : 96;
+      j.bonusMedalsWon = j.bonusCountDisplay = target - 14;
+      j.bonusMedalsRemaining = 14;
+      g.jugglerBet(1);
+      g.jugglerLever();
+      stop([1,0,2]);
+      run(g,1.1);
+      expect(j.bonusCountDisplay).toBe(target-1);
+      expect(j.activeBonus).toBe(bonus);
+      frame(g);
+      expect(j.bonusCountDisplay).toBe(target);
+      expect(j.activeBonus).toBeNull();
+    });
+
+    it.each([
+      ['single','big',0.00383], ['single','reg',0.0041],
+      ['double','big',0.0057], ['double','reg',0.0066]
+    ] as const)('preserves the %s cherry with a %s overlap and a single lamp announcement', (kind,bonus,roll) => {
+      const random = vi.spyOn(Math,'random').mockReturnValue(0);
+      const { g,j,stop } = machine();
+      random.mockReturnValueOnce(roll).mockReturnValue(0.99);
+      j.credit = 5;
+      g.jugglerBet(3);
+      g.jugglerLever();
+      expect(j.gogoLit).toBe(false);
+      const events = stop([6,17,3]);
+      expect(j).toMatchObject({ lastCherryKind: kind, pendingBonus: bonus, gogoLit: true,
+        payoutRemaining: 2, dataLamp: { pekaCount: 1 } });
+      expect(sounds(events).filter(s => s === 'juggler_gako')).toHaveLength(1);
+    });
+
+    it('preserves accumulated payout time and the wait deadline when continuing a save', () => {
+      mockStorage();
+      const { g,j,stop } = machine();
+      j.credit = 8;
+      vi.spyOn(Math,'random').mockReturnValue(0.1);
+      g.jugglerBet(3);
+      g.jugglerLever();
+      stop([1,0,2]);
+      g.manualSave();
+      const restored = new GameSimulation();
+      restored.continueGame();
+      expect(sounds(restored.step(0.035,idle))).toEqual(['juggler_payout_tick']);
+      run(restored,0.6);
+      restored.jugglerBet(3);
+      restored.jugglerLever();
+      expect(restored.getSnapshot().casino.jugglerMachines[0].phase).toBe('waiting');
+      const next = new GameSimulation();
+      next.continueGame();
+      run(next,3.4);
+      expect(next.getSnapshot().casino.jugglerMachines[0].phase).toBe('waiting');
+      frame(next);
+      expect(next.getSnapshot().casino.jugglerMachines[0].phase).toBe('spinning');
+    });
+
+    it('retains manual reel timing and bounded slip across all six stopping orders', () => {
+      for (const order of orders) {
+        const { g,j,stop } = machine();
+        vi.spyOn(Math,'random').mockReturnValue(0.99);
+        j.credit = 3;
+        g.jugglerBet(3);
+        g.jugglerLever();
+        stop([20,0,1],order);
+        expect(j.reelSpinning).toEqual([false,false,false]);
+        expect(j.phase).toBe('idle');
+      }
+    });
+
+    it('transfers and collects the tray or box while seated and on foot', () => {
+      const { g,j,p } = machine();
+      g.jugglerCashIn(1000);
+      g.jugglerTransferTrayToDolubako(j.id);
+      expect(j.dolubakoMedals).toBe(50);
+      g.jugglerPickupDolubako(j.id);
+      g.jugglerCashIn(1000);
+      g.jugglerTransferTrayToDolubako(j.id);
+      g.jugglerCashIn(1000);
+      g.closeCasino();
+      g.jugglerPickupDolubako(j.id);
+      g.jugglerCollectTray(j.id);
+      expect(p.medals[20]).toBe(150);
+      expect(j.playerOwnedMedals).toBe(false);
+    });
+
+    it('resumes a paid spin with its original outcome and reel locks', () => {
+      mockStorage();
+      const { g,j } = machine();
+      g.jugglerCashIn(1000);
+      g.jugglerInsertMedalStep();
+      g.jugglerBet(1);
+      vi.spyOn(Math,'random').mockReturnValueOnce(0).mockReturnValue(0.99);
+      g.jugglerLever();
       g.jugglerStop(0);
       const resumed = new GameSimulation();
       resumed.continueGame();
-      expect(resumed.getSnapshot().casino.juggler.reelSpinning).toEqual([false,true,true]);
-      resumed.returnToTitle();
-      const next = new GameSimulation();
-      next.continueGame();
-      const saved = next.getSnapshot();
-      expect(saved.player.cash).toBe(9700);
-      expect(saved.casino.juggler).toMatchObject({ phase: 'idle', pendingBonus: 'reg', gogoLit: true, totalGames: 1 });
-      saved.player.pos = pos(-2.6, 16.4);
-      const exit = new GameSimulation(saved);
-      frame(exit, { interactPressed: true });
-      expect(exit.getSnapshot().casino.juggler).toEqual(saved.casino.juggler);
+      expect(resumed.getSnapshot().casino.jugglerMachines[0].reelSpinning).toEqual([false,true,true]);
+      resumed.jugglerStop(1);
+      resumed.jugglerStop(2);
+      expect(resumed.getSnapshot().casino.jugglerMachines[0]).toMatchObject({
+        pendingBonus: 'big', gogoLit: true, trayMedals: 49, id: j.id });
     });
 
-    it('refunds an unpulled wager once and safely closes a spinning machine', () => {
-      const { g, p, j } = machine();
-      g.jugglerBet(3);
-      g.closeCasino();
-      g.closeCasino();
-      expect(p.cash).toBe(10000);
-      frame(g, { interactPressed: true });
-      vi.spyOn(Math, 'random').mockReturnValue(0.99);
-      g.jugglerLever();
-      g.closeCasino();
-      expect(j.reelSpinning).toEqual([false,false,false]);
-      expect(p.cash).toBe(9700);
-      expect(frame(g).filter(e => e.type === 'casino_result')).toHaveLength(1);
-    });
-
-    it('resumes a paid ready bet and saves its refund when moving to another station', () => {
-      mockStorage();
+    it('migrates v7 nodes, medals, cabinet data, NPCs, controls and card tables', () => {
+      const store = mockStorage();
       const { g } = machine();
-      g.jugglerSetMode('real6');
-      g.jugglerSetCoinValue(20);
-      g.jugglerBet(3);
-      const resumed = new GameSimulation();
-      resumed.continueGame();
-      expect(resumed.getSnapshot()).toMatchObject({ phase: 'casino', player: { cash: 9940 },
-        casino: { activeGame: 'juggler', juggler: { phase: 'ready', coinValue: 20, mode: 'real6' } } });
-      resumed.selectCasinoGame('roulette');
-      expect(readSave()?.world.player.cash).toBe(10000);
-      expect(readSave()?.world.casino.juggler.phase).toBe('idle');
-    });
-
-    it('upgrades v4 casino saves that lack both the station and the machine state', () => {
-      const storage = mockStorage();
-      const { g } = table('slots');
       g.manualSave();
-      const data = JSON.parse(storage.get(saveKey)!);
-      delete data.world.casino.juggler;
-      data.world.nodes = data.world.nodes.filter((n: { id: string }) => n.id !== 'casino_juggler');
-      storage.set(saveKey, JSON.stringify(data));
-      const resumed = new GameSimulation();
-      resumed.continueGame();
-      const saved = resumed.getSnapshot();
-      expect(saved.currentMap).toBe('casino');
-      expect(saved.nodes.some(n => n.type === 'casino_juggler')).toBe(true);
-      expect(saved.casino.juggler).toMatchObject({ phase: 'idle', coinValue: 100, mode: 'vip' });
+      const data = JSON.parse(store.get(saveKey)!);
+      const world = data.world;
+      for (const key of ['activeJugglerId','jugglerMachines','poker','baccarat']) delete world.casino[key];
+      world.casino.juggler = { coinValue: 100, phase: 'ready', betMedals: 3, bigCount: 2, regCount: 3,
+        totalGames: 77, gamesSinceBonus: 15, gogoLit: false, activeBonus: null, pendingBonus: null };
+      world.nodes = world.nodes.filter((n: { type: string }) => n.type !== 'casino_juggler');
+      for (const key of ['medals','goldPrizesLarge','goldPrizesSmall','icCardBalance','persuasionDebuffUntilDay',
+        'meleeAnim','activeBrawlNpcId','activeBrawlOrigin','activeBrawlBribeAmount']) delete world.player[key];
+      store.set(saveKey,JSON.stringify(data));
+      const loaded = new GameSimulation();
+      loaded.continueGame();
+      const s = loaded.getSnapshot();
+      expect(s.player).toMatchObject({ cash: 10300, medals: {20:0,100:0,500:0}, icCardBalance: 0,
+        goldPrizesLarge: 0, goldPrizesSmall: 0, persuasionDebuffUntilDay: 0, meleeAnim: 'none', activeBrawlOrigin: 'none' });
+      expect(s.casino.jugglerMachines[3].dataLamp.totalGames).toBe(77);
+      expect(s.casino).toMatchObject({ poker: { phase: 'idle' }, baccarat: { phase: 'idle' } });
+      expect(s.nodes.filter(n => n.type === 'casino_juggler')).toHaveLength(9);
+      expect(s.npcs.filter(n => n.role === 'civilian')).toHaveLength(12);
+      loaded.updateSettings({ keybinds: { meleePunch: 'Mouse0', meleeKick: 'Mouse2' } });
+      expect(new GameSimulation().getSettings().keybinds).toMatchObject({ meleePunch: 'Mouse0', meleeKick: 'Mouse2' });
     });
 
     it('ships all seven PNG textures at their cabinet and reel dimensions', async () => {
@@ -1990,18 +2025,319 @@ describe('Golden Palm Casino', () => {
     });
   });
 
+  function occupied() {
+    const setup = scenario(pos(-19,-12.5),Math.PI / 2,false,'casino');
+    const { g,s,p } = setup;
+    const n = s.npcs.find(n => n.id === 'guest_3')!;
+    const j = s.casino.jugglerMachines[0];
+    n.pos = { ...j.seatPos };
+    n.occupiedJugglerId = j.id;
+    n.animState = 'seated';
+    j.occupantNpcId = n.id;
+    p.cash = 10001;
+    frame(g,{ interactPressed: true });
+    expect(s.phase).toBe('confront');
+    expect(s.activeConfrontation).toMatchObject({ context: 'casino_seat', machineId: j.id, npcId: n.id });
+    expect(JSON.stringify(s.activeConfrontation)).not.toMatch(/threshold|\$/i);
+    return { ...setup, n, j };
+  }
+
+  it('lets patrons walk, sit, spin, update the data lamp and leave after a session', () => {
+    const { s,g } = scenario(pos(0,17),0,false,'casino');
+    s.npcs = s.npcs.filter(n => n.id === 'guest_1');
+    const n = s.npcs[0], m = s.casino.jugglerMachines[0];
+    const random = vi.spyOn(Math,'random').mockReturnValue(0);
+    run(g,6);
+    expect(n.animState).toBe('walk');
+    run(g,2.5);
+    expect(n.occupiedJugglerId).toBe(m.id);
+    expect(m.occupantNpcId).toBe(n.id);
+    const old = [...m.dataLamp.slumpPoints];
+    random.mockReturnValue(0.99);
+    run(g,4);
+    expect(m.dataLamp.totalGames).toBeGreaterThan(0);
+    expect(m.dataLamp.slumpPoints).not.toEqual(old);
+    run(g,23);
+    expect(n.occupiedJugglerId).toBeNull();
+    expect(m.occupantNpcId).toBeNull();
+  });
+
+  it('keeps a seated patron playing through GOGO, a pending alignment and bonus digestion', () => {
+    const { g,s,n,j } = occupied();
+    g.closeConfrontation();
+    s.npcs = [n];
+    vi.spyOn(Math,'random').mockReturnValue(0.99);
+    j.gogoLit = true;
+    run(g,62);
+    expect(j.occupantNpcId).toBe(n.id);
+    j.pendingBonus = 'big';
+    for (let i = 0; i < 240 && !j.activeBonus; i++) {
+      frame(g);
+      expect(n.occupiedJugglerId).toBe(j.id);
+    }
+    expect(j.activeBonus).toBe('big');
+    expect(j.dataLamp.bbCount).toBe(1);
+    run(g,10);
+    expect(j.bonusCountDisplay).toBeGreaterThan(0);
+    expect(n.occupiedJugglerId).toBe(j.id);
+  });
+
+  it('steals unattended credit, tray and box only beyond 5m and returns them after the thief loses', () => {
+    const { g,s,p } = table('juggler');
+    const j = s.casino.jugglerMachines[0];
+    const n = s.npcs.find(actor => actor.id === 'guest_3')!;
+    n.pos = pos(-18,-10);
+    Object.assign(j,{ credit: 8, trayMedals: 9, dolubakoMedals: 81, playerOwnedMedals: true });
+    g.closeCasino();
+    p.pos = pos(j.pos.x + 5,j.pos.z);
+    frame(g);
+    expect(n.stolenMedals).toBeNull();
+    p.pos.x += 0.1;
+    frame(g);
+    expect(n.stolenMedals).toEqual({ denom: 20, count: 98 });
+    expect(j).toMatchObject({ credit: 0, trayMedals: 0, dolubakoMedals: 0, playerOwnedMedals: false });
+    p.pos = pos(n.pos.x + 1,n.pos.z);
+    frame(g,{ interactPressed: true });
+    expect(s.activeConfrontation).toMatchObject({ context: 'casino_thief', bribeAvailable: false });
+    g.confrontFight();
+    expect(p.activeBrawlOrigin).toBe('thief');
+    frame(g,{ meleePunchPressed: true });
+    expect(n.hp).toBe(25);
+    expect(p.medals[20]).toBe(0);
+    run(g,0.4);
+    const events = frame(g,{ meleeKickPressed: true });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'brawl_result', victory: true, fine: 0 }));
+    expect(n.stolenMedals).toBeNull();
+    expect(n.animState).toBe('down');
+    expect(p.medals[20]).toBe(98);
+  });
+
+  it('keeps stolen medals on the same patron across a map change and a save', () => {
+    mockStorage();
+    const { g,s,p } = table('juggler');
+    const j = s.casino.jugglerMachines[0];
+    p.cash = 1000;
+    g.jugglerCashIn(1000);
+    g.closeCasino();
+    p.pos = pos(-3,21.2);
+    frame(g,{ interactPressed: true });
+    const thief = s.npcs.find(n => n.stolenMedals)!;
+    expect(thief.stolenMedals?.count).toBe(50);
+    const resumed = new GameSimulation();
+    resumed.continueGame();
+    expect(resumed.getSnapshot().currentMap).toBe('city');
+    frame(resumed,{ interactPressed: true });
+    const after = resumed.getSnapshot();
+    expect(after.currentMap).toBe('casino');
+    expect(after.npcs.find(n => n.id === thief.id)?.stolenMedals).toEqual({ denom: 20, count: 50 });
+    expect(after.player.medals[20]).toBe(0);
+  });
+
+  it('weighs persuasion and accepts a sufficient bribe only once', () => {
+    const { g,s,p,n,j } = occupied();
+    g.closeConfrontation();
+    expect(s.phase).toBe('playing');
+    frame(g,{ interactPressed: true });
+    vi.spyOn(Math,'random').mockReturnValue(0.8);
+    g.confrontPersuade();
+    expect(n.occupiedJugglerId).toBeNull();
+    expect(j.occupantNpcId).toBeNull();
+    expect(p.cash).toBe(10001);
+    const other = occupied();
+    other.g.confrontBribe(5000);
+    other.g.confrontBribe(5000);
+    expect(other.p.cash).toBe(5001);
+    expect(other.s.phase).toBe('playing');
+    expect(other.j.occupantNpcId).toBeNull();
+  });
+
+  it.each(['bribe','persuade','fight'] as const)('applies the %s loss penalty without ending the game', origin => {
+    const { g,s,p,n } = occupied();
+    vi.spyOn(Math,'random').mockReturnValue(0.99);
+    if (origin === 'bribe') g.confrontBribe(100);
+    else if (origin === 'persuade') g.confrontPersuade();
+    else g.confrontFight();
+    expect(p.activeBrawlOrigin).toBe(origin);
+    expect(n.occupiedJugglerId).toBe('juggler_20_1');
+    expect(n.brawlActive).toBe(true);
+    p.hp = 1;
+    const events = run(g,0.6);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'brawl_result', victory: false,
+      fine: origin === 'bribe' ? 200 : 5000 }));
+    expect(s).toMatchObject({ phase: 'playing', currentMap: 'casino' });
+    expect(n).toMatchObject({ occupiedJugglerId: 'juggler_20_1', animState: 'seated', brawlActive: false });
+    expect(p).toMatchObject({ hp: 50, pos: pos(0,17), cash: origin === 'bribe' ? 9801 : 5001,
+      activeBrawlNpcId: null, activeBrawlOrigin: 'none', persuasionDebuffUntilDay: origin === 'persuade' ? 2 : 0 });
+  });
+
+  it('applies reduced persuasion on the following day and a staff fine on the third win', () => {
+    const { g,s,p,n } = occupied();
+    g.closeConfrontation();
+    p.persuasionDebuffUntilDay = s.time.dayCount = 2;
+    frame(g,{ interactPressed: true });
+    expect(s.activeConfrontation?.persuasionDebuffed).toBe(true);
+    vi.spyOn(Math,'random').mockReturnValue(0.4);
+    g.confrontPersuade();
+    expect(p.activeBrawlOrigin).toBe('persuade');
+    n.harassWinCount = 2;
+    n.hp = 20;
+    const events = frame(g,{ meleePunchPressed: true });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'brawl_result', victory: true, fine: 5000 }));
+    expect(n.harassWinCount).toBe(3);
+    expect(p.cash).toBe(5001);
+    expect(s.stats.timesBusted).toBe(1);
+  });
+
+  it('enforces the gun ban and keeps police out while punches and kicks use separate timings', () => {
+    const { g,s,p } = scenario(pos(0,17),0,false,'casino');
+    const guests = s.npcs.filter(n => n.role === 'civilian');
+    expect(new Set(guests.map(n => n.maxHp))).toEqual(new Set([165,85,45,95]));
+    const target = guests[0];
+    target.pos = pos(0,14.95);
+    const events = frame(g,{ firePressed: true, meleePunchPressed: true });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'toast', message: 'カジノ内では銃器禁止！ 拳と蹴りで戦え' }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'melee_swing', kind: 'punch', hit: false }));
+    expect(events.some(e => e.type === 'gunshot')).toBe(false);
+    expect(p.weaponState.magAmmo).toBe(12);
+    run(g,0.3,{ meleeKickPressed: true });
+    expect(target.hp).toBe(165);
+    run(g,0.1,{ meleeKickPressed: true });
+    expect(target.hp).toBe(133);
+    expect(target.pos.z).toBeLessThan(14.95);
+    run(g,0.5,{ meleePunchPressed: true });
+    expect(target.hp).toBe(133);
+    expect(s.npcs.some(n => n.role === 'police')).toBe(false);
+  });
+
+  it.each(['home','city'] as const)('swings in %s outside the casino', map => {
+    const { g } = scenario(pos(0,0),0,false,map);
+    expect(frame(g,{ meleeKickPressed: true })).toContainEqual(expect.objectContaining({
+      type: 'melee_swing', kind: 'kick', fromPlayer: true }));
+  });
+
+  it('takes medals to the prize counter and gold to the city TUC without a mask', () => {
+    const { s,g,p } = scenario(pos(22.4,4),0,false,'casino');
+    p.medals = { 20: 63, 100: 2, 500: 3 };
+    frame(g,{ interactPressed: true });
+    expect(s).toMatchObject({ phase: 'exchange', exchangeMode: 'casino_prize' });
+    g.exchangeMedalsForPrizes(20);
+    expect(p).toMatchObject({ medals: {20:3,100:2,500:3}, goldPrizesLarge: 1, goldPrizesSmall: 1 });
+    g.exchangeMedalsForPrizes();
+    expect(p).toMatchObject({ medals: {20:3,100:1,500:0}, goldPrizesLarge: 2, goldPrizesSmall: 4, cash: 600 });
+    g.closeExchange();
+    p.pos = pos(-3,21.2);
+    frame(g,{ interactPressed: true });
+    const city = g.getSnapshot();
+    city.player.pos = pos(30,133.5);
+    const tuc = new GameSimulation(city);
+    frame(tuc,{ interactPressed: true });
+    expect(city).toMatchObject({ phase: 'exchange', exchangeMode: 'tuc_cash' });
+    tuc.exchangePrizesForCash();
+    tuc.exchangePrizesForCash();
+    expect(city.player).toMatchObject({ cash: 3400, goldPrizesLarge: 0, goldPrizesSmall: 0, isMasked: false });
+  });
+
+  describe('card tables', () => {
+    const cards = (hand: string) => hand.split(' ').map(code => ({
+      rank: code.slice(0,-1), suit: code.slice(-1) as '♠' | '♥' | '♦' | '♣', value: 0 }));
+    it.each([
+      ['A♠ K♠ Q♠ J♠ 10♠ 2♦ 3♣','Royal Flush'], ['A♠ 2♠ 3♠ 4♠ 5♠ 9♦ 9♣','Straight Flush'],
+      ['Q♠ Q♦ Q♣ Q♥ 2♣ 3♣ J♣','Four of a Kind'], ['A♠ A♥ A♣ K♠ K♣ K♦ 4♣','Full House'],
+      ['2♠ 4♠ 7♠ 8♠ J♠ 3♣ 2♣','Flush'], ['A♠ 2♣ 3♠ 4♠ 5♠ 9♦ 9♣','Straight'],
+      ['9♠ 9♣ 9♦ K♥ 8♣ 4♦ 7♣','Three of a Kind'], ['2♠ 2♣ 6♠ 6♣ 3♣ 3♦ J♠','Two Pair'],
+      ['A♠ A♣ 5♠ 8♣ 3♣ 4♦ J♠','One Pair'], ['A♠ 2♣ 5♠ 8♣ 3♣ 10♦ J♠','High Card']
+    ])('evaluates %s as %s', (hand,name) => expect(evaluatePokerHand(cards(hand)).name).toBe(name));
+
+    it('shuffles a full deck, compares kickers, plays all streets and settles the matched pot once', () => {
+      expect(new Set(shuffledDeck().map(c => c.rank + c.suit)).size).toBe(52);
+      expect(evaluatePokerHand(cards('A♠ A♣ K♦ 7♥ 5♣')).score).toBeGreaterThan(evaluatePokerHand(cards('A♠ A♣ J♦ 7♥ 5♣')).score);
+      const { g,s,p } = table('poker');
+      const poker = s.casino.poker;
+      g.pokerStart(50);
+      g.pokerStart(100);
+      expect(p.cash).toBe(550);
+      expect(poker.phase).toBe('preflop');
+      vi.spyOn(Math,'random').mockReturnValue(0.99);
+      g.pokerRaise(100);
+      expect(poker).toMatchObject({ phase: 'flop', pot: 300, dealerCardsHidden: true });
+      expect(poker.communityCards).toHaveLength(3);
+      g.pokerCheckCall();
+      expect(poker.phase).toBe('turn');
+      g.pokerCheckCall();
+      expect(poker.phase).toBe('river');
+      expect(poker.communityCards).toHaveLength(5);
+      g.pokerCheckCall();
+      g.pokerCheckCall();
+      expect(poker).toMatchObject({ phase: 'showdown', dealerCardsHidden: false });
+      expect(p.cash).toBe(600 + poker.lastDelta);
+      expect([-150,0,150]).toContain(poker.lastDelta);
+      expect(frame(g).filter(e => e.type === 'casino_result')).toHaveLength(1);
+    });
+
+    it('restores a live deck, calls dealer bets and charges only player contributions on fold', () => {
+      mockStorage();
+      const { g,s } = table('poker');
+      g.pokerStart(50);
+      vi.spyOn(Math,'random').mockReturnValue(0);
+      g.pokerCheckCall();
+      const call = s.casino.poker.callAmount;
+      expect(call).toBeGreaterThan(0);
+      const loaded = new GameSimulation();
+      loaded.continueGame();
+      loaded.pokerCheckCall();
+      expect(loaded.getSnapshot().casino.poker.communityCards).toHaveLength(4);
+      loaded.pokerFold();
+      expect(loaded.getSnapshot().player.cash).toBe(550 - call);
+    });
+
+    it('implements every banker third-card decision and the no-draw exception', () => {
+      const allowed = ['0123456789','0123456789','0123456789','012345679','234567','4567','67','','',''];
+      allowed.forEach((digits,bank) => {
+        expect(bankerDraws(bank,null)).toBe(bank <= 5);
+        for (let i=0; i<10; i++) expect(bankerDraws(bank,i)).toBe(digits.includes(String(i)));
+      });
+    });
+
+    it.each([
+      ['4♠ 3♥ 4♥ 4♣ 2♣ 3♦','player',100,2,2],
+      ['A♠ 3♥ 2♠ 2♦ 4♥ 3♣','banker',95,3,3],
+      ['3♠ 2♥ 3♣ 4♣ 9♠ J♣','tie',800,2,2],
+      ['3♠ 2♥ 3♣ 4♣ 9♠ J♣','player',0,2,2],
+      ['K♠ 3♣ Q♥ K♣ 8♣ 3♠','banker',-100,3,2],
+      ['3♠ 2♥ 3♣ 2♣ 3♠ J♣','banker',95,2,3]
+    ] as const)('deals %s, resolves %s and applies the right odds', (hand,side,delta,player,bank) => {
+      const b = newBaccarat();
+      dealBaccarat(b,cards(hand).reverse(),100,side);
+      finishBaccarat(b);
+      expect(b.playerCards).toHaveLength(player);
+      expect(b.bankerCards).toHaveLength(bank);
+      expect(b.lastDelta).toBe(delta);
+    });
+
+    it('deals from eight decks and blocks extra bets during the deal', () => {
+      const { g,p,s } = table('baccarat');
+      const shoe = shuffledDeck(8);
+      expect(shoe).toHaveLength(416);
+      g.baccaratPlay(100,'banker');
+      g.baccaratPlay(100,'player');
+      expect(p.cash).toBe(500);
+      expect(s.casino.baccarat.phase).toBe('dealing');
+      expect(sounds(run(g,1.3))).toContain('baccarat_deal');
+      expect(s.casino.baccarat.phase).toBe('settled');
+      expect(p.cash).toBe(600 + s.casino.baccarat.lastDelta);
+    });
+  });
+
   it('snaps to each station and eases the third-person camera behind the player', () => {
-    const { g, s, p } = table('slots');
-    for (const [game, target, lookAt, fov] of [
-      ['slots', pos(-9.15, -0.78, 2.02), pos(-12.85, -2, 1.44), 54],
-      ['blackjack', pos(1.25, -2.55, 2.38), pos(0, -6.55, 1.04), 54],
-      ['roulette', pos(7.65, -0.55, 2.72), pos(12.35, -2.35, 1.06), 56]
+    for (const [game, target, fov] of [
+      ['slots', pos(-10.1,-14.45,2.08),54],
+      ['blackjack', pos(1.15,-7.45,2.55),50],
+      ['roulette', pos(15.45,-6.85,2.85),56],
+      ['poker', pos(-5.35,5.75,2.55),50],
+      ['baccarat', pos(7.65,5.75,2.55),50]
     ] as const) {
-      const station = CASINO_STATIONS[game];
-      if (game !== 'slots') {
-        Object.assign(p, { isCrouching: true, isAiming: true, isFirstPersonAds: true, moveSpeedRatio: 1 });
-        g.selectCasinoGame(game);
-      }
+      const { g, s, p } = table(game);
+      const station = CASINO_STATIONS[game], lookAt = station.focus;
       expect(p).toMatchObject({ pos: station.playerPos, yaw: station.playerYaw, pitch: -0.18,
         isCrouching: false, isAiming: false, isFirstPersonAds: false, moveSpeedRatio: 0 });
       expect(p.pos).not.toBe(station.playerPos);
@@ -2025,7 +2361,7 @@ describe('Golden Palm Casino', () => {
     vi.spyOn(Math, 'random').mockReturnValueOnce(0.3).mockReturnValueOnce(0.3).mockReturnValueOnce(0.93);
     g.playSlots(100);
     g.playSlots(100);
-    g.selectCasinoGame('roulette');
+    g.playRoulette(100, 'red');
     expect(p.cash).toBe(500);
     expect(c).toMatchObject({ busy: true, slotsPhase: 'pulling', playerAction: 'pull_lever',
       slotsReelLocked: [false, false, false], slotsReels: ['🍋', '🍋', '7️⃣'], activeGame: 'slots' });
@@ -2080,7 +2416,7 @@ describe('Golden Palm Casino', () => {
     run(g, 0.35);
     expect(c).toMatchObject({ bjPhase: 'player_turn', busy: false, bjDealerHoleHidden: true, bjDealerTotal: 6,
       bjPlayerCardAnim: [1, 1], bjDealerCardAnim: [1, 1] });
-    g.selectCasinoGame('slots');
+    g.playSlots(100);
     expect(c.activeGame).toBe('blackjack');
     g.bjStand();
     expect(sounds(run(g, 0.2))).toEqual(['card_flip']);
@@ -2115,7 +2451,7 @@ describe('Golden Palm Casino', () => {
   });
 
   it('coasts while walking, counter-spins, hops four times and tracks the exact pocket past payout', () => {
-    const { s, g } = scenario(pos(9.8, -2), 0, false, 'casino');
+    const { s, g } = scenario(pos(16.8, -8), 0, false, 'casino');
     const c = s.casino;
     run(g, 1);
     expect(c.rouletteWheelAngle).toBeCloseTo(0.45);
@@ -2248,10 +2584,10 @@ describe('Golden Palm Casino', () => {
     const casino = g.getSnapshot();
     expect(casino.currentMap).toBe('casino');
     expect(casino.player.pos).toEqual(CASINO_LAYOUT.playerSpawn.pos);
-    expect(casino.npcs.filter(n => n.role === 'dealer')).toHaveLength(3);
-    expect(casino.npcs.filter(n => n.role === 'civilian')).toHaveLength(7);
+    expect(casino.npcs.filter(n => n.role === 'dealer')).toHaveLength(6);
+    expect(casino.npcs.filter(n => n.role === 'civilian')).toHaveLength(12);
     expect(casino.vehicles).toEqual([]);
-    casino.player.pos = pos(map === 'home' ? 2.4 : -2.4,14.5);
+    casino.player.pos = pos(map === 'home' ? 2.4 : -2.4,21.2);
     const exit = new GameSimulation(casino);
     frame(exit, { interactPressed: true });
     expect(exit.getSnapshot().currentMap).toBe(map);
@@ -2527,7 +2863,7 @@ describe('home upgrades and midnight raids', () => {
 describe('sidewalk and road traffic', () => {
   it('moves every civilian and foot patrol, with varied speeds and ten lane-following cars', () => {
     const s = createInitialWorld('city'), g = new GameSimulation(s);
-    const walkers = s.npcs.filter(n => n.role === 'civilian' || (n.role === 'police' && !n.assignedVehicleId));
+    const walkers = s.npcs.filter(n => (n.role === 'civilian' && !n.seatedInVehicleId) || (n.role === 'police' && !n.assignedVehicleId));
     const cars = s.vehicles.filter(v => v.kind === 'civilian');
     expect(walkers).toHaveLength(48);
     expect(cars).toHaveLength(10);
@@ -2620,4 +2956,428 @@ it('uses the whole ammo pack for owned weapons and caps medkits at three', () =>
     g.equipWeapon(id);
     expect(p.weaponState.reserveAmmo).toBe(reserve);
   }
+});
+
+describe('Velvet Palm visits', () => {
+  function atBar() {
+    const setup = scenario(pos(-93, 84.5));
+    frame(setup.g, { interactPressed: true });
+    expect(setup.s.phase).toBe('girls_bar');
+    return setup;
+  }
+
+  function conversation(g: GameSimulation, s: GameSnapshot) {
+    const b = s.girlsBar, lines = [];
+    for (let i = 0; i < 3; i++) {
+      expect(b.turnIndex).toBe(i);
+      expect(b.canInviteAfter).toBe(false);
+      expect(b.choices).toHaveLength(5);
+      expect(new Set(b.choices.map(c => c.text)).size).toBe(5);
+      expect(new Set(b.choices.map(c => c.id)).size).toBe(5);
+      expect(b.choices.every(c => /[ぁ-んァ-ヶ一-龠]/.test(c.text))).toBe(true);
+      lines.push(b.dialogue);
+      const choice = b.choices[i].id;
+      g.girlsBarChoose(choice);
+      g.girlsBarChoose(choice); // delayed duplicate click
+      expect(b.turnIndex).toBe(i + 1);
+    }
+    expect(b.choices).toEqual([]);
+    expect(b.canInviteAfter).toBe(true);
+    return lines;
+  }
+
+  it.each(['reina', 'miyu', 'karen'] as const)('gives %s five replies on all nine turns and blocks early wins', id => {
+    const { s, g } = atBar();
+    const progress = s.girlsBar.girls[id], lines = [];
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    for (let day = 1; day <= 3; day++) {
+      s.time.dayCount = day;
+      g.girlsBarSelectGirl(id);
+      g.girlsBarSelectGirl(id);
+      expect(progress.visits).toBe(day);
+      expect(s.girlsBar.visitedToday[id]).toBe(true);
+      lines.push(...conversation(g, s));
+      progress.affection = progress.trust = 100;
+      if (day < 3) {
+        g.girlsBarInviteAfter();
+        expect(s.girlsBar.lastEnding).not.toBe('take_home_success');
+        expect(progress.conquered).toBe(false);
+      }
+    }
+    expect(new Set(lines).size).toBe(9);
+    g.closeGirlsBar();
+    expect(g.getPhase()).toBe('playing');
+  });
+
+  it.each([['cast_drink',300,'pour'], ['cocktail',800,'pour'], ['champagne',3500,'champagne_pop'],
+    ['dom_perignon',12000,'champagne_pop'], ['champagne_tower',35000,'champagne_pop']] as const)(
+    'charges for %s with diminishing returns and no overdraft', (drink, price, kind) => {
+      mockStorage();
+      const { s, p, g } = atBar();
+      p.cash = price * 2;
+      g.girlsBarSelectGirl('reina');
+      const girl = s.girlsBar.girls.reina;
+      g.girlsBarOrderDrink(drink);
+      expect(frame(g)).toContainEqual({ type: 'girls_bar_sfx', kind });
+      expect(p.cash).toBe(price);
+      const first = girl.affection;
+      expect(first).toBeGreaterThan(0);
+      expect(girl.trust).toBeGreaterThan(0);
+      g.girlsBarOrderDrink(drink);
+      expect(girl.affection - first).toBeLessThan(first);
+      g.girlsBarOrderDrink(drink);
+      expect(p.cash).toBe(0);
+      expect(girl.totalSpent).toBe(price * 2);
+      expect(readSave()?.world.girlsBar.girls.reina).toEqual(girl);
+    });
+
+  it.each([[0.14, 0.99, 'customer_only'], [0.8, 0.2, 'tease_friendzone'], [0.139, 0, 'take_home_success']] as const)(
+    'uses the capped roll %s and personality roll %s for %s', (luck, reaction, ending) => {
+      const { s, g, p } = atBar();
+      Object.assign(s.time, { dayCount: 3, hour: 23.8 });
+      const girl = s.girlsBar.girls.reina;
+      Object.assign(girl, { visits: 2, lastVisitDay: 2 });
+      g.girlsBarSelectGirl('reina');
+      conversation(g, s);
+      girl.affection = girl.trust = 100;
+      p.stamina = 2;
+      p.vaultCash = 4000;
+      vi.spyOn(Math, 'random').mockReturnValueOnce(luck).mockReturnValueOnce(reaction);
+      g.girlsBarInviteAfter();
+      g.girlsBarInviteAfter();
+      const after = g.getSnapshot();
+      expect(after.girlsBar.lastEnding).toBe(ending);
+      expect(after.girlsBar.endingMessage).toBeTruthy();
+      expect(after.girlsBar.girls.reina.conquered).toBe(ending === 'take_home_success');
+      if (ending === 'take_home_success') {
+        expect(after).toMatchObject({ currentMap: 'home', phase: 'playing', raid: { active: false },
+          player: { stamina: 125, maxStamina: 125, barBuffRemainingSec: 300, vaultCash: 4000 },
+          time: { dayCount: 4, formatted: '07:00' } });
+        expect(after.girlsBar.visitedToday.reina).toBe(false);
+        expect(g.step(0, idle).some(e => e.type === 'raid_ended')).toBe(false);
+      } else expect(after.currentMap).toBe('city');
+    });
+
+  it('gives Miyu a strong teasing bias and plays both conversation reactions', () => {
+    const { s, g } = atBar();
+    const girl = s.girlsBar.girls.miyu;
+    girl.visits = 2;
+    g.girlsBarSelectGirl('miyu');
+    g.girlsBarChoose(s.girlsBar.choices[0].id);
+    expect(frame(g)).toContainEqual({ type: 'girls_bar_sfx', kind: 'awkward' });
+    g.girlsBarChoose(s.girlsBar.choices[0].id);
+    expect(frame(g)).toContainEqual({ type: 'girls_bar_sfx', kind: 'heart' });
+    g.girlsBarChoose(s.girlsBar.choices[0].id);
+    girl.affection = girl.trust = 100;
+    vi.spyOn(Math, 'random').mockReturnValueOnce(0.01).mockReturnValue(0.8);
+    g.girlsBarInviteAfter();
+    expect(s.girlsBar.lastEnding).toBe('tease_friendzone');
+  });
+});
+
+describe('street encounters and vehicles', () => {
+  function street(archetype: 'weak_elder' | 'bruiser') {
+    const setup = scenario(pos(0, 20), 0, true);
+    const { g, s } = setup;
+    const n = s.npcs.find(n => n.role === 'civilian' && !n.seatedInVehicleId && n.archetype === archetype)!;
+    n.pos = pos(0, 18.8);
+    s.npcs = [n];
+    s.vehicles = [s.vehicles[0]];
+    frame(g);
+    expect(s.activeInteraction?.hint).toBe('[E] 絡む');
+    frame(g, { interactPressed: true });
+    expect(s.phase).toBe('confront');
+    expect(s.activeConfrontation).toMatchObject({ context: 'street', archetype, npcId: n.id });
+    return { ...setup, n };
+  }
+
+  it('allows leaving or intimidating an unarmed elder', () => {
+    const { g, s, p } = street('weak_elder');
+    g.closeConfrontation();
+    expect(g.getPhase()).toBe('playing');
+    frame(g, { interactPressed: true });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    g.streetConfrontExtort();
+    expect(p.cash).toBe(720);
+    expect(s.activeConfrontation).toBeNull();
+    expect(p.activeBrawlNpcId).toBeNull();
+    expect(p.heat).toBe(0);
+  });
+
+  it('lets a bruiser reject extortion and fight back', () => {
+    const { g, p, n } = street('bruiser');
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    g.streetConfrontExtort();
+    expect(p).toMatchObject({ activeBrawlOrigin: 'fight', activeBrawlNpcId: n.id });
+    run(g, 0.6);
+    expect(p.hp).toBe(76);
+  });
+
+  it('awards cash for a street win and alerts a witness', () => {
+    const { g, p, n, s } = street('weak_elder');
+    g.confrontFight();
+    frame(g, { meleePunchPressed: true });
+    run(g, 0.4);
+    const cop = createInitialWorld('city').npcs.find(actor => actor.role === 'police' && !actor.assignedVehicleId)!;
+    Object.assign(cop, { pos: pos(0, 32), yaw: 0 });
+    s.npcs.push(cop);
+    expect(frame(g, { meleeKickPressed: true })).toContainEqual(expect.objectContaining({ type: 'brawl_result', victory: true }));
+    expect(n.alive).toBe(false);
+    expect(p.cash).toBeGreaterThanOrEqual(700);
+    expect(p.cash).toBeLessThanOrEqual(1200);
+    expect(p.activeBrawlNpcId).toBeNull();
+    expect(p.notorietyScore).toBeGreaterThan(0);
+    expect(p.wantedLevel).toBeGreaterThan(0);
+  });
+
+  it('spawns six moving motorcycles with drivers and leans into a turn', () => {
+    const s = createInitialWorld('city'), g = new GameSimulation(s);
+    const bikes = s.vehicles.filter(v => v.kind === 'motorcycle');
+    expect(bikes).toHaveLength(6);
+    const starts = bikes.map(b => b.pos);
+    run(g, 1.5);
+    bikes.forEach((bike, i) => {
+      expect(distance(starts[i], bike.pos)).toBeGreaterThan(2);
+      expect(s.npcs.find(n => n.id === bike.occupantDriverId)?.seatedInVehicleId).toBe(bike.id);
+    });
+    const bike = makeVehicle('bike', 'motorcycle', { pos: pos(0,0), yaw: 0 });
+    bike.speed = 14;
+    driveVehicle(bike, { ...idle, right: 1 }, 0.05, [], closed);
+    expect(bike.leanAngle).toBeCloseTo(-bike.steerAngle * 0.55);
+    expect(bike.leanAngle).toBeLessThan(0);
+    const side = pos(0.86, 0);
+    bike.yaw = 0;
+    bike.pos = pos(0, 0);
+    expect(resolveCircleVehicles(side, 0.39, [bike])).toBe(side);
+  });
+
+  it('opens exactly the corresponding expansion walls after each purchase', () => {
+    const { g, s, p } = scenario(pos(-10, -5), 0, false, 'home');
+    p.cash = 110000;
+    frame(g, { interactPressed: true });
+    const openGarage = () => [...g['open']].filter(id => id.startsWith('garage_')).sort();
+    expect(openGarage()).toEqual(['garage_ext1_east','garage_ext1_north','garage_ext2_east','garage_ext2_north']);
+    expect(g.buyItem('garage_expand_2').ok).toBe(false);
+    expect(g.buyItem('garage_expand_1').ok).toBe(true);
+    expect(s.player.garageTier).toBe(1);
+    expect(openGarage()).toEqual(['garage_ext2_east','garage_ext2_north','garage_wall_tier0']);
+    expect(g.buyItem('garage_expand_2').ok).toBe(true);
+    expect(p.garageTier).toBe(2);
+    expect(openGarage()).toEqual(['garage_ext1_east','garage_wall_tier0']);
+  });
+
+  it.each(['civilian', 'motorcycle'] as const)('hijacks a %s and takes it through storage, reload and departure', kind => {
+    mockStorage();
+    const s = createInitialWorld('city'), p = s.player;
+    const car = s.vehicles.find(v => v.kind === kind)!;
+    const driver = s.npcs.find(n => n.id === car.occupantDriverId)!;
+    car.pos = pos(0, 20);
+    car.yaw = 0;
+    p.pos = pos(2, 20);
+    p.garageTier = 1;
+    p.storedVehicles.push({ kind: 'civilian', colorHex: 234, bayIndex: 1 });
+    const g = new GameSimulation(s);
+    frame(g, { vehicleTogglePressed: true });
+    expect(p.inVehicleId).toBe(car.id);
+    expect(driver).toMatchObject({ animState: 'down', seatedInVehicleId: null });
+    expect(distance(driver.pos, car.pos)).toBeGreaterThan(1);
+    expect(car.driver).toBe('player');
+    g.manualSave();
+    expect(readSave()?.world.player.inVehicleId).toBe(car.id);
+    car.pos = pos(-191, 20);
+    frame(g);
+    const resumed = new GameSimulation();
+    resumed.continueGame();
+    const home = resumed.getSnapshot();
+    expect(home.currentMap).toBe('home');
+    expect(home.player.storedVehicles[1]).toEqual({ bayIndex: 2, kind, colorHex: car.colorHex });
+    expect(home.vehicles.filter(v => v.storedInHome)).toHaveLength(2);
+    const parked = home.vehicles.find(v => v.pos.x === HOME_LAYOUT.garageBays[2].pos.x)!;
+    home.player.pos = pos(parked.pos.x - 1.6, parked.pos.z);
+    const out = new GameSimulation(home);
+    frame(out, { vehicleTogglePressed: true });
+    run(out, 1.4, { forward: 1 });
+    const city = out.getSnapshot();
+    expect(city.currentMap).toBe('city');
+    expect(city.player.storedVehicles).toHaveLength(1);
+    expect(city.vehicles.find(v => v.id === city.player.inVehicleId)).toMatchObject({ kind, colorHex: car.colorHex });
+    expect(readSave()?.world.player.inVehicleId).toBe(city.player.inVehicleId);
+  });
+});
+
+describe('police escalation and the bulletin board', () => {
+  it.each([[7.49, 130], [7.5, 75], [10.99, 30]])('scales nonlethal officer impacts at %s m/s', (speed, hp) => {
+    const { g, s, p } = scenario(pos(0, 20));
+    const car = s.vehicles[0], cop = s.npcs[0];
+    Object.assign(car, { pos: { ...p.pos }, yaw: 0, speed: speed + 0.25 });
+    Object.assign(cop, { role: 'police', pos: pos(0, 17.2), hp: 130, suppressedRemaining: 10 });
+    s.npcs = [cop];
+    const events = frame(g, { vehicleTogglePressed: true });
+    expect(cop.hp).toBe(hp);
+    expect(cop.alive).toBe(true);
+    expect(events.some(e => e.type === 'roadkill')).toBe(false);
+    expect(s.stats.copsDowned).toBe(0);
+  });
+
+  it('downs a full-health officer at exactly 11 m/s, only once per officer', () => {
+    const { g, s, p } = scenario(pos(0, 20));
+    const car = s.vehicles[0], cop = s.npcs[0];
+    Object.assign(car, { pos: { ...p.pos }, yaw: 0, speed: 11.25 }); // 11 after rolling drag
+    Object.assign(cop, { role: 'police', pos: pos(0, 17.2), hp: 130 });
+    s.npcs = [cop];
+    const events = frame(g, { vehicleTogglePressed: true });
+    expect(cop).toMatchObject({ hp: 0, alive: false, animState: 'down' });
+    expect(events.filter(e => e.type === 'roadkill')).toEqual([{ type: 'roadkill', role: 'police', pos: cop.pos }]);
+    expect(s.stats.copsDowned).toBe(1);
+    expect(p).toMatchObject({ notorietyScore: 25, wantedLevel: 2 });
+    expect(run(g, 0.5).some(e => e.type === 'roadkill')).toBe(false);
+  });
+
+  it('counts a whole squad sighting once and silently lists the player at six', () => {
+    const { g, s, p } = scenario(pos(0, 20), 0, true);
+    Object.assign(p, { policeSightings: 5, wantedLevel: 1, heat: 25, heatCooldown: 5, heatCooldownMax: 12.5 });
+    s.npcs = s.npcs.filter(n => n.role === 'police' && !n.seatedInVehicleId).slice(0, 3);
+    s.npcs.forEach((n,i) => Object.assign(n, { pos: pos(i - 1, 32), yaw: 0, suppressedRemaining: 25 }));
+    const events = run(g, 0.5);
+    expect(p.policeSightings).toBe(6);
+    expect(p.isWantedCriminal).toBe(true);
+    expect(events.filter(e => e.type === 'toast' || e.type === 'wanted_changed')).toEqual([]);
+    expect(s.wantedBoard).toBeNull();
+  });
+
+  it.each(['wanted_board_plaza','wanted_board_precinct'])('keeps notoriety silent until inspecting %s', id => {
+    const { g, s, p } = scenario(pos(0,20));
+    const board = s.nodes.find(n => n.id === id)!;
+    p.pos = pos(board.pos.x, board.pos.z);
+    p.notorietyScore = 99;
+    p.policeSightings = 4;
+    s.stats.copsDowned = 2;
+    frame(g, { interactPressed: true });
+    expect(s.wantedBoard).toMatchObject({ playerListed: false, bountyAmount: 0, charges: [] });
+    expect(s.wantedBoard?.otherFugitives).toHaveLength(3);
+    g.closeWantedBoard();
+    expect(s.wantedBoard).toBeNull();
+    p.notorietyScore++;
+    expect(frame(g)).toEqual([]);
+    expect(p.isWantedCriminal).toBe(true);
+    frame(g, { interactPressed: true });
+    expect(s.phase).toBe('wanted_board');
+    expect(s.wantedBoard).toMatchObject({ visible: true, playerListed: true, bountyAmount: 80000, sightingsCount: 4 });
+    expect(s.wantedBoard?.charges.length).toBeGreaterThan(1);
+    g.closeWantedBoard();
+    expect(g.getPhase()).toBe('playing');
+  });
+
+  function pursuit(level: 3 | 4, listed: boolean, heat: number) {
+    const setup = scenario(pos(0, 20));
+    Object.assign(setup.p, { isWantedCriminal: listed, wantedLevel: level, heat, heatCooldown: 3, heatCooldownMax: 20 });
+    return setup;
+  }
+
+  it('tracks outdoors, fires, respects indoor cover and leaves when pursuit ends', () => {
+    const { g, s, p } = pursuit(3, false, 75);
+    frame(g);
+    expect(s.helicopter).toBeNull();
+    p.isWantedCriminal = true;
+    frame(g);
+    const heli = s.helicopter!;
+    expect(heli).toMatchObject({ active: true, hp: 260, maxHp: 260, pos: { y: 24 } });
+    expect(distance(heli.pos, p.pos)).toBeCloseTo(26);
+    expect(distance(heli.spotlightTarget, p.pos)).toBeLessThan(6);
+    expect(p.heatCooldown).toBe(20);
+    expect(run(g, 2.2)).toContainEqual(expect.objectContaining({ type: 'heli_fire' }));
+    expect(heli.firing).toBe(true);
+    expect(p.hp).toBe(92);
+    p.pos = pos(-93,84.5);
+    expect(run(g, 2.5).some(e => e.type === 'heli_fire')).toBe(false);
+    expect(p.heatCooldown).toBeLessThan(20);
+    p.wantedLevel = 0;
+    frame(g);
+    expect(s.helicopter).toBeNull();
+  });
+
+  it('preserves an active spotlight and sighting cooldown across reloads', () => {
+    mockStorage();
+    const { g, p } = pursuit(3, true, 75);
+    frame(g);
+    expect(p.policeSightings).toBe(1);
+    g.manualSave();
+    const resumed = new GameSimulation();
+    resumed.continueGame();
+    expect(resumed.getSnapshot().helicopter?.active).toBe(true);
+    frame(resumed);
+    expect(resumed.getSnapshot().player).toMatchObject({ isWantedCriminal: true, policeSightings: 1 });
+  });
+
+  it('allows aimed fire to down a helicopter and persists its respawn cooldown', () => {
+    mockStorage();
+    const { g, s, p } = pursuit(4, false, 90);
+    frame(g);
+    expect(s.vehicles.some(v => v.kind === 'tank')).toBe(false);
+    for (let i = 0; i < 5; i++) {
+      const heli = s.helicopter!;
+      p.yaw = yawTo(p.pos, heli.pos);
+      p.pitch = Math.atan2(heli.pos.y - eye(p).y, distance(p.pos, heli.pos));
+      s.camera = updateCamera(s, 0, boxes, closed, 0, true);
+      frame(g, { firePressed: true });
+      if (i < 4) {
+        expect(heli.hp).toBe(260 - (i + 1) * 52);
+        run(g, 0.3);
+      }
+    }
+    expect(s.helicopter).toBeNull();
+    g.manualSave();
+    const resumed = new GameSimulation();
+    resumed.continueGame();
+    expect(resumed.getSnapshot().currentMap).toBe('city');
+    run(resumed, 1);
+    expect(resumed.getSnapshot().helicopter).toBeNull();
+  });
+
+  it.each([0, 3, 6])('telegraphs a single tank shot and applies blast falloff at %s m', shift => {
+    const { g, s, p } = pursuit(4, false, 92);
+    frame(g);
+    const tank = s.vehicles.find(v => v.kind === 'tank')!;
+    expect(tank).toMatchObject({ hp: 900, maxHp: 900, driver: 'ai' });
+    expect(vehicleSpecs(tank).top).toBe(11.5);
+    const start = tank.pos;
+    tank.turretYaw = 0;
+    frame(g);
+    expect(Math.abs(tank.turretYaw!)).toBeCloseTo(0.075);
+    expect(distance(tank.pos, start)).toBeGreaterThan(0);
+    expect(run(g, 3.95).some(e => e.type === 'tank_cannon')).toBe(false);
+    expect(tank.sirenOn).toBe(true);
+    p.pos.z += shift;
+    const events = run(g, 0.7);
+    const shots = events.filter(e => e.type === 'tank_cannon');
+    expect(shots).toHaveLength(1);
+    expect(tank.sirenOn).toBe(false);
+    expect(shots[0].explosionPos).toEqual(pos(0,20,0.2));
+    expect(events.filter(e => e.type === 'player_damaged' && e.source === 'crash').map(e => e.type === 'player_damaged' && e.amount))
+      .toEqual(shift === 0 ? [38] : shift === 3 ? [13] : []);
+    expect(s.vehicles.filter(v => v.kind === 'tank')).toHaveLength(1);
+  });
+
+  it('hydrates a pre-Wave 2 city save, including traffic and new interactions', () => {
+    const storage = mockStorage();
+    const s = createInitialWorld('city'), g = new GameSimulation(s);
+    g.manualSave();
+    const key = 'rob-run.looty-bay.v4';
+    const data = JSON.parse(storage.get(key)!);
+    const world = data.world as GameSnapshot;
+    for (const field of ['girlsBar','helicopter','wantedBoard']) Reflect.deleteProperty(world, field);
+    for (const field of ['storedVehicles','garageTier','isWantedCriminal','policeSightings','notorietyScore'])
+      Reflect.deleteProperty(world.player, field);
+    world.nodes = world.nodes.filter(n => n.type !== 'girls_bar_seat' && n.type !== 'wanted_board');
+    world.npcs = world.npcs.filter(n => n.role !== 'cast' && !(n.role === 'civilian' && n.seatedInVehicleId));
+    world.vehicles = world.vehicles.filter(v => v.kind !== 'motorcycle');
+    for (const v of world.vehicles) if (v.kind === 'civilian') v.occupantDriverId = null;
+    storage.set(key, JSON.stringify(data));
+    const restored = readSave()!.world;
+    expect(restored).toMatchObject({ helicopter: null, wantedBoard: null, girlsBar: { activeGirlId: null },
+      player: { storedVehicles: [], garageTier: 0, isWantedCriminal: false, policeSightings: 0, notorietyScore: 0 } });
+    expect(restored.nodes).toHaveLength(CITY_LAYOUT.heistNodes.length);
+    expect(restored.npcs.filter(n => n.role === 'cast')).toHaveLength(3);
+    expect(restored.npcs.filter(n => n.role === 'civilian' && n.seatedInVehicleId)).toHaveLength(16);
+  });
 });
