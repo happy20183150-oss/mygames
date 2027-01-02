@@ -411,6 +411,7 @@ export function SpectatorView(props: Props) {
             </div>
           </div>
           <TacticsEditor
+            characters={s.units.filter((u) => u.team === coach).map((u) => u.characterId)}
             tactics={coach === 'A' ? s.teamATactics : s.teamBTactics}
             handles={s.units.filter((u) => u.team === coach).map((u) => u.playerHandle)}
             change={(v) => {

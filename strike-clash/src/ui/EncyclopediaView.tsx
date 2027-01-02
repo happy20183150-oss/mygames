@@ -3,6 +3,7 @@ import type { SportEngineApi } from '../shared/api';
 import { CHARACTER_IDS, CHARACTERS, getCharacterList } from '../shared/characters';
 import { SHOWCASE_SCENARIOS } from '../shared/presets';
 import { LabHeader, Meter, Portrait, sides, teamKey } from './common';
+import { getCharArt } from './careerCommon';
 import { Profile } from './TeamLabView';
 
 const stats = [
@@ -48,7 +49,7 @@ export function EncyclopediaView({ engine }: { engine: SportEngineApi }) {
               className="char-hero"
               style={{ background: 'linear-gradient(115deg,' + c.primaryColor + '38, transparent)' }}
             >
-              <Portrait id={c.id} animated size={94} />
+              <img src={getCharArt(c.id)} alt={c.name} loading="lazy" /><Portrait id={c.id} animated size={84} />
               <div>
                 <small style={{ color: c.primaryColor }}>{c.enName}</small>
                 <h2>{c.name}</h2>

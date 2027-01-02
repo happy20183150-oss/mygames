@@ -1,38 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Radio, SlidersHorizontal, Users, Shield, Trophy, Search, Swords } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Radio,
+  SlidersHorizontal,
+  Users,
+  Settings,
+  Wallet,
+  TrendingUp,
+  CalendarDays,
+  Trophy,
+  Search,
+  Swords,
+} from 'lucide-react';
 import type { SportEngineApi } from '../shared/api';
 import { cloneMatchConfig, SHOWCASE_SCENARIOS } from '../shared/presets';
 import type { MatchConfig, TeamSide, TeamTactics } from '../shared/types';
 import { StadiumAudio } from './audio';
-import { SpectatorView } from './SpectatorView';
-import { TeamLabView } from './TeamLabView';
-import { RulesLabView, type BatchResult } from './RulesLabView';
-import { EncyclopediaView } from './EncyclopediaView';
+import type { BatchResult } from './RulesLabView';
 
 import type { CareerEngineApi } from '../shared/careerApi';
 import type { CareerAction, CareerActionResult, PendingCareerMatch } from '../shared/careerTypes';
-import { ClubHomeView } from './ClubHomeView';
+import { ClubHomeView, SaveDialog } from './ClubHomeView';
 import { SquadView } from './SquadView';
-import { MarketClubView } from './MarketClubView';
-import { WorldRecordsView } from './WorldRecordsView';
-import { money, phaseLabel } from './careerCommon';
+import { money, phaseLabel, ClubBadge } from './careerCommon';
 import { TitleScreen } from './TitleScreen';
 import { StoryScreen } from './StoryScreen';
 import '../styles/career.css';
 import '../styles/cinema.css';
 
+const SpectatorView = lazy(() => import('./SpectatorView').then((m) => ({ default: m.SpectatorView })));
+const TeamLabView = lazy(() => import('./TeamLabView').then((m) => ({ default: m.TeamLabView })));
+const RulesLabView = lazy(() => import('./RulesLabView').then((m) => ({ default: m.RulesLabView })));
+const EncyclopediaView = lazy(() =>
+  import('./EncyclopediaView').then((m) => ({ default: m.EncyclopediaView })),
+);
+
+const MarketClubView = lazy(() => import('./MarketClubView').then((m) => ({ default: m.MarketClubView })));
+const WorldRecordsView = lazy(() =>
+  import('./WorldRecordsView').then((m) => ({ default: m.WorldRecordsView })),
+);
 const tabs = [
-  [Shield, 'クラブ経営'],
-  [Users, '選手・戦術'],
-  [Search, 'スカウト・経営'],
-  [Trophy, 'リーグ・記録'],
+  [CalendarDays, '日程進行'],
+  [Users, 'チーム編成・育成'],
+  [Search, 'スカウト・交渉'],
+  [Trophy, 'リーグ・大会・記録'],
   [Radio, '観戦・ラボ'],
 ] as const;
 const labTabs = [
-  [Swords, '自由試合観戦'],
-  [Users, '編成ラボ'],
-  [SlidersHorizontal, 'ルール＆検証ラボ'],
-  [BookOpen, '競技・キャラ図鑑'],
+  [Swords, 'リアルタイム観戦'],
+  [Users, '編成・戦術ラボ'],
+  [SlidersHorizontal, 'ルール・検証'],
+  [BookOpen, 'キャラ図鑑'],
 ] as const;
 export function App({ engine, career }: { engine: SportEngineApi; career: CareerEngineApi }) {
   const [screen, setScreen] = useState<'title' | 'story' | 'app'>('title');
@@ -41,6 +59,8 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
   const [state, setState] = useState(() => career.getState());
   const [feedback, notify] = useState<CareerActionResult>();
   const [official, setOfficial] = useState<PendingCareerMatch>();
+  const [system, setSystem] = useState(false);
+  const [focusPlayer, setFocusPlayer] = useState<string>();
   const [labTab, setLabTab] = useState(0);
   const sandbox = useRef<MatchConfig | null>(null);
   const toast = useRef<HTMLDivElement>(null);
@@ -97,6 +117,7 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
       setPaused(false);
       audio.reset();
     }
+    setFocusPlayer(undefined);
     setTab(n);
     window.scrollTo(0, 0);
   };
@@ -205,10 +226,17 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
       />
     );
   }
+  const forecast = career.getFinanceForecast();
+  const alerts = state.incomingOffers.length + state.freeScoutsLeft;
   const lab = { engine, draft, edit, watch };
   return (
     <>
-      <header>
+      <div
+        className="dome"
+        aria-hidden="true"
+        style={{ backgroundImage: "url('./art/story-01-arena.png')" }}
+      />
+      <header className="broadcast">
         <div className="shell navbar">
           <button className="brand" onClick={showTitle} title="タイトル画面へ">
             <svg viewBox="0 0 50 42" aria-hidden="true">
@@ -219,78 +247,140 @@ export function App({ engine, career }: { engine: SportEngineApi; career: Career
               STRIKE <em>CLASH</em>
             </span>
           </button>
-          <nav aria-label="メインナビゲーション">
+          <div className="club-identity">
+            <ClubBadge club={club} />
+            <strong title={club.name}>{club.name}</strong>
+            <small>
+              S{state.season}　Div.{club.division}　{phaseLabel(state)}
+            </small>
+          </div>
+          <div className="resources">
+            <span>
+              <Wallet size={15} /> 資金 <b className={forecast.inDebt ? 'down' : ''}>{money(club.cash)}</b>
+            </span>
+            <span>
+              <TrendingUp size={15} /> 1節収支{' '}
+              <b className={forecast.perRoundNet < 0 ? 'down' : 'up'}>{money(forecast.perRoundNet, true)}</b>
+            </span>
+            <span
+              title={`国内優勝 ${club.titlesDomestic} ・ Masters ${club.titlesMasters} ・ 世界 ${club.titlesWorlds}`}
+            >
+              <Trophy size={15} /> 評判 <b className="gold">{club.reputation}</b>
+            </span>
+            {forecast.transferFrozen && <b className="down">移籍凍結中</b>}
+          </div>
+        </div>
+        <div className="ribbon">
+          <nav className="shell" aria-label="メインナビゲーション">
             {tabs.map(([Icon, label], i) => (
               <button key={label} aria-current={tab === i ? 'page' : undefined} onClick={() => navigate(i)}>
                 <Icon size={17} />
                 {label}
+                {i === 2 && alerts > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="alert-dot"
+                    title={`オファー ${state.incomingOffers.length}件 ・ 無料調査 ${state.freeScoutsLeft}回`}
+                  >
+                    {alerts}
+                  </span>
+                )}
               </button>
             ))}
+            <button aria-haspopup="dialog" onClick={() => setSystem(true)}>
+              <Settings size={17} /> システム
+            </button>
           </nav>
-          <span className="career-status">
-            S{state.season} Div.{club.division} · {phaseLabel(state)} <b>{money(club.cash)}</b>
-          </span>
         </div>
       </header>
+      {system && (
+        <SaveDialog
+          {...management}
+          notify={notify}
+          close={() => setSystem(false)}
+          resetView={() => {
+            setSystem(false);
+            navigate(0);
+          }}
+          showTitle={() => {
+            setSystem(false);
+            showTitle();
+          }}
+          replayStory={() => {
+            setSystem(false);
+            if (official) navigate(0);
+            openStory(true);
+          }}
+        />
+      )}
       <main className="shell">
         {tab === 0 && (
           <ClubHomeView
             {...management}
-            notify={notify}
             runRound={runRound}
             startOfficial={startOfficial}
-            openSquad={() => navigate(1)}
-            showTitle={showTitle}
-            replayStory={() => openStory(true)}
-          />
-        )}
-        {tab === 1 && <SquadView {...management} />}
-        {tab === 2 && <MarketClubView {...management} />}
-        {tab === 3 && <WorldRecordsView {...management} />}
-        {tab === 4 && !official && (
-          <div className="career-tabs sandbox-tabs" aria-label="自由試合とラボ">
-            {labTabs.map(([Icon, label], i) => (
-              <button key={label} aria-pressed={labTab === i} onClick={() => setLabTab(i)}>
-                <Icon size={15} />
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-        {tab === 4 && labTab === 0 && (
-          <SpectatorView
-            key={revision}
-            careerMatch={
-              official && {
-                ...official,
-                onBackToClub: () => navigate(0),
-                onCommit: (finalState) => runRound(() => career.commitUserMatchResult(finalState)),
-              }
-            }
-            {...{
-              engine,
-              scenario,
-              watch,
-              restart,
-              coachTeam,
-              audio,
-              sound,
-              speed,
-              setSpeed,
-              paused,
-              setPaused,
-              overlay,
-              setOverlay,
+            openSquad={(id) => {
+              navigate(1);
+              setFocusPlayer(id);
             }}
-            toggleSound={() => setSound(audio.toggle(!sound))}
-            openLab={() => setLabTab(1)}
+            openMarket={() => navigate(2)}
           />
         )}
-        {tab === 4 && labTab === 1 && (
-          <TeamLabView {...lab} load={(config) => setDraft(cloneMatchConfig(config))} />
-        )}
-        {tab === 4 && labTab === 2 && <RulesLabView {...lab} batch={batch} setBatch={setBatch} />}
-        {tab === 4 && labTab === 3 && <EncyclopediaView engine={engine} />}
+        {tab === 1 && <SquadView {...management} initialPlayer={focusPlayer} />}
+        <Suspense
+          fallback={
+            <div className="panel career" role="status">
+              データを読み込み中…
+            </div>
+          }
+        >
+          {tab === 2 && <MarketClubView {...management} />}
+          {tab === 3 && <WorldRecordsView {...management} />}
+          {tab === 4 && !official && (
+            <div className="career-tabs sandbox-tabs" aria-label="自由試合とラボ">
+              {labTabs.map(([Icon, label], i) => (
+                <button key={label} aria-pressed={labTab === i} onClick={() => setLabTab(i)}>
+                  <Icon size={15} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {tab === 4 && labTab === 0 && (
+            <SpectatorView
+              key={revision}
+              careerMatch={
+                official && {
+                  ...official,
+                  onBackToClub: () => navigate(0),
+                  onCommit: (finalState) => runRound(() => career.commitUserMatchResult(finalState)),
+                }
+              }
+              {...{
+                engine,
+                scenario,
+                watch,
+                restart,
+                coachTeam,
+                audio,
+                sound,
+                speed,
+                setSpeed,
+                paused: paused || system,
+                setPaused,
+                overlay,
+                setOverlay,
+              }}
+              toggleSound={() => setSound(audio.toggle(!sound))}
+              openLab={() => setLabTab(1)}
+            />
+          )}
+          {tab === 4 && labTab === 1 && (
+            <TeamLabView {...lab} load={(config) => setDraft(cloneMatchConfig(config))} />
+          )}
+          {tab === 4 && labTab === 2 && <RulesLabView {...lab} batch={batch} setBatch={setBatch} />}
+          {tab === 4 && labTab === 3 && <EncyclopediaView engine={engine} />}
+        </Suspense>
       </main>
       <dialog
         ref={progress}

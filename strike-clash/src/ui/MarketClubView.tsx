@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Briefcase, Building2, GraduationCap, Search, Users, Wallet } from 'lucide-react';
 import { computeBaseOvr } from '../shared/presets';
 import { CHARACTERS } from '../shared/characters';
-import { fixed, Portrait } from './common';
+
 import {
   bestCharacter,
+  getCharArt,
+  RatingBox,
   growth,
   money,
   Offers,
@@ -14,6 +16,28 @@ import {
   SubTabs,
   type CareerProps,
 } from './careerCommon';
+
+function ChoiceBar({
+  label,
+  choices,
+  value,
+  choose,
+}: {
+  label: string;
+  choices: string[][];
+  value: string;
+  choose: (id: string) => void;
+}) {
+  return (
+    <div role="group" className="choice-bar" aria-label={label}>
+      {choices.map(([key, text]) => (
+        <button key={key} aria-pressed={key === value} onClick={() => choose(key)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function Scouting({ state, dispatch }: CareerProps) {
   return (
@@ -30,16 +54,23 @@ function Scouting({ state, dispatch }: CareerProps) {
           return (
             <article className="c-tile prospect" key={id}>
               <div className="inline">
-                {hint ? <Portrait id={hint} size={60} /> : <span className="unknown">?</span>}
+                <div className={'scout-art' + (scouted ? '' : ' mystery')}>
+                  <img src={getCharArt(hint ?? 'kaze')} alt={scouted ? CHARACTERS[best].name : ''} />
+                  {!scouted && <b>?</b>}
+                </div>
                 <div>
                   <strong>{p.handle}</strong> ・ {p.age}歳<div>{prospect.tagHint}</div>
                 </div>
               </div>
               <div className="spread">
                 <b className="c-cyan">
-                  {scouted
-                    ? '基礎 OVR ' + fixed(computeBaseOvr(p))
-                    : '推定 OVR ' + prospect.estimatedOvrMin + ' – ' + prospect.estimatedOvrMax}
+                  {scouted ? (
+                    <>
+                      基礎 OVR <RatingBox value={computeBaseOvr(p)} />
+                    </>
+                  ) : (
+                    '推定 OVR ' + prospect.estimatedOvrMin + ' – ' + prospect.estimatedOvrMax
+                  )}
                 </b>
                 <span className="chip">
                   {hint ? CHARACTERS[hint].name : '得意キャラ不明'}
@@ -50,7 +81,9 @@ function Scouting({ state, dispatch }: CareerProps) {
                 <>
                   <Ratings player={p} />
                   <div className="c-row">
-                    <b className="gold">潜在能力 {p.potential}</b>
+                    <b className="gold">
+                      潜在能力 <RatingBox value={p.potential} />
+                    </b>
                     {growth[p.growthCurve]} ・ 年俸 {money(p.salary)}
                   </div>
                 </>
@@ -66,10 +99,10 @@ function Scouting({ state, dispatch }: CareerProps) {
                   </button>
                 ) : (
                   <button
-                    aria-label="調査する"
+                    aria-label="スカウト調査"
                     onClick={() => dispatch({ type: 'scout_prospect', prospectId: id })}
                   >
-                    調査する {state.freeScoutsLeft ? '無料' : '基本料 ' + money(prospect.scoutCost)}
+                    スカウト調査 {state.freeScoutsLeft ? '無料' : '基本料 ' + money(prospect.scoutCost)}
                   </button>
                 )}
               </div>
@@ -132,7 +165,7 @@ function Transfers(props: CareerProps) {
               return (
                 <div className="c-tile" key={p.id}>
                   <div className="inline">
-                    <Portrait id={id} />
+                    <img className="market-face" src={getCharArt(id)} alt="" />
                     <div>
                       <b>
                         {p.player.handle} ・ {p.player.age}歳
@@ -141,7 +174,8 @@ function Transfers(props: CareerProps) {
                     </div>
                   </div>
                   <div>
-                    OVR {fixed(computeBaseOvr(p.player))}　{CHARACTERS[id].name} M{p.player.mastery[id]}
+                    OVR <RatingBox value={computeBaseOvr(p.player)} />　{CHARACTERS[id].name} M
+                    {p.player.mastery[id]}
                   </div>
                   <b className="c-cyan">
                     今季　{p.seasonStats.goals} 得点 ・ {p.seasonStats.assists} アシスト ・ MVP{' '}
@@ -161,13 +195,18 @@ function Transfers(props: CareerProps) {
           選手市場 <small>{market.length}名</small>
         </h2>
         <div className="market-filters">
-          <select aria-label="所属で絞り込み" value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="all">すべての所属</option>
-            <option value="free">フリー選手</option>
-            <option value="1">Div.1</option>
-            <option value="2">Div.2</option>
-            <option value="overseas">海外</option>
-          </select>
+          <ChoiceBar
+            label="所属で絞り込み"
+            value={filter}
+            choose={setFilter}
+            choices={[
+              ['all', 'すべての所属'],
+              ['free', 'フリー選手'],
+              ['1', 'Div.1'],
+              ['2', 'Div.2'],
+              ['overseas', '海外'],
+            ]}
+          />
           <input
             type="search"
             value={query}
@@ -175,12 +214,17 @@ function Transfers(props: CareerProps) {
             aria-label="選手検索"
             onChange={(e) => setQuery(e.target.value)}
           />
-          <select aria-label="市場の並び順" value={sort} onChange={(e) => setSort(e.target.value)}>
-            <option value="ovr">基礎 OVR 順</option>
-            <option value="mastery">熟練度順</option>
-            <option value="age">年齢が若い順</option>
-            <option value="price">獲得費が安い順</option>
-          </select>
+          <ChoiceBar
+            label="市場の並び順"
+            value={sort}
+            choose={setSort}
+            choices={[
+              ['ovr', '基礎 OVR 順'],
+              ['mastery', '熟練度順'],
+              ['age', '年齢が若い順'],
+              ['price', '獲得費が安い順'],
+            ]}
+          />
         </div>
         <div className="table-wrap long-table">
           <table>
@@ -202,17 +246,21 @@ function Transfers(props: CareerProps) {
                 <tr key={p.id}>
                   <td>
                     <span className="inline">
-                      <Portrait id={best} size={32} />
+                      <img className="market-face" src={getCharArt(best)} alt="" loading="lazy" />
                       {p.player.handle}
                     </span>
                   </td>
                   <td>{clubName(p.clubId)}</td>
                   <td>{p.player.age}</td>
-                  <td>{fixed(ovr)}</td>
+                  <td>
+                    <RatingBox value={ovr} />
+                  </td>
                   <td>
                     {CHARACTERS[best].name} M{p.player.mastery[best]}
                   </td>
-                  <td>{p.player.potential}</td>
+                  <td>
+                    <RatingBox value={p.player.potential} />
+                  </td>
                   <td>{money(p.player.salary)}</td>
                   <td className="gold">{price == null ? '—' : money(price)}</td>
                   <td>
@@ -332,7 +380,7 @@ function Operations({ state, dispatch, career, club }: CareerProps) {
                 <div className="spread">
                   <b>{c.name}</b>
                   <span className="chip A">
-                    {specialty[c.specialty]} ・ {c.rating}
+                    {specialty[c.specialty]} <RatingBox value={c.rating} />
                   </span>
                 </div>
                 <div>

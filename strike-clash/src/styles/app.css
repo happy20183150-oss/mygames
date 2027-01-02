@@ -794,18 +794,6 @@ button.results:active:not(:disabled) {
 .coach h2 {
   margin: 0;
 }
-.coach .tactics {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 10px 22px;
-}
-.coach .pair {
-  grid-column: span 3;
-}
-.coach .tactics > p {
-  grid-column: span 2;
-  align-self: end;
-}
 .coach > p {
   margin-bottom: 0;
 }
@@ -1513,13 +1501,6 @@ tr:nth-child(even) {
   .dual {
     grid-template-columns: 1fr;
   }
-  .coach .tactics {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .coach .tactics > p {
-    grid-column: 1/-1;
-    margin: 0;
-  }
 }
 @media (max-width: 880px) {
   .navbar {
@@ -1689,9 +1670,6 @@ tr:nth-child(even) {
   .controls svg {
     width: 13px;
     height: 13px;
-  }
-  .coach .tactics {
-    display: block;
   }
   .lineup-title {
     font-size: 10px;
@@ -1918,4 +1896,135 @@ tr:nth-child(even) {
   main.shell:has(.spectator) {
     padding-bottom: 6px;
   }
+}
+
+/* Shared game plan controls, including the live coach drawer. */
+.tactics {
+  container-type: inline-size;
+}
+.tactic-deck,
+.tactic-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tactic-deck button {
+  justify-content: start;
+  padding: 12px 10px;
+  white-space: normal;
+  text-align: left;
+  background: linear-gradient(120deg, #20344f, #101a31);
+  border-radius: 4px;
+}
+.tactic-deck svg {
+  color: #70eaff;
+}
+.tactic-deck small {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #acc2e1;
+}
+.tactic-sliders {
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+.tactic-sliders .slider b {
+  color: var(--cyan);
+  background: #22d3ee14;
+  padding: 3px 6px;
+  min-width: 34px;
+  border-radius: 3px;
+  text-align: center;
+}
+.tactic-sliders input {
+  background: transparent;
+  height: 17px;
+  accent-color: var(--cyan);
+}
+@supports selector(input::-webkit-slider-thumb) {
+  .tactic-sliders input {
+    appearance: none;
+  }
+}
+.tactic-sliders input::-webkit-slider-runnable-track {
+  background: #324662;
+  height: 5px;
+  border-radius: 3px;
+}
+.tactic-sliders input::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 16px;
+  border: 1px solid #b4f4fe;
+  background: var(--cyan);
+  box-shadow: 0 0 9px #22d3ee73;
+  transform: skew(-12deg);
+  margin-top: -6px;
+}
+.ace-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 12px 0 16px;
+}
+.ace-bar > b {
+  color: #facc15;
+  font-size: 13px;
+  margin-right: 5px;
+}
+.ace-bar button {
+  gap: 4px;
+  min-height: 40px;
+  font-size: 12px;
+  flex: auto;
+  padding: 3px 7px;
+}
+.ace-bar i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+@container (max-width:510px) {
+  .tactic-deck {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ace-bar > b {
+    width: 100%;
+  }
+}
+@container (min-width:900px) {
+  .tactic-deck {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .tactic-sliders {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 20px;
+  }
+}
+.char-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 218px;
+  flex-direction: column-reverse;
+  align-items: start;
+  justify-content: center;
+  gap: 5px;
+  text-shadow: 0 1px 7px #060d1c;
+}
+.char-hero img {
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  top: 0;
+  width: 70%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  mask-image: linear-gradient(90deg, transparent, #000 42%);
+}
+.char-hero .portrait {
+  filter: drop-shadow(0 4px 6px #03061988);
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import { Crown, Play } from 'lucide-react';
+import { Crown, Play, Scale, ChevronsUp, Shield, Swords, Waypoints, Crosshair } from 'lucide-react';
 import type { SportEngineApi } from '../shared/api';
 import type {
   CharacterId,
@@ -141,60 +141,86 @@ const tacticsLabels = [
   ['peelPriority', '護衛優先度'],
   ['skillDiscipline', 'スキル温存度'],
 ] as const;
+const presets = {
+  balanced: [Scale, '攻守を切替'],
+  high_press: [ChevronsUp, '前線で強奪'],
+  counter_strike: [Shield, '奪って速攻'],
+  brawl_rush: [Swords, 'K.O.で突破'],
+  tiki_taka: [Waypoints, 'パスで崩す'],
+  protect_ace: [Crosshair, '護衛・集中'],
+} as const;
 export function TacticsEditor({
   tactics,
   handles,
+  characters,
   change,
 }: {
   tactics: TeamTactics;
   handles: string[];
+  characters?: CharacterId[];
   change: (v: TeamTactics) => void;
 }) {
   return (
     <div className="tactics">
-      <div className="pair">
-        <label>
-          戦術プリセット
-          <select
-            value={tactics.preset}
-            onChange={(e) => change({ ...TACTICAL_PRESETS[e.target.value as TacticalPresetId].tactics })}
-          >
-            {Object.entries(TACTICAL_PRESETS).map(([id, p]) => (
-              <option key={id} value={id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span className="inline">
-            <Crown size={14} />
-            エース指定
-          </span>
-          <select
-            value={tactics.aceSlotIndex ?? ''}
-            onChange={(e) =>
-              change({ ...tactics, aceSlotIndex: e.target.value === '' ? null : Number(e.target.value) })
-            }
-          >
-            <option value="">なし</option>
-            {handles.map((handle, i) => (
-              <option key={i} value={i}>
-                {i + 1} · {handle}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="tactic-deck" role="group" aria-label="戦術プリセット">
+        {(Object.keys(presets) as TacticalPresetId[]).map((id) => {
+          const [Icon, cue] = presets[id],
+            preset = TACTICAL_PRESETS[id];
+          return (
+            <button
+              key={id}
+              aria-pressed={tactics.preset === id}
+              onClick={() => change({ ...preset.tactics })}
+            >
+              <Icon size={19} />
+              <span>
+                {preset.label}
+                <small>{cue}</small>
+              </span>
+            </button>
+          );
+        })}
       </div>
       <p>{TACTICAL_PRESETS[tactics.preset].description}</p>
-      {tacticsLabels.map(([key, name]) => (
-        <Slider
-          key={key}
-          name={name}
-          value={tactics[key]}
-          onChange={(v) => change({ ...tactics, [key]: v })}
-        />
-      ))}
+      <div className="ace-bar" role="group" aria-label="エース指定">
+        <b>
+          <Crown size={16} /> エース指定
+        </b>
+        <button
+          aria-pressed={tactics.aceSlotIndex === null}
+          onClick={() => change({ ...tactics, aceSlotIndex: null })}
+        >
+          なし
+        </button>
+        {handles.map((handle, i) => {
+          const id = characters?.[i];
+          return (
+            <button
+              key={i}
+              aria-pressed={tactics.aceSlotIndex === i}
+              onClick={() => change({ ...tactics, aceSlotIndex: i })}
+            >
+              {id && (
+                <>
+                  <i style={{ background: CHARACTERS[id].primaryColor }} />
+                  <Portrait id={id} size={32} />
+                </>
+              )}
+              {handle}
+            </button>
+          );
+        })}
+      </div>
+      <div className="tactic-sliders">
+        {tacticsLabels.map(([key, name]) => (
+          <Slider
+            key={key}
+            name={name}
+            value={tactics[key]}
+            onChange={(v) => change({ ...tactics, [key]: v })}
+          />
+        ))}
+      </div>
     </div>
   );
 }

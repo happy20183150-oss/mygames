@@ -253,6 +253,7 @@ function TeamEditor({
         チーム戦術
       </h3>
       <TacticsEditor
+        characters={team.lineup.map((v) => v.characterId)}
         tactics={team.tactics}
         handles={team.lineup.map((v) => v.player.handle)}
         change={(v) =>

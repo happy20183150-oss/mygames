@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { CalendarDays, Crown, Medal, Trophy, Zap } from 'lucide-react';
 import type { CareerState, TournamentBracket } from '../shared/careerTypes';
 import { fixed, Portrait } from './common';
-import { Awards, MetaPatch, money, Standings, SubTabs, type CareerProps } from './careerCommon';
+import { computeBaseOvr } from '../shared/presets';
+import { RatingBox, Awards, MetaPatch, money, Standings, SubTabs, type CareerProps } from './careerCommon';
 
 function Domestic({ state }: { state: CareerState }) {
   const fixtures = state.fixtures.filter(
@@ -80,7 +81,13 @@ function Bracket({
   const champion = bracket?.championClubId && state.clubs[bracket.championClubId];
   return (
     <section className="panel">
-      <div className="spread">
+      <div
+        className="spread cup-banner"
+        style={{
+          backgroundImage:
+            "linear-gradient(90deg,#091327 8%,#09132755 47%,#09132700 60%,#091327ee 93%),url('./art/hub-trophy.png')",
+        }}
+      >
         <h2>
           <Trophy />
           {bracket?.title ?? (worlds ? '世界大会 Worlds' : 'Masters Cup')}
@@ -168,6 +175,7 @@ function Leaderboard({ state }: { state: CareerState }) {
     .map((p) => ({
       id: p.id,
       handle: p.player.handle,
+      ovr: computeBaseOvr(p.player),
       team: p.retiredSeason !== null ? '引退' : p.clubId ? state.clubs[p.clubId].name : 'フリー',
       mine: p.clubId === state.userClubId,
       alumni: p.originClubId === state.userClubId && p.clubId !== state.userClubId,
@@ -179,6 +187,7 @@ function Leaderboard({ state }: { state: CareerState }) {
         rows.push({
           id: p.playerId,
           handle: p.handle,
+          ovr: p.peakOvr,
           team: p.lastClubName + '（引退）',
           mine: false,
           alumni: p.wasUserPlayer,
@@ -211,6 +220,7 @@ function Leaderboard({ state }: { state: CareerState }) {
               <th>#</th>
               <th>選手</th>
               <th>クラブ</th>
+              <th title="現役選手は基礎OVR、殿堂入り選手は最高OVR">OVR</th>
               <th>試合</th>
               {columns.map(([key, label]) => (
                 <th key={key} aria-sort={sort === key ? (ascending ? 'ascending' : 'descending') : 'none'}>
@@ -240,6 +250,9 @@ function Leaderboard({ state }: { state: CareerState }) {
                   ) : null}
                 </td>
                 <td>{p.team}</td>
+                <td>
+                  <RatingBox value={p.ovr} />
+                </td>
                 <td>{p.stats.matches}</td>
                 {columns.map(([key]) => (
                   <td key={key} className={sort === key ? 'c-cyan' : ''}>
@@ -301,7 +314,7 @@ function Records({ state }: { state: CareerState }) {
                 </div>
               </div>
               <div>
-                最高 OVR {fixed(h.peakOvr)} ・ M{h.peakMastery} ・ 優勝 {h.titlesWon}回
+                最高 OVR <RatingBox value={h.peakOvr} /> ・ M{h.peakMastery} ・ 優勝 {h.titlesWon}回
               </div>
               <span>
                 {h.careerStats.goals} 得点 ・ {h.careerStats.assists} アシスト ・ MVP {h.careerStats.mvpCount}
