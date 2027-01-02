@@ -12,22 +12,28 @@ const lines = [[0, 0, 0], [1, 1, 1], [-1, -1, -1], [1, 0, -1], [-1, 0, 1]];
 const patterns: Record<Bonus, Pattern> = { big: ['seven','seven','seven'], reg: ['seven','seven','bar'] };
 const awards = { grape: 8, replay: 0, bell: 14, pierrot: 10 };
 
-// BIG, REG and estimated grape denominators for S I'm Juggler EX.
-const odds = [[273.1,439.8,6.05], [269.7,399.6,6.05], [269.7,331,6.05],
-  [259,315.1,6.05], [259,255,6.05], [255,255,5.79]];
+// [BIG, REG, grape, singleCherry (bonus-guaranteed)] denominators for S I'm Juggler EX.
+const odds = [
+  [273.1, 439.8, 6.05, 2800],
+  [269.7, 399.6, 6.05, 2400],
+  [269.7, 331.0, 6.05, 2000],
+  [259.0, 315.1, 6.05, 1700],
+  [259.0, 255.0, 6.05, 1450],
+  [255.0, 255.0, 5.79, 1350]
+] as const;
 
-function draw(level: Setting, pending: boolean): JugglerFlag {
-  const [bb, rb, grape] = odds[level - 1];
+export function drawJugglerFlag(level: Setting, pending: boolean, roll = Math.random()): JugglerFlag {
+  const [bb, rb, grape, singleDenom] = odds[level - 1];
   const big = 1 / bb, reg = 1 / rb;
-  // Partition bonus probability between solo and linked flags without adding
-  // any extra bonus draws. Single cherries are rarer and more likely to overlap.
-  const single = 1 / 700, double = 1 / 35;
-  const overlap = single * 0.35 + double * 0.06;
+  // Partition total bonus probability cleanly without adding extra bonuses:
+  // single cherry = 100% bonus-guaranteed (ペカ濃厚) during normal play;
+  // double/linked cherry = exact 5% bonus overlap.
+  const single = 1 / singleDenom, double = 1 / 35;
+  const overlap = single * 1.0 + double * 0.05;
   const solo = 1 - overlap / (big + reg);
-  let roll = Math.random();
   if ((roll -= big * solo) < 0) return pending ? 'miss' : 'big_solo';
   if ((roll -= reg * solo) < 0) return pending ? 'miss' : 'reg_solo';
-  for (const [kind, probability, rate] of [['single', single, 0.35], ['double', double, 0.06]] as const) {
+  for (const [kind, probability, rate] of [['single', single, 1.0], ['double', double, 0.05]] as const) {
     if (roll < probability) {
       if (pending || roll >= probability * rate) return `cherry_${kind}`;
       return roll < probability * rate * big / (big + reg) ? `big_cherry_${kind}` : `reg_cherry_${kind}`;
@@ -39,6 +45,10 @@ function draw(level: Setting, pending: boolean): JugglerFlag {
   if ((roll -= 1 / 1024) < 0) return 'bell';
   if ((roll -= 1 / 1024) < 0) return 'pierrot';
   return 'miss';
+}
+
+function draw(level: Setting, pending: boolean): JugglerFlag {
+  return drawJugglerFlag(level, pending);
 }
 
 export function createInitialJuggler(spec: JugglerMachineSpec): Machine {
@@ -156,12 +166,21 @@ function selectSlip(j: Machine, flag: JugglerFlag, reel: Reel, base: number) {
     const aim = align ? (matches(stops, bonus, bases) ? 200 : 100) : 0;
     const small = pull ? (target && matches(stops, target, bases) ? 40 : 20) : 0;
     // A linked cherry pulls an adjacent cherry into the same payline.
+    // A single cherry avoids extra cherries and prefers center/diagonal 7/BAR reach-me stops.
     // Respect four-stop slip even when no matching symbol is reachable.
     const linked = role === 'cherry' && reel !== 0 && [-1, 1].some(row =>
       (stops[0] === null || at(0, stops[0], row) === 'cherry') &&
       (at(reel, candidate, row) === 'cherry' || at(reel, candidate, reel === 1 ? 0 : -row) === 'cherry'));
-    const extraCherry = role === 'cherry' && reel !== 0 && [-1,0,1].some(row => at(reel,candidate,row) === 'cherry');
-    const pairScore = flag.endsWith('double') ? (linked ? 15 : 0) : (extraCherry ? -15 : 0);
+    const extraCherry = role === 'cherry' && reel !== 0 && [-1, 0, 1].some(row => at(reel, candidate, row) === 'cherry');
+    const isBonusSym = (sym: JugglerSymbol) => sym === 'seven' || sym === 'bar';
+    const bonusCenterOrDiag = role === 'cherry' && reel !== 0 && (
+      reel === 1
+        ? isBonusSym(at(1, candidate, 0))
+        : [-1, 1].some(row => (stops[0] === null || at(0, stops[0], row) === 'cherry') && isBonusSym(at(2, candidate, -row)))
+    );
+    const pairScore = flag.endsWith('double')
+      ? (linked ? 30 : extraCherry ? 15 : (flag === 'cherry_double' && bonusCenterOrDiag ? -8 : 0))
+      : (extraCherry ? -40 : (bonusCenterOrDiag ? 18 : 0));
     const rank = pairScore + aim + small - (kick ? 10 : 0) - (cherry && role !== 'cherry' ? 5 : 0) - (wrongBonus ? 1 : 0);
     if (rank > score) { score = rank; best = slip; }
   }
@@ -176,7 +195,7 @@ function settle(j: Machine, flag: JugglerFlag, events: GameEvent[]) {
   j.isReplayBet = false;
   let medals = 0;
   if (j.activeBonus) {
-    medals = j.betMedals === 3 ? 15 : 14;
+    medals = 14;
   } else if (hit) {
     j.activeBonus = hit;
     j.pendingBonus = null;
@@ -241,10 +260,13 @@ export class JugglerEngine {
     }
   }
 
-  bet(j: Machine, medals: 1 | 3, events: GameEvent[]) {
-    if (j.phase !== 'idle' || j.isReplayBet || j.betMedals || (medals !== 1 && medals !== 3) || j.credit < medals) return;
-    j.credit -= medals;
-    j.betMedals = medals;
+  bet(j: Machine, medals: 1 | 2 | 3, events: GameEvent[]) {
+    if (j.phase !== 'idle' || j.isReplayBet || j.betMedals) return;
+    if (medals !== 1 && medals !== 3 && !(medals === 2 && j.activeBonus)) return;
+    const cost = j.activeBonus && medals === 3 ? 2 : medals;
+    if (j.credit < cost) return;
+    j.credit -= cost;
+    j.betMedals = cost;
     sound(j, events, 'juggler_bet');
     lamps(j);
   }

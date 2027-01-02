@@ -33,11 +33,11 @@ const PREVENT_DEFAULT_CODES = new Set([
 ]);
 
 const LOADING_TIPS: readonly string[] = [
-  '設定の「キー配置」タブから、キーボードだけでなく左右クリック・近接攻撃・ジャグラー操作まで自由に変更できます。',
+  '設定の「キー配置」タブから、キーボードだけでなく左右クリック・武器ホイール・銃の出し入れまで自由に変更できます。',
+  '警察の前で銃を出したままにすると即座に手配されます。[N] または武器ホイール（[B]長押し）で素手に切り替えて歩きましょう。',
+  'カジノのメダル入りドル箱はそのまま換金不可。店内のメダル計数機でレシートを発行し、景品交換所で金景品に変えて街の質屋へ！',
   'ガラスを撃つ・車で突入すると即侵入できますが警報リスク大。裏口ピッキングなら無音で潜入可能です。',
-  'カジノ内のジャグラーで得たメダルは、景品交換所で金景品にして街の交換所へ持っていく三点方式で換金できます。',
   '深夜0時になると自宅に襲撃隊が来ます。現金は金庫へ預け、バリケードとタレットで備えましょう。',
-  'おうちのガレージを拡張リフォームすると、街で盗んだ車やバイクを並べて保管できます。',
   '重く感じる場合は設定の「グラフィック品質」を「高画質」または「標準」に切り替えてください。'
 ];
 
@@ -114,6 +114,7 @@ function nextFrames(count = 2): Promise<void> {
 
 function clearHeldInputs(): void {
   heldKeys.clear();
+  hud?.setWeaponWheelOpen?.(false);
   pendingLookDeltaYaw = 0;
   pendingLookDeltaPitch = 0;
   pendingInteractPressed = false;
@@ -313,6 +314,7 @@ function buildInput(dt: number, phase: GamePhase): InputState {
   if (heldKeys.has('ArrowUp')) lookDeltaPitch += ARROW_PITCH_SPEED * arrowScale * dt;
   if (heldKeys.has('ArrowDown')) lookDeltaPitch -= ARROW_PITCH_SPEED * arrowScale * dt;
 
+  const wheelOpen = Boolean(hud?.isWeaponWheelOpen?.());
   const forward = (isActionHeld('moveForward', kb) ? 1 : 0) - (isActionHeld('moveBack', kb) ? 1 : 0);
   const right = (isActionHeld('moveRight', kb) ? 1 : 0) - (isActionHeld('moveLeft', kb) ? 1 : 0);
   const input: InputState = {
@@ -331,18 +333,18 @@ function buildInput(dt: number, phase: GamePhase): InputState {
     suppressorTogglePressed: pendingSuppressorTogglePressed,
     smokePressed: pendingSmokePressed,
     medkitPressed: pendingMedkitPressed,
-    meleePunchPressed: pendingMeleePunchPressed,
-    meleeKickPressed: pendingMeleeKickPressed,
+    meleePunchPressed: wheelOpen ? false : pendingMeleePunchPressed,
+    meleeKickPressed: wheelOpen ? false : pendingMeleeKickPressed,
     jugglerInsertHeld: false,
     jugglerInsertPressed: false,
-    fireHeld: isActionHeld('fire', kb),
-    firePressed: pendingFirePressed,
-    aimHeld: isActionHeld('aim', kb),
-    reloadPressed: pendingReloadPressed,
-    firstPersonTogglePressed: pendingFirstPersonTogglePressed,
-    weaponSlotPressed: pendingWeaponSlotPressed,
-    lookDeltaYaw,
-    lookDeltaPitch
+    fireHeld: wheelOpen ? false : isActionHeld('fire', kb),
+    firePressed: wheelOpen ? false : pendingFirePressed,
+    aimHeld: wheelOpen ? false : isActionHeld('aim', kb),
+    reloadPressed: wheelOpen ? false : pendingReloadPressed,
+    firstPersonTogglePressed: wheelOpen ? false : pendingFirstPersonTogglePressed,
+    weaponSlotPressed: wheelOpen ? null : pendingWeaponSlotPressed,
+    lookDeltaYaw: wheelOpen ? 0 : lookDeltaYaw,
+    lookDeltaPitch: wheelOpen ? 0 : lookDeltaPitch
   };
 
   consumePendingPresses();
@@ -430,6 +432,10 @@ const callbacks: HudCallbacks = {
   onEquipWeapon: (id) => {
     sound.unlock();
     sim.equipWeapon(id);
+  },
+  onToggleHolster: () => {
+    sound.unlock();
+    sim.toggleHolster();
   },
   onToggleSuppressor: () => {
     sound.unlock();
@@ -533,6 +539,10 @@ const callbacks: HudCallbacks = {
     sound.unlock();
     sim.jugglerPickupDolubako(machineId);
   },
+  onJugglerPourDolubakoToTray: (dolubakoId) => {
+    sound.unlock();
+    sim.jugglerPourDolubakoToTray(dolubakoId);
+  },
   onJugglerCollectTray: (machineId) => {
     sound.unlock();
     sim.jugglerCollectTray(machineId);
@@ -582,6 +592,14 @@ const callbacks: HudCallbacks = {
     clearHeldInputs();
     sim.closeExchange();
     returnToPlayLock();
+  },
+  onCountDolubakoToReceipt: (dolubakoId) => {
+    sound.unlock();
+    sim.countDolubakoToReceipt(dolubakoId);
+  },
+  onExchangeReceiptsForPrizes: () => {
+    sound.unlock();
+    sim.exchangeReceiptsForPrizes();
   },
   onExchangeMedalsForPrizes: (denom) => {
     sound.unlock();
@@ -697,7 +715,17 @@ const callbacks: HudCallbacks = {
   }
 };
 
+function canOpenWeaponWheel(): boolean {
+  if (sim.getPhase() !== 'playing') return false;
+  const snap = sim.getSnapshot();
+  return !snap.player.inVehicleId && snap.currentMap !== 'casino';
+}
+
 function handlePlayingActionPress(code: string, kb: KeybindMap): void {
+  if (matchesBind(code, 'holster', kb)) {
+    callbacks.onToggleHolster();
+    return;
+  }
   if (matchesBind(code, 'fire', kb)) pendingFirePressed = true;
   if (matchesBind(code, 'meleePunch', kb)) pendingMeleePunchPressed = true;
   if (matchesBind(code, 'meleeKick', kb)) pendingMeleeKickPressed = true;
@@ -829,6 +857,11 @@ function onKeyDown(e: KeyboardEvent): void {
   }
 
   if (!e.repeat && (e.code === 'Escape' || (e.code === 'KeyP' && isFallbackFree('KeyP', kb)))) {
+    if (e.code === 'Escape' && hud.isWeaponWheelOpen?.()) {
+      e.preventDefault();
+      hud.setWeaponWheelOpen?.(false);
+      return;
+    }
     // Standing up from casino uses the dedicated casinoLeave key, never Escape.
     if (phase === 'casino') {
       return;
@@ -899,6 +932,18 @@ function onKeyDown(e: KeyboardEvent): void {
 
   if (phase !== 'playing') return;
 
+  if (!e.repeat && matchesBind(e.code, 'weaponWheel', kb) && canOpenWeaponWheel()) {
+    e.preventDefault();
+    hud.setWeaponWheelOpen?.(true);
+    heldKeys.add(e.code);
+    return;
+  }
+
+  if (hud.isWeaponWheelOpen?.()) {
+    e.preventDefault();
+    return;
+  }
+
   if (!e.repeat) {
     handlePlayingActionPress(e.code, kb);
   }
@@ -908,11 +953,19 @@ function onKeyDown(e: KeyboardEvent): void {
 
 function onKeyUp(e: KeyboardEvent): void {
   heldKeys.delete(e.code);
+  const kb = sim.getSettings().keybinds;
+  if (hud.isWeaponWheelOpen?.() && matchesBind(e.code, 'weaponWheel', kb)) {
+    hud.confirmWeaponWheel?.();
+  }
 }
 
 function onMouseMove(e: MouseEvent): void {
   if (isLoading || sim.getPhase() !== 'playing') return;
   if (document.pointerLockElement !== viewport) return;
+  if (hud.isWeaponWheelOpen?.()) {
+    hud.moveWeaponWheel?.(e.movementX, e.movementY);
+    return;
+  }
   const settings = sim.getSettings();
   const aiming = isActionHeld('aim', settings.keybinds);
   const sens = (aiming ? BASE_AIM_MOUSE_SENSITIVITY : BASE_MOUSE_SENSITIVITY) * settings.mouseSensitivity;
@@ -966,6 +1019,21 @@ function onMouseDown(e: MouseEvent): void {
     return;
   }
 
+  if (hud.isWeaponWheelOpen?.()) {
+    if (e.button === 0) {
+      e.preventDefault();
+      hud.confirmWeaponWheel?.();
+    }
+    return;
+  }
+
+  if (matchesBind(code, 'weaponWheel', kb) && canOpenWeaponWheel()) {
+    e.preventDefault();
+    hud.setWeaponWheelOpen?.(true);
+    heldKeys.add(code);
+    return;
+  }
+
   if (e.button === 0 && sim.getSnapshot().currentMap === 'casino' && renderer.pickCasinoObject) {
     const hit = renderer.pickCasinoObject(0, 0);
     if (hit?.kind === 'dolubako') {
@@ -982,7 +1050,12 @@ function onMouseDown(e: MouseEvent): void {
 }
 
 function onMouseUp(e: MouseEvent): void {
-  heldKeys.delete(`Mouse${e.button}`);
+  const code = `Mouse${e.button}`;
+  heldKeys.delete(code);
+  const kb = sim.getSettings().keybinds;
+  if (hud.isWeaponWheelOpen?.() && matchesBind(code, 'weaponWheel', kb)) {
+    hud.confirmWeaponWheel?.();
+  }
 }
 
 function onContextMenu(e: MouseEvent): void {

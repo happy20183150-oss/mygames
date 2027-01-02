@@ -6,6 +6,7 @@ import { distance, elevated, forward, hasLineOfSight, moveCircleSubstepped, offs
 import { applyTuning, driveVehicle, findSafeExitPosition, makeVehicle, resolveCircleVehicles, resolveVehicleCollisions, vehicleSpecs } from '../src/engine/vehiclePhysics';
 import { eye, updateCamera } from '../src/engine/cameraRig';
 import { createGameSimulation, createInitialWorld, GameSimulation } from '../src/simulation/gameSimulation';
+import { drawJugglerFlag } from '../src/simulation/jugglerEngine';
 import { evaluatePokerHand, shuffledDeck } from '../src/simulation/pokerEngine';
 import { bankerDraws, dealBaccarat, finishBaccarat, newBaccarat } from '../src/simulation/baccaratEngine';
 import { readSave, updateRank } from '../src/simulation/heistSystems';
@@ -313,6 +314,7 @@ describe('storefront glass', () => {
     run(g, 0.8, { forward: 1 });
     expect(p.pos.z).toBeCloseTo(62.64);
     expect(p.wantedLevel).toBe(0);
+    g.equipWeapon('pistol');
     const events = frame(g, { firePressed: true });
     expect(events).toContainEqual(expect.objectContaining({ type: 'gunshot', suppressed: true }));
     expect(events).toContainEqual(expect.objectContaining({ type: 'glass_shatter', glassId, heavy: true,
@@ -460,6 +462,7 @@ describe('silent rear entrances', () => {
       getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value)
     });
     const { p, g } = scenario(pos(-94, 65));
+    g.equipWeapon('pistol');
     frame(g, { firePressed: true });
     p.pos = pos(-102, 42.5);
     p.yaw = Math.PI;
@@ -561,8 +564,52 @@ describe('vehicles', () => {
 });
 
 describe('witnesses and weapons', () => {
+  it('starts holstered, blocks ADS, firing and reloads, and keeps both melee attacks available', () => {
+    const { g, p } = scenario(pos(0,0), 0, false, 'home');
+    expect(p).toMatchObject({ equippedWeapon: 'none', ownedWeapons: ['pistol'] });
+    p.weaponState.magAmmo = 7;
+    const events = frame(g, { aimHeld: true, firstPersonTogglePressed: true, firePressed: true,
+      reloadPressed: true, meleePunchPressed: true });
+    expect(events.some(e => e.type === 'gunshot')).toBe(false);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'melee_swing', kind: 'punch' }));
+    expect(p).toMatchObject({ isAiming: false, isFirstPersonAds: false, weaponState: { magAmmo: 7, reloading: false } });
+    run(g, 0.5);
+    expect(frame(g, { meleeKickPressed: true })).toContainEqual(expect.objectContaining({ type: 'melee_swing', kind: 'kick' }));
+    g.toggleHolster();
+    expect(p.equippedWeapon).toBe('pistol');
+    expect(frame(g, { firePressed: true })).toContainEqual(expect.objectContaining({ type: 'gunshot', weapon: 'pistol' }));
+    expect(p.weaponState.magAmmo).toBe(6);
+  });
+
+  it('holsters on demand, restores the last drawn gun after loading and falls back to the first owned gun', () => {
+    mockStorage();
+    const { g, p } = scenario(pos(0,0), 0, false, 'home');
+    p.ownedWeapons.push('rifle', 'smg');
+    g.equipWeapon('rifle');
+    frame(g, { firstPersonTogglePressed: true, firePressed: true });
+    frame(g, { reloadPressed: true });
+    expect(p.weaponState.reloading).toBe(true);
+    g.equipWeapon('none');
+    expect(p).toMatchObject({ equippedWeapon: 'none', isAiming: false, isFirstPersonAds: false,
+      weaponState: { reloading: false, reloadProgress: 0, magAmmo: 29 } });
+    g.manualSave();
+    const loaded = new GameSimulation();
+    loaded.continueGame();
+    expect(loaded.getSnapshot().player.equippedWeapon).toBe('none');
+    loaded.toggleHolster();
+    expect(loaded.getSnapshot().player).toMatchObject({ equippedWeapon: 'rifle', weaponState: { magAmmo: 29 } });
+    g.toggleHolster();
+    expect(p.equippedWeapon).toBe('rifle');
+    g.toggleHolster();
+    expect(p.equippedWeapon).toBe('none');
+    p.ownedWeapons = ['shotgun', 'smg'];
+    g.toggleHolster();
+    expect(p.equippedWeapon).toBe('smg');
+  });
+
   it('raises hands while covered, then calls the alarm when the player turns away', () => {
     const { s, p, g } = scenario(pos(-98, 52.5), -Math.PI / 2);
+    g.equipWeapon('pistol');
     frame(g, { maskTogglePressed: true, aimHeld: true });
     expect(p.isMasked && p.isCriminal).toBe(true);
     run(g, 6, { aimHeld: true });
@@ -594,6 +641,7 @@ describe('witnesses and weapons', () => {
     const cam = s.cameras[0];
     p.yaw = yawTo(p.pos, cam.pos);
     p.pitch = Math.atan2(cam.pos.y - eye(p).y, distance(p.pos, cam.pos));
+    g.equipWeapon('pistol');
     run(g, 0.5, { aimHeld: true });
     const events = frame(g, { aimHeld: true, firePressed: true });
     expect(events.some(e => e.type === 'gunshot')).toBe(true);
@@ -828,6 +876,7 @@ describe('police patrols and pursuits', () => {
     const events = frame(g, { maskTogglePressed: true });
     expect(p.wantedLevel).toBe(1);
     expect(events.some(e => e.type === 'gunshot' && !e.fromPlayer)).toBe(true);
+    g.equipWeapon('pistol');
     run(g, 1.6, { fireHeld: true });
     expect(p.wantedLevel).toBe(4);
     expect(s.vehicles.filter(v => v.sirenOn)).toHaveLength(6);
@@ -844,6 +893,7 @@ describe('police patrols and pursuits', () => {
     const { g, p, s } = scenario(pos(-100, 48), 0, true);
     const cop = s.npcs.find(n => n.id === 'cop_foot_store')!;
     s.npcs = [cop];
+    g.equipWeapon('pistol');
     frame(g, { firePressed: true });
     expect(p.wantedLevel).toBe(1);
     cop.alive = false;
@@ -884,6 +934,50 @@ describe('police patrols and pursuits', () => {
       totalTimeSec: 12, timeRemainingSec: 12 });
     return setup;
   }
+  it.each([false, true])('immediately flags an unmasked civilian carrying a gun through glass, bribe immunity %s', bribed => {
+    const { g, p, s } = bribed ? caught() : scenario(pos(-20,-34.5), 0, true);
+    if (bribed) g.resolveCaught('bribe');
+    const cop = s.npcs.find(n => n.id === 'cop_foot_store')!;
+    s.npcs = [cop];
+    Object.assign(p, { pos: pos(-20,-34.5), isMasked: false, isCriminal: false, lootBag: [], lootValue: 0, lootWeight: 0 });
+    cop.pos = pos(-28,-22);
+    cop.yaw = yawTo(cop.pos,p.pos);
+    expect(raycastAABB(elevated(cop.pos,1.5), forward(cop.yaw), distance(p.pos,cop.pos), boxes, closed)?.tag).toBe('glass');
+    frame(g);
+    expect(p).toMatchObject({ wantedLevel: 0, isCriminal: false });
+    const hp = p.hp;
+    // The foot patrol turns back toward its route after observation.
+    cop.yaw = yawTo(cop.pos,p.pos);
+    g.toggleHolster();
+    const events = frame(g);
+    expect(events).toContainEqual({ type: 'wanted_changed', previous: 0, level: 1 });
+    expect(p).toMatchObject({ wantedLevel: 1, isCriminal: true, isMasked: false, hasLineOfSight: true, hp });
+    expect(s.brokenGlassIds).toEqual([]);
+  });
+
+  it('raises one star for a visible gun alone before the player aims or fires', () => {
+    const { g, p, s } = scenario(pos(0,20), 0, true);
+    const cop = s.npcs.find(n => n.id === 'cop_foot_store')!;
+    s.npcs = [cop];
+    cop.pos = pos(0,28);
+    cop.yaw = yawTo(cop.pos,p.pos);
+    expect(p).toMatchObject({ isMasked: false, isCriminal: false, wantedLevel: 0 });
+    g.equipWeapon('pistol');
+    expect(frame(g)).toContainEqual({ type: 'wanted_changed', previous: 0, level: 1 });
+    expect(p).toMatchObject({ isAiming: false, isCriminal: true, wantedLevel: 1 });
+  });
+
+  it('does not treat a gun inside a vehicle as open carry', () => {
+    const { g, p, s } = scenario(pos(-178,20), 0, true);
+    const cop = s.npcs.find(n => n.id === 'cop_foot_store')!;
+    s.npcs = [cop];
+    cop.pos = pos(-173,20);
+    cop.yaw = yawTo(cop.pos, s.vehicles[0].pos);
+    g.equipWeapon('pistol');
+    frame(g, { vehicleTogglePressed: true });
+    expect(p).toMatchObject({ inVehicleId: s.vehicles[0].id, hasLineOfSight: true, wantedLevel: 0, isCriminal: false });
+  });
+
   it('charges an affordable bribe and prevents immediate re-arrest', () => {
     const { g, p, s } = caught();
     const cost = s.caughtOffer!.bribeCost;
@@ -967,6 +1061,7 @@ describe('camera and simulation boundary', () => {
     const { g, p, s } = scenario(pos(-178, 20));
     p.ownedWeapons.push('smg');
     const start = g.getCameraState();
+    g.equipWeapon('pistol');
     run(g, 0.6, { aimHeld: true });
     const aimed = g.getCameraState();
     expect(aimed.fov).toBeLessThan(start.fov);
@@ -1009,6 +1104,7 @@ describe('camera and simulation boundary', () => {
     });
     const game = createGameSimulation();
     game.startNewGame();
+    game.equipWeapon('pistol');
     game.step(0.05, { ...idle, firePressed: true, forward: 1 });
     game.togglePause();
     const resumed = createGameSimulation();
@@ -1090,6 +1186,7 @@ describe('stealth and surveillance', () => {
     s.cameras = [];
     const [a, b] = s.npcs.filter(n => n.buildingId === 'bank');
     p.yaw = yawTo(p.pos, a.pos);
+    g.equipWeapon('pistol');
     frame(g, { maskTogglePressed: true, aimHeld: true });
     expect(a.suppressedRemaining).toBe(6.5);
     expect(b.animState).toBe('alarm_call');
@@ -1148,6 +1245,7 @@ describe('stealth and surveillance', () => {
       officer.yaw = -Math.PI / 2;
       p.ownedTools.push('suppressor');
       p.suppressorAttached = !suppressed;
+      g.equipWeapon('pistol');
       const events = frame(g, { firePressed: true, suppressorTogglePressed: true });
       expect(events).toContainEqual(expect.objectContaining({ type: 'gunshot', fromPlayer: true, suppressed }));
       expect(p.wantedLevel).toBe(level);
@@ -1356,6 +1454,7 @@ describe('career and preferences', () => {
     g.startNewGame();
     g.updateSettings({ mouseSensitivity: -5, masterVolume: 4, fov: 10 });
     expect(g.getSettings()).toMatchObject({ mouseSensitivity: 0.2, masterVolume: 1, fov: 55 });
+    g.equipWeapon('pistol');
     frame(g, { firePressed: true });
     expect(g.getCameraState().shake).toBeGreaterThan(0);
     g.updateSettings({ mouseSensitivity: 99, masterVolume: -9, fov: 100, cameraShake: false, reduceMotion: true });
@@ -1372,6 +1471,7 @@ describe('career and preferences', () => {
     const another = new GameSimulation();
     another.continueGame();
     expect(another.getSettings()).toEqual(settings);
+    another.equipWeapon('pistol');
     frame(another, { firePressed: true });
     expect(another.getCameraState().shake).toBe(0);
     another.resetSave();
@@ -1452,6 +1552,7 @@ describe('police lethality, reinforcements and suppressed stealth fixes', () => 
     p.suppressorAttached = true;
     p.isMasked = true;
     p.yaw = yawTo(p.pos, clerk.pos);
+    g.equipWeapon('pistol');
     run(g, 0.5, { aimHeld: true });
     const events = frame(g, { aimHeld: true, firePressed: true });
     expect(events).toContainEqual(expect.objectContaining({ type: 'gunshot', fromPlayer: true, suppressed: true }));
@@ -1471,6 +1572,7 @@ describe('police lethality, reinforcements and suppressed stealth fixes', () => 
     p.suppressorAttached = true;
     p.yaw = yawTo(p.pos, cam.pos);
     p.pitch = Math.atan2(cam.pos.y - eye(p).y, distance(p.pos, cam.pos));
+    g.equipWeapon('pistol');
     run(g, 0.5, { aimHeld: true });
     const events = frame(g, { aimHeld: true, firePressed: true });
     expect(events).toContainEqual(expect.objectContaining({ type: 'gunshot', fromPlayer: true, suppressed: true }));
@@ -1629,7 +1731,7 @@ describe('v4 inventory, cash and persistence', () => {
     run(g, 0.25);
     expect(s.phase).toBe('looting');
     expect(s.cameras[0].currentYaw).not.toBe(yaw);
-    expect(s.time.hour).toBeGreaterThan(8.01);
+    expect(s.time.hour).toBeCloseTo(8 + 0.3 / 60, 8);
     expect(p.hp).toBe(79);
     expect(cop.pos.z).toBeLessThan(59);
     run(g, 0.5);
@@ -1698,7 +1800,7 @@ describe('Golden Palm Casino', () => {
       const before = j.dataLamp.prevDay1Peka;
       expect(before).toBeGreaterThan(0);
       Object.assign(j.dataLamp, { totalGames: 70, bbCount: 2, rbCount: 1, pekaCount: 3 });
-      s.time.hour = 23.999;
+      s.time.hour = 24 - 0.05 / 60;
       const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
       frame(g);
       expect(random).toHaveBeenCalledTimes(9);
@@ -1723,8 +1825,8 @@ describe('Golden Palm Casino', () => {
       const m = s.casino.jugglerMachines.find(j => j.id === spec.id)!;
       expect(s.casino.activeJugglerId).toBe(spec.id);
       expect(p.activeJugglerId).toBe(spec.id);
-      expect(s.camera).toMatchObject({ pos: pos(spec.pos.x + 2.05, spec.pos.z - 0.56,1.56),
-        lookAt: pos(spec.pos.x + 0.05,spec.pos.z + 0.02,1.52), fov: 54, isFirstPerson: false });
+      expect(s.camera).toMatchObject({ pos: pos(spec.pos.x + 2.52, spec.pos.z - 0.64,1.46),
+        lookAt: pos(spec.pos.x + 0.20,spec.pos.z + 0.02,1.24), fov: 58, isFirstPerson: false });
       p.cash = 1000;
       g.jugglerCashIn(1000);
       expect(p.cash).toBe(0);
@@ -1834,12 +1936,15 @@ describe('Golden Palm Casino', () => {
     it.each(['single','double'] as const)('lands a %s corner cherry and drains one medal per tick', kind => {
       const random = vi.spyOn(Math,'random').mockReturnValue(0);
       const { g,j,stop,p } = machine();
-      random.mockReturnValue(kind === 'single' ? 0.0047 : 0.02);
+      // Single cherry is 100% bonus-guaranteed (ペカ濃厚) during normal play;
+      // 0.02 lands inside the 95% non-bonus double cherry slice.
+      random.mockReturnValue(kind === 'single' ? 0.00425 : 0.02);
       j.credit = 50;
       g.jugglerBet(1);
       g.jugglerLever();
       stop([6,17,3]);
       expect(j.lastCherryKind).toBe(kind);
+      expect(j.gogoLit).toBe(kind === 'single');
       const [left,center,right] = j.reelStoppedIndex as number[];
       expect([left-1,left+1].some(i => JUGGLER_REELS.left[i] === 'cherry')).toBe(true);
       expect([center-1,center,center+1].includes(18) || [right-1,right,right+1].includes(4)).toBe(kind === 'double');
@@ -1852,7 +1957,7 @@ describe('Golden Palm Casino', () => {
       expect(p.cash).toBe(10000);
     });
 
-    it.each([['grape',0.1,[1,0,2],8],['bell',0.3364,[3,4,5],14],['pierrot',0.3374,[2,3,0],10]] as const)(
+    it.each([['grape',0.1,[1,0,2],8],['bell',0.3358,[3,4,5],14],['pierrot',0.3368,[2,3,0],10]] as const)(
       'pays the %s role on aligned reels', (_role,roll,bases,amount) => {
         const random = vi.spyOn(Math,'random').mockReturnValue(0);
         const { g,j,stop } = machine();
@@ -1864,6 +1969,28 @@ describe('Golden Palm Casino', () => {
         expect(j.payoutDisplay).toBe(amount);
         run(g,1.25);
         expect(j.credit).toBe(amount);
+      });
+
+    it.each([['big',3], ['big',2], ['reg',3], ['reg',2]] as const)(
+      'charges two medals for %s MAX BET (%i), then pays fourteen', (bonus, bet) => {
+        const { g, j, stop } = machine();
+        j.credit = 2;
+        g.jugglerBet(2);
+        expect(j).toMatchObject({ betMedals: 0, credit: 2 });
+        j.activeBonus = bonus;
+        j.bonusMedalsRemaining = bonus === 'big' ? 252 : 96;
+        g.jugglerBet(bet);
+        expect(j).toMatchObject({ betMedals: 2, credit: 0 });
+        g.jugglerLever();
+        stop([1,0,2]);
+        expect(j).toMatchObject({ betMedals: 0, payoutRemaining: 14, payoutDisplay: 14 });
+        run(g, 1.2);
+        expect(j).toMatchObject({ credit: 14, bonusMedalsWon: 14, phase: 'idle' });
+        g.jugglerBet(bet);
+        g.jugglerLever();
+        expect(j).toMatchObject({ phase: 'waiting', credit: 12 });
+        g.closeCasino();
+        expect(j).toMatchObject({ phase: 'idle', credit: 14, betMedals: 0 });
       });
 
     it.each(['big','reg'] as const)('aligns %s, updates the history and ends only after the last payout tick', bonus => {
@@ -1896,8 +2023,8 @@ describe('Golden Palm Casino', () => {
     });
 
     it.each([
-      ['single','big',0.00383], ['single','reg',0.0041],
-      ['double','big',0.0057], ['double','reg',0.0066]
+      ['single','big',0.00425], ['single','reg',0.00445],
+      ['double','big',0.0049], ['double','reg',0.0056]
     ] as const)('preserves the %s cherry with a %s overlap and a single lamp announcement', (kind,bonus,roll) => {
       const random = vi.spyOn(Math,'random').mockReturnValue(0);
       const { g,j,stop } = machine();
@@ -1910,6 +2037,82 @@ describe('Golden Palm Casino', () => {
       expect(j).toMatchObject({ lastCherryKind: kind, pendingBonus: bonus, gogoLit: true,
         payoutRemaining: 2, dataLamp: { pekaCount: 1 } });
       expect(sounds(events).filter(s => s === 'juggler_gako')).toHaveLength(1);
+    });
+
+    it.each([
+      [1, 273.1, 439.8],
+      [2, 269.7, 399.6],
+      [3, 269.7, 331.0],
+      [4, 259.0, 315.1],
+      [5, 259.0, 255.0],
+      [6, 255.0, 255.0]
+    ] as const)('enforces 100% single cherry, 5% double cherry and exact BB/RB odds on setting %i', (setting, bbDenom, rbDenom) => {
+      const samples = 10000;
+      let singleTotal = 0, singleBonus = 0, singleMiss = 0;
+      let doubleTotal = 0, doubleBonus = 0;
+      let bbTotal = 0, rbTotal = 0;
+      for (let i = 0; i < samples; i++) {
+        const flag = drawJugglerFlag(setting, false, (i + 0.5) / samples);
+        if (flag === 'cherry_single') { singleTotal++; singleMiss++; }
+        else if (flag === 'big_cherry_single') { singleTotal++; singleBonus++; bbTotal++; }
+        else if (flag === 'reg_cherry_single') { singleTotal++; singleBonus++; rbTotal++; }
+        else if (flag === 'cherry_double') { doubleTotal++; }
+        else if (flag === 'big_cherry_double') { doubleTotal++; doubleBonus++; bbTotal++; }
+        else if (flag === 'reg_cherry_double') { doubleTotal++; doubleBonus++; rbTotal++; }
+        else if (flag === 'big_solo') { bbTotal++; }
+        else if (flag === 'reg_solo') { rbTotal++; }
+      }
+      expect(singleTotal).toBeGreaterThan(0);
+      expect(singleMiss).toBe(0);
+      expect(singleBonus).toBe(singleTotal);
+      expect(doubleTotal).toBeGreaterThan(0);
+      expect(Math.abs(doubleBonus / doubleTotal - 0.05)).toBeLessThan(0.004);
+      expect(Math.abs(bbTotal / samples - 1 / bbDenom)).toBeLessThan(0.0002);
+      expect(Math.abs(rbTotal / samples - 1 / rbDenom)).toBeLessThan(0.0002);
+    });
+
+    it('falls back to non-bonus single cherry only when a bonus is already pending', () => {
+      expect(drawJugglerFlag(1, true, 0.00425)).toBe('cherry_single');
+    });
+
+    it('steers single cherry away from extra cherries toward 7/BAR reach-me stops while double pulls linked cherry', () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const singleAvoid = machine();
+      random.mockReturnValueOnce(0.00425).mockReturnValue(0.99);
+      singleAvoid.j.credit = 5;
+      singleAvoid.g.jugglerBet(3);
+      singleAvoid.g.jugglerLever();
+      singleAvoid.stop([6, 17, 3]);
+      expect(singleAvoid.j.lastCherryKind).toBe('single');
+      expect(singleAvoid.j.gogoLit).toBe(true);
+      const [, sc, sr] = singleAvoid.j.reelStoppedIndex as number[];
+      expect([sc - 1, sc, sc + 1].map(i => JUGGLER_REELS.center[(i + JUGGLER_REEL_STOPS) % JUGGLER_REEL_STOPS])).not.toContain('cherry');
+      expect([sr - 1, sr, sr + 1].map(i => JUGGLER_REELS.right[(i + JUGGLER_REEL_STOPS) % JUGGLER_REEL_STOPS])).not.toContain('cherry');
+
+      random.mockReturnValue(0);
+      const singleAim = machine();
+      random.mockReturnValueOnce(0.00425).mockReturnValue(0.99);
+      singleAim.j.credit = 5;
+      singleAim.g.jugglerBet(3);
+      singleAim.g.jugglerLever();
+      singleAim.stop([6, 12, 3]);
+      expect(singleAim.j.lastCherryKind).toBe('single');
+      const [, ac] = singleAim.j.reelStoppedIndex as number[];
+      expect(JUGGLER_REELS.center[ac]).toBe('bar');
+
+      random.mockReturnValue(0);
+      const doubleCase = machine();
+      random.mockReturnValueOnce(0.02).mockReturnValue(0.99);
+      doubleCase.j.credit = 5;
+      doubleCase.g.jugglerBet(3);
+      doubleCase.g.jugglerLever();
+      doubleCase.stop([6, 17, 3]);
+      expect(doubleCase.j.lastCherryKind).toBe('double');
+      const [, dc, dr] = doubleCase.j.reelStoppedIndex as number[];
+      const hasLinked =
+        [dc - 1, dc, dc + 1].includes(18) ||
+        [dr - 1, dr, dr + 1].includes(4);
+      expect(hasLinked).toBe(true);
     });
 
     it('preserves accumulated payout time and the wait deadline when continuing a save', () => {
@@ -1961,8 +2164,160 @@ describe('Golden Palm Casino', () => {
       g.closeCasino();
       g.jugglerPickupDolubako(j.id);
       g.jugglerCollectTray(j.id);
-      expect(p.medals[20]).toBe(150);
+      expect(p.medals[20]).toBe(50);
+      expect(p.dolubakoItems).toMatchObject([{ denom: 20, medals: 50 }, { denom: 20, medals: 50 }]);
+      expect(p.dolubakoItems[0].id).not.toBe(p.dolubakoItems[1].id);
       expect(j.playerOwnedMedals).toBe(false);
+    });
+
+    it('pours a matching box once, rejecting other rates and attempts away from a seat', () => {
+      mockStorage();
+      const { g, j, p } = machine();
+      p.dolubakoItems = [{ id: 'other', denom: 100, medals: 11 }, { id: 'match', denom: 20, medals: 17 }];
+      g.jugglerPourDolubakoToTray('other');
+      expect(frame(g)).toContainEqual(expect.objectContaining({ type: 'toast', message: 'この台のレートと異なるドル箱です' }));
+      expect(j.trayMedals).toBe(0);
+      expect(p.dolubakoItems).toHaveLength(2);
+      g.jugglerPourDolubakoToTray('match');
+      g.jugglerPourDolubakoToTray('match');
+      expect(sounds(frame(g))).toEqual(['juggler_dolubako']);
+      expect(j).toMatchObject({ trayMedals: 17, playerOwnedMedals: true });
+      expect(readSave()!.world.player.dolubakoItems).toEqual([{ id: 'other', denom: 100, medals: 11 }]);
+      g.jugglerTransferTrayToDolubako(j.id);
+      g.jugglerPickupDolubako(j.id);
+      g.closeCasino();
+      g.jugglerPourDolubakoToTray(p.dolubakoItems[1].id);
+      expect(j.trayMedals).toBe(0);
+      expect(p.dolubakoItems).toHaveLength(2);
+    });
+
+    it('carries a paid spin through box pickup, map transfers, counting, prizes and a single TUC payout', () => {
+      mockStorage();
+      const { g, p, j, stop } = machine();
+      for (let i = 0; i < 7; i++) g.jugglerCashIn(1000);
+      for (let i = 0; i < 3; i++) g.jugglerInsertMedalStep();
+      vi.spyOn(Math,'random').mockReturnValueOnce(0.99);
+      g.jugglerBet(3);
+      g.jugglerLever();
+      stop([1,0,2]);
+      g.jugglerTransferTrayToDolubako(j.id);
+      g.jugglerPickupDolubako(j.id);
+      expect(sounds(frame(g))).toEqual(['juggler_dolubako','juggler_dolubako']);
+      expect(j).toMatchObject({ trayMedals: 0, dolubakoMedals: 0, playerOwnedMedals: false });
+      const box = p.dolubakoItems[0];
+      expect(box).toMatchObject({ id: expect.any(String), medals: 347, denom: 20 });
+      expect(readSave()!.world.player.dolubakoItems).toEqual([box]);
+      expect(p.medals[20]).toBe(0);
+      g.countDolubakoToReceipt();
+      g.closeCasino();
+      p.pos = pos(-3,21.2);
+      frame(g,{ interactPressed: true });
+      const city = g.getSnapshot();
+      expect(city.currentMap).toBe('city');
+      expect(city.player.dolubakoItems).toEqual([box]);
+      city.player.pos = pos(30,133.5);
+      const outside = new GameSimulation(city);
+      frame(outside,{ interactPressed: true });
+      expect(city.exchangeMode).toBe('tuc_cash');
+      outside.exchangePrizesForCash();
+      outside.closeExchange();
+      city.player.pos = pos(128,134);
+      city.player.isMasked = true;
+      frame(outside,{ interactPressed: true });
+      expect(city.activeInteraction).toMatchObject({ nodeId: 'fence_van', status: 'blocked', blockedReason: '売却できる戦利品がない' });
+      expect(city.player).toMatchObject({ cash: 3000, dolubakoItems: [box], jugglerReceipts: [] });
+      city.player.pos = pos(-192,20);
+      frame(outside);
+      const home = readSave()!.world;
+      expect(home.currentMap).toBe('home');
+      expect(home.player.dolubakoItems).toEqual([box]);
+      home.player.pos = pos(-6,7.4);
+      const depart = new GameSimulation(home);
+      frame(depart,{ interactPressed: true });
+      const hall = depart.getSnapshot();
+      expect(hall.currentMap).toBe('casino');
+      const counter = new GameSimulation(hall);
+      const player = hall.player;
+      player.pos = pos(22.4,4);
+      frame(counter,{ interactPressed: true });
+      counter.exchangeReceiptsForPrizes();
+      expect(frame(counter)).toContainEqual(expect.objectContaining({ type: 'toast',
+        message: 'ドル箱は直接交換できません。先にメダル計数機でレシートにしてください' }));
+      counter.closeExchange();
+      player.pos = pos(22.4,-1.5);
+      frame(counter,{ interactPressed: true });
+      expect(hall).toMatchObject({ phase: 'exchange', exchangeMode: 'casino_medal_counter' });
+      counter.countDolubakoToReceipt(box.id);
+      counter.countDolubakoToReceipt(box.id);
+      expect(sounds(frame(counter))).toEqual(['juggler_counter_pour','juggler_receipt_print']);
+      expect(readSave()!.world.player).toMatchObject({ dolubakoItems: [], jugglerReceipts: [
+        { id: expect.any(String), denom: 20, medals: 347, value: 6940, issuedDay: hall.time.dayCount }] });
+      counter.exchangeReceiptsForPrizes();
+      expect(player.jugglerReceipts).toHaveLength(1);
+      counter.closeExchange();
+      player.pos = pos(22.4,4);
+      frame(counter,{ interactPressed: true });
+      expect(hall.exchangeMode).toBe('casino_prize');
+      counter.exchangeReceiptsForPrizes();
+      counter.exchangeReceiptsForPrizes();
+      expect(readSave()!.world.player).toMatchObject({ jugglerReceipts: [], medals: { 20: 22 },
+        goldPrizesLarge: 1, goldPrizesMedium: 1, goldPrizesSmall: 1, cash: 3000 });
+      counter.closeExchange();
+      player.pos = pos(-3,21.2);
+      frame(counter,{ interactPressed: true });
+      const plaza = counter.getSnapshot();
+      plaza.player.pos = pos(30,133.5);
+      const tuc = new GameSimulation(plaza);
+      frame(tuc,{ interactPressed: true });
+      tuc.exchangePrizesForCash();
+      tuc.exchangePrizesForCash();
+      expect(readSave()!.world.player).toMatchObject({ cash: 9500, medals: { 20: 22 },
+        goldPrizesLarge: 0, goldPrizesMedium: 0, goldPrizesSmall: 0 });
+    });
+
+    it('counts a selected box or all remaining boxes and returns change at each original rate', () => {
+      const { g, p } = scenario(pos(22.4,-1.5), 0, false, 'casino');
+      p.dolubakoItems = [{ id: 'a', denom: 20, medals: 13 }, { id: 'b', denom: 100, medals: 7 },
+        { id: 'c', denom: 20, medals: 14 }, { id: 'd', denom: 500, medals: 12 }];
+      frame(g,{ interactPressed: true });
+      g.countDolubakoToReceipt('missing');
+      expect(p.jugglerReceipts).toHaveLength(0);
+      g.countDolubakoToReceipt('b');
+      expect(p.dolubakoItems.map(item => item.id)).toEqual(['a','c','d']);
+      expect(p.jugglerReceipts).toMatchObject([{ denom: 100, value: 700 }]);
+      g.countDolubakoToReceipt();
+      expect(p.dolubakoItems).toEqual([]);
+      expect(new Set(p.jugglerReceipts.map(r => r.id)).size).toBe(4);
+      g.closeExchange();
+      p.pos = pos(22.4,4);
+      frame(g,{ interactPressed: true });
+      g.exchangeReceiptsForPrizes();
+      expect(p).toMatchObject({ medals: { 20: 2, 100: 2, 500: 0 }, jugglerReceipts: [],
+        goldPrizesLarge: 1, goldPrizesMedium: 1, goldPrizesSmall: 2 });
+    });
+
+    it('migrates a v8 hall and key bindings without losing an active cabinet or pocket medals', () => {
+      const store = mockStorage();
+      const { g, j, p } = machine();
+      p.medals[100] = 37;
+      j.credit = 18;
+      g.equipWeapon('pistol');
+      g.manualSave();
+      const data = JSON.parse(store.get(saveKey)!);
+      const world = data.world;
+      world.nodes = world.nodes.filter((n: { type: string }) => n.type !== 'casino_medal_counter');
+      for (const key of ['dolubakoItems','jugglerReceipts','goldPrizesMedium']) delete world.player[key];
+      store.set(saveKey,JSON.stringify(data));
+      store.set('rob-run.settings.v2',JSON.stringify({ keybinds: { interact: 'KeyJ' } }));
+      const loaded = new GameSimulation();
+      loaded.continueGame();
+      const s = loaded.getSnapshot();
+      expect(s.player).toMatchObject({ dolubakoItems: [], jugglerReceipts: [], goldPrizesMedium: 0,
+        equippedWeapon: 'pistol', medals: { 100: 37 } });
+      expect(s.nodes.filter(n => n.type === 'casino_medal_counter')).toHaveLength(1);
+      expect(s.settings.keybinds).toMatchObject({ interact: 'KeyJ', weaponWheel: 'KeyB', holster: 'KeyN' });
+      expect(s.casino.jugglerMachines[0].credit).toBe(18);
+      expect(s.casino.activeJugglerId).toBe(j.id);
     });
 
     it('resumes a paid spin with its original outcome and reel locks', () => {
@@ -2194,6 +2549,7 @@ describe('Golden Palm Casino', () => {
     expect(new Set(guests.map(n => n.maxHp))).toEqual(new Set([165,85,45,95]));
     const target = guests[0];
     target.pos = pos(0,14.95);
+    g.equipWeapon('pistol');
     const events = frame(g,{ firePressed: true, meleePunchPressed: true });
     expect(events).toContainEqual(expect.objectContaining({ type: 'toast', message: 'カジノ内では銃器禁止！ 拳と蹴りで戦え' }));
     expect(events).toContainEqual(expect.objectContaining({ type: 'melee_swing', kind: 'punch', hit: false }));
@@ -2221,9 +2577,9 @@ describe('Golden Palm Casino', () => {
     frame(g,{ interactPressed: true });
     expect(s).toMatchObject({ phase: 'exchange', exchangeMode: 'casino_prize' });
     g.exchangeMedalsForPrizes(20);
-    expect(p).toMatchObject({ medals: {20:3,100:2,500:3}, goldPrizesLarge: 1, goldPrizesSmall: 1 });
+    expect(p).toMatchObject({ medals: {20:13,100:2,500:3}, goldPrizesLarge: 0, goldPrizesMedium: 1, goldPrizesSmall: 0 });
     g.exchangeMedalsForPrizes();
-    expect(p).toMatchObject({ medals: {20:3,100:1,500:0}, goldPrizesLarge: 2, goldPrizesSmall: 4, cash: 600 });
+    expect(p).toMatchObject({ medals: {20:13,100:2,500:0}, goldPrizesLarge: 0, goldPrizesMedium: 2, goldPrizesSmall: 1, cash: 600 });
     g.closeExchange();
     p.pos = pos(-3,21.2);
     frame(g,{ interactPressed: true });
@@ -2234,7 +2590,7 @@ describe('Golden Palm Casino', () => {
     expect(city).toMatchObject({ phase: 'exchange', exchangeMode: 'tuc_cash' });
     tuc.exchangePrizesForCash();
     tuc.exchangePrizesForCash();
-    expect(city.player).toMatchObject({ cash: 3400, goldPrizesLarge: 0, goldPrizesSmall: 0, isMasked: false });
+    expect(city.player).toMatchObject({ cash: 3100, goldPrizesLarge: 0, goldPrizesMedium: 0, goldPrizesSmall: 0, isMasked: false });
   });
 
   describe('card tables', () => {
@@ -2683,12 +3039,22 @@ describe('home upgrades and midnight raids', () => {
     frame(setup.g, { interactPressed: true });
     return setup;
   }
+  it('advances one in-game hour per 60 real seconds and drains the bar buff in real seconds', () => {
+    const { g, s, p } = scenario(pos(0,0), 0, false, 'home');
+    p.barBuffRemainingSec = 300;
+    run(g, 60);
+    expect(s.time.hour).toBeCloseTo(9, 9);
+    expect(p.barBuffRemainingSec).toBeCloseTo(240, 9);
+    g.sleepToHour(13);
+    expect(p.barBuffRemainingSec).toBe(0);
+  });
+
   it('advances the 24-hour clock, sleeps to morning, pays all businesses once, and repairs the car', () => {
     const { s, g, p } = home();
     expect(s.time).toMatchObject({ dayCount: 1, formatted: '08:00', isNight: false });
     for (const id of ['home_safe','biz_auto','biz_diner','biz_hotel','biz_yacht'] as const) expect(g.buyItem(id).ok).toBe(true);
     g.closeShop();
-    run(g, 20);
+    run(g, 60);
     expect(s.time).toMatchObject({ formatted: '09:00', isNight: false });
     expect(s.time.hoursUntilRaid).toBeCloseTo(15);
     s.time.hour = 5;
@@ -2740,7 +3106,7 @@ describe('home upgrades and midnight raids', () => {
     expect(p.pos.z).toBeGreaterThan(6);
     p.pos = pos(10,-3);
     g.sleepToHour(23.5);
-    expect(run(g,10)).toContainEqual({ type: 'raid_started', wave: 2, raiderCount: 4 });
+    expect(run(g,30)).toContainEqual({ type: 'raid_started', wave: 2, raiderCount: 4 });
     expect(s.raid).toMatchObject({ active: true, raidersTotal: 4, timeLeftSec: 65 });
     expect(s.npcs.map(n => n.pos)).toEqual(HOME_LAYOUT.raiderSpawns.slice(0,4));
     expect(run(g,4).some(e => e.type === 'barricade_hit')).toBe(true);
@@ -2792,7 +3158,7 @@ describe('home upgrades and midnight raids', () => {
     g.closeShop();
     g.depositVault(10000);
     p.pos = pos(10,-3);
-    s.time.hour = 23.999;
+    s.time.hour = 24 - 0.05 / 60;
     run(g,7);
     expect(s.raid.stolenCashInFlight).toBe(mk2 ? 1500 : 3500);
     expect(p.vaultCash + s.raid.stolenCashInFlight).toBe(10000);
@@ -2813,7 +3179,7 @@ describe('home upgrades and midnight raids', () => {
     g.stashLootItem('goods');
     g.closeInventory();
     p.pos = pos(10,-3);
-    s.time.hour = 23.999;
+    s.time.hour = 24 - 0.05 / 60;
     const events = run(g, 16);
     expect(p.homeStash).toHaveLength(0);
     expect(events).toContainEqual({ type: 'raid_ended', victory: false, stolenCash: 0, reward: 0 });
@@ -2828,7 +3194,7 @@ describe('home upgrades and midnight raids', () => {
     const cash = p.cash;
     p.hp = 1;
     p.pos = pos(-6.5,1);
-    s.time.hour = 23.999;
+    s.time.hour = 24 - 0.05 / 60;
     frame(g);
     const events = run(g,5);
     expect(events).toContainEqual(expect.objectContaining({ type: 'gunshot', weapon: 'raider_rifle' }));
@@ -2847,7 +3213,7 @@ describe('home upgrades and midnight raids', () => {
         s.player.homeStash = s.player.lootBag.splice(0);
         Object.assign(s.player, { hasHomeSafe: true, vaultCash: 10000, lootValue: 0, lootWeight: 0 });
         if (sensor) s.player.upgrades.push('alarm_sensor');
-        s.time.hour = 23.999;
+        s.time.hour = 24 - 0.05 / 60;
         const max = [0,180,520][tier];
         Object.assign(s.raid, { barricadeTier: tier, barricadeHp: max, barricadeMaxHp: max, hasTurret: turret });
         const g = new GameSimulation(s);
@@ -3314,6 +3680,7 @@ describe('police escalation and the bulletin board', () => {
     const { g, s, p } = pursuit(4, false, 90);
     frame(g);
     expect(s.vehicles.some(v => v.kind === 'tank')).toBe(false);
+    g.equipWeapon('pistol');
     for (let i = 0; i < 5; i++) {
       const heli = s.helicopter!;
       p.yaw = yawTo(p.pos, heli.pos);

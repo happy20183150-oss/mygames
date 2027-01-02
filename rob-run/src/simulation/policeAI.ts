@@ -375,8 +375,8 @@ export class PoliceAI {
     }
   }
 
-  alert(minimum: number, heat: number) {
-    if (this.s.currentMap !== 'city' || this.immunity > 0) return;
+  alert(minimum: number, heat: number, visibleGun = false) {
+    if (this.s.currentMap !== 'city' || (this.immunity > 0 && !visibleGun)) return;
     const p = this.s.player;
     p.isCriminal = true;
     p.heat = clamp(Math.max(p.heat + heat, minimum * 25), 0, 100);
@@ -743,6 +743,7 @@ export class PoliceAI {
     this.reinforce();
     const lit = this.airSupport(dt);
     const clearShots = new Set<string>();
+    const armedVisible = !p.inVehicleId && p.equippedWeapon !== 'none';
     let observed = false;
     let nearest = Infinity;
     const observe = (actor: NpcState, range: number) => {
@@ -750,9 +751,9 @@ export class PoliceAI {
       if (d > range || (d >= 4.8 && !inCone(actor.pos, actor.yaw, p.pos, range, p.wantedLevel ? 1.95 : 1.1))) return;
       const from = elevated(actor.pos, 1.5), to = eye(p);
       if (rayIntersectsSmoke(from, to, this.s.smokeClouds)) return;
-      // A mask is recognizable through glass. Physical contact and gunfire require a clear path.
+      // Masks and drawn weapons are recognizable through glass. Physical contact and gunfire require a clear path.
       if (!hasClearPath(from, to, this.boxes, this.open)) {
-        if (p.isMasked && !observed) observed = hasLineOfSight(from, to, this.boxes, this.open);
+        if ((p.isMasked || armedVisible) && !observed) observed = hasLineOfSight(from, to, this.boxes, this.open);
         return;
       }
       observed = true;
@@ -763,7 +764,8 @@ export class PoliceAI {
       if (n.seatedInVehicleId) this.syncSeat(n, vehicles.find(v => v.id === n.seatedInVehicleId)!);
       observe(n, n.seatedInVehicleId ? 38 : 32);
     }
-    if (observed && (p.isMasked || p.isCriminal) && !p.wantedLevel) this.alert(1, 0);
+    if (observed && armedVisible) p.isCriminal = true;
+    if (observed && (p.isMasked || p.isCriminal) && !p.wantedLevel) this.alert(1, 0, armedVisible);
     if (p.wantedLevel && (observed || lit) && this.s.elapsedSec >= this.nextSighting) {
       p.policeSightings++;
       this.nextSighting = this.s.elapsedSec + 15;

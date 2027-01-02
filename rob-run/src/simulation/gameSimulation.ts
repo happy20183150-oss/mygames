@@ -26,6 +26,13 @@ const casinoBoxes = buildStaticColliders('casino');
 const playerHomeBoxes = homeBoxes.filter(b => b.tag !== 'barricade');
 const cameraBoxes = { casino: [...casinoBoxes, ...casinoCeilings], home: [...homeBoxes, ...homeCeilings], city: [...cityBoxes, ...cityCeilings] };
 const settingsKey = 'rob-run.settings.v2';
+const secondsPerHour = 60;
+const prizeValues = { large: 5000, medium: 1000, small: 500 };
+const medalDenoms = [500, 100, 20] as const;
+
+function parlorItemId() {
+  return crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
 
 type SettingsPatch = Partial<Omit<GameSettings, 'keybinds'>> & { keybinds?: Partial<KeybindMap> };
 
@@ -115,10 +122,11 @@ export function createInitialWorld(currentMap: MapId = 'home', settings = loadSe
     vel: { x: 0, y: 0, z: 0 }, grounded: true, hp: 100, maxHp: 100, armor: 0, maxArmor: 100,
     stamina: 100, maxStamina: 100, isMasked: false, isCriminal: false, isCrouching: false,
     isAiming: false, isFirstPersonAds: false, moveSpeedRatio: 0, inVehicleId: null,
-    equippedWeapon: 'pistol', ownedWeapons: ['pistol'], ownedTools: [], upgrades: [], weaponState: newWeapon('pistol'),
+    equippedWeapon: 'none', ownedWeapons: ['pistol'], ownedTools: [], upgrades: [], weaponState: newWeapon('pistol'),
     suppressorAttached: false, zipTieCount: 2, maxZipTies: 6, smokeCount: 0, maxSmokes: 3,
     shoutCooldown: 0, subduePrompt: null, carTuning: { engineTier: 0, hasChassis: false, hasTires: false, isSupercar: false },
-    medals: { 20: 0, 100: 0, 500: 0 }, icCardBalance: 0, goldPrizesLarge: 0, goldPrizesSmall: 0,
+    medals: { 20: 0, 100: 0, 500: 0 }, icCardBalance: 0, dolubakoItems: [], jugglerReceipts: [],
+    goldPrizesLarge: 0, goldPrizesMedium: 0, goldPrizesSmall: 0,
     persuasionDebuffUntilDay: 0, meleeAnim: 'none', meleeAnimTimer: 0, activeBrawlNpcId: null,
     activeBrawlOrigin: 'none', activeBrawlBribeAmount: 0, activeJugglerId: null,
     nearbyConfrontNpcId: null, nearbyDolubakoMachineId: null,
@@ -173,6 +181,7 @@ export class GameSimulation implements IGameSimulation {
   private police!: PoliceAI;
   private heist!: HeistSystems;
   private weapons: SaveData['weapons'];
+  private lastDrawnWeapon: keyof typeof weaponSpecs = 'pistol';
   private raidRuntime = newRaid();
   private fireDelay = 0;
   private saveDelay = 0;
@@ -200,7 +209,9 @@ export class GameSimulation implements IGameSimulation {
     }
     this.weapons = newArsenal();
     const p = this.s.player;
-    if (p.equippedWeapon !== 'none') this.weapons[p.equippedWeapon] = p.weaponState;
+    if (p.equippedWeapon !== 'none') this.lastDrawnWeapon = p.equippedWeapon;
+    else if (p.weaponState.id !== 'none') this.lastDrawnWeapon = p.weaponState.id;
+    this.weapons[this.lastDrawnWeapon] = p.weaponState;
     this.bindWorld();
   }
 
@@ -321,6 +332,7 @@ export class GameSimulation implements IGameSimulation {
     this.drinkCounts = { reina: 0, miyu: 0, karen: 0 };
     this.resetParlor();
     this.weapons = newArsenal();
+    this.lastDrawnWeapon = 'pistol';
     this.weapons.pistol = this.s.player.weaponState;
     this.raidRuntime = newRaid();
     this.events.length = 0;
@@ -342,7 +354,9 @@ export class GameSimulation implements IGameSimulation {
     this.raidRuntime = data.raidRuntime;
     this.weapons = data.weapons;
     const p = this.s.player;
-    if (p.equippedWeapon !== 'none') p.weaponState = this.weapons[p.equippedWeapon];
+    const last = p.equippedWeapon === 'none' ? p.weaponState.id : p.equippedWeapon;
+    this.lastDrawnWeapon = weaponSlots.find(id => id === last) ?? 'pistol';
+    p.weaponState = this.weapons[this.lastDrawnWeapon];
     this.events.length = 0;
     this.events.push({ type: 'map_changed', map: this.s.currentMap });
     this.drinkCounts = data.drinkCounts ?? { reina: 0, miyu: 0, karen: 0 };
@@ -428,12 +442,24 @@ export class GameSimulation implements IGameSimulation {
 
   equipWeapon(weapon: WeaponId) {
     const p = this.s.player;
-    if (weapon === 'none' || weapon === p.equippedWeapon || !p.ownedWeapons.includes(weapon)) return;
+    if (weapon === p.equippedWeapon || (weapon !== 'none' && !p.ownedWeapons.includes(weapon))) return;
     p.weaponState.reloading = false;
     p.weaponState.reloadProgress = 0;
     p.equippedWeapon = weapon;
-    p.weaponState = this.weapons[weapon];
-    p.isFirstPersonAds = false;
+    p.isFirstPersonAds = p.isAiming = false;
+    // Retain the last weapon's runtime state while holstered, including across saves.
+    if (weapon !== 'none') {
+      this.lastDrawnWeapon = weapon;
+      p.weaponState = this.weapons[weapon];
+    }
+  }
+
+  toggleHolster() {
+    const p = this.s.player;
+    if (p.equippedWeapon !== 'none') return this.equipWeapon('none');
+    const weapon = p.ownedWeapons.includes(this.lastDrawnWeapon) ? this.lastDrawnWeapon :
+      weaponSlots.find(id => p.ownedWeapons.includes(id));
+    if (weapon) this.equipWeapon(weapon);
   }
 
   private spend(amount: number) {
@@ -642,7 +668,7 @@ export class GameSimulation implements IGameSimulation {
     }
   }
 
-  jugglerBet(medals: 1 | 3) {
+  jugglerBet(medals: 1 | 2 | 3) {
     const j = this.seated;
     if (!j) return;
     this.parlor.bet(j, medals, this.events);
@@ -687,7 +713,10 @@ export class GameSimulation implements IGameSimulation {
   private collectMedals(id: string, source: 'dolubakoMedals' | 'trayMedals') {
     const j = this.accessibleMachine(id);
     if (!j || !j[source]) return;
-    this.s.player.medals[j.denom] += j[source];
+    const p = this.s.player;
+    if (source === 'dolubakoMedals') {
+      p.dolubakoItems.push({ id: parlorItemId(), denom: j.denom, medals: j.dolubakoMedals });
+    } else p.medals[j.denom] += j.trayMedals;
     j[source] = 0;
     if (!j.trayMedals && !j.dolubakoMedals && !j.credit && !j.betMedals && !j.payoutRemaining) j.playerOwnedMedals = false;
     sound(j, this.events, 'juggler_dolubako');
@@ -697,39 +726,87 @@ export class GameSimulation implements IGameSimulation {
   jugglerPickupDolubako(id: string) { this.collectMedals(id, 'dolubakoMedals'); }
   jugglerCollectTray(id: string) { this.collectMedals(id, 'trayMedals'); }
 
+  jugglerPourDolubakoToTray(dolubakoId: string) {
+    const j = this.seated, boxes = this.s.player.dolubakoItems;
+    const index = boxes.findIndex(item => item.id === dolubakoId);
+    if (!j || index < 0) return;
+    if (boxes[index].denom !== j.denom) {
+      toast(this.events, 'この台のレートと異なるドル箱です', 'warning');
+      return;
+    }
+    j.trayMedals += boxes.splice(index, 1)[0].medals;
+    j.playerOwnedMedals = true;
+    sound(j, this.events, 'juggler_dolubako');
+    this.save();
+  }
+
   closeExchange() {
     if (!this.s.exchangeMode) return;
     this.s.exchangeMode = null;
     this.s.phase = 'playing';
   }
 
+  countDolubakoToReceipt(dolubakoId?: string) {
+    const { player: p, time, phase, exchangeMode } = this.s;
+    if (phase !== 'exchange' || exchangeMode !== 'casino_medal_counter') return;
+    const items = dolubakoId === undefined ? p.dolubakoItems : p.dolubakoItems.filter(item => item.id === dolubakoId);
+    if (!items.length) return;
+    const receipts = items.map(({ denom, medals }) => ({
+      id: parlorItemId(), denom, medals, value: medals * denom, issuedDay: time.dayCount
+    }));
+    p.dolubakoItems = dolubakoId === undefined ? [] : p.dolubakoItems.filter(item => item.id !== dolubakoId);
+    p.jugglerReceipts.push(...receipts);
+    for (const kind of ['juggler_counter_pour', 'juggler_receipt_print'] as const)
+      this.events.push({ type: 'casino_sfx', kind, pos: { ...p.pos } });
+    this.save();
+  }
+
+  private awardPrizes(value: number) {
+    const p = this.s.player;
+    p.goldPrizesLarge += Math.floor(value / prizeValues.large);
+    p.goldPrizesMedium += Math.floor(value % prizeValues.large / prizeValues.medium);
+    p.goldPrizesSmall += Math.floor(value % prizeValues.medium / prizeValues.small);
+    return value % prizeValues.small;
+  }
+
+  exchangeReceiptsForPrizes() {
+    const { player: p, phase, exchangeMode } = this.s;
+    if (phase !== 'exchange' || exchangeMode !== 'casino_prize') return;
+    if (!p.jugglerReceipts.length) {
+      if (p.dolubakoItems.length)
+        toast(this.events, 'ドル箱は直接交換できません。先にメダル計数機でレシートにしてください', 'warning');
+      return;
+    }
+    const totals = { 20: 0, 100: 0, 500: 0 };
+    for (const receipt of p.jugglerReceipts) totals[receipt.denom] += receipt.value;
+    for (const d of medalDenoms) p.medals[d] += Math.floor(this.awardPrizes(totals[d]) / d);
+    p.jugglerReceipts = [];
+    this.save();
+  }
+
   exchangeMedalsForPrizes(denom?: JugglerDenom) {
     if (this.s.exchangeMode !== 'casino_prize' || this.s.phase !== 'exchange') return;
-    const p = this.s.player;
-    const originalHundreds = p.medals[100], valueOfTwenties = p.medals[20] * 20;
+    const { medals } = this.s.player;
+    const hundreds = medals[100];
     let value = 0;
-    for (const d of [500,100,20] as const) {
-      if (denom && d !== denom) continue;
-      value += p.medals[d] * d;
-      p.medals[d] = 0;
+    for (const d of medalDenoms) {
+      if (denom !== undefined && d !== denom) continue;
+      value += medals[d] * d;
+      medals[d] = 0;
     }
-    // An odd $500 medal needs $100 in change. Preserve smaller original
-    // medals where possible, including $20 medals when exchanged alone.
-    const change = value % 200;
-    const hundreds = change >= 100 && denom !== 20 &&
-      (denom === 500 || originalHundreds > 0 || change > valueOfTwenties) ? 1 : 0;
-    p.medals[100] += hundreds;
-    p.medals[20] += (change - hundreds * 100) / 20;
-    p.goldPrizesLarge += Math.floor(value / 1000);
-    p.goldPrizesSmall += Math.floor(value % 1000 / 200);
+    const change = this.awardPrizes(value);
+    const returnHundreds = denom === 20 ? 0 : Math.min(hundreds, Math.floor(change / 100));
+    medals[100] += returnHundreds;
+    medals[20] += (change - returnHundreds * 100) / 20;
     this.save();
   }
 
   exchangePrizesForCash() {
     if (this.s.exchangeMode !== 'tuc_cash' || this.s.phase !== 'exchange') return;
     const p = this.s.player;
-    p.cash += p.goldPrizesLarge * 1000 + p.goldPrizesSmall * 200;
-    p.goldPrizesLarge = p.goldPrizesSmall = 0;
+    p.cash += p.goldPrizesLarge * prizeValues.large + p.goldPrizesMedium * prizeValues.medium +
+      p.goldPrizesSmall * prizeValues.small;
+    p.goldPrizesLarge = p.goldPrizesMedium = p.goldPrizesSmall = 0;
     this.save();
   }
 
@@ -1535,7 +1612,8 @@ export class GameSimulation implements IGameSimulation {
     Object.assign(fresh.player, {
       garageTier: p.garageTier, storedVehicles: p.storedVehicles, isWantedCriminal: p.isWantedCriminal,
       policeSightings: p.policeSightings, notorietyScore: p.notorietyScore, stamina: p.maxStamina,
-      medals: p.medals, goldPrizesLarge: p.goldPrizesLarge, goldPrizesSmall: p.goldPrizesSmall,
+      medals: p.medals, dolubakoItems: p.dolubakoItems, jugglerReceipts: p.jugglerReceipts,
+      goldPrizesLarge: p.goldPrizesLarge, goldPrizesMedium: p.goldPrizesMedium, goldPrizesSmall: p.goldPrizesSmall,
       icCardBalance: p.icCardBalance, persuasionDebuffUntilDay: p.persuasionDebuffUntilDay,
       cash: bust ? 0 : p.cash, vaultCash: p.vaultCash, homeStash: p.homeStash, hasHomeSafe: p.hasHomeSafe,
       hasHomeSafeMk2: p.hasHomeSafeMk2, houseTier: p.houseTier, ownedBusinesses: p.ownedBusinesses,
@@ -1660,7 +1738,7 @@ export class GameSimulation implements IGameSimulation {
       p.pitch = clamp(p.pitch + input.lookDeltaPitch, -1.22, 1.22);
       if (input.weaponSlotPressed) this.equipWeapon(weaponSlots[input.weaponSlotPressed - 1]);
       if (input.firstPersonTogglePressed && (p.equippedWeapon === 'smg' || p.equippedWeapon === 'rifle')) p.isFirstPersonAds = !p.isFirstPersonAds;
-      p.isAiming = input.aimHeld || p.isFirstPersonAds;
+      p.isAiming = p.equippedWeapon !== 'none' && (input.aimHeld || p.isFirstPersonAds);
       p.isCrouching = input.crouch;
       const magnitude = Math.hypot(input.forward, input.right);
       if (p.stamina > 20) this.exhausted = false;
@@ -1911,7 +1989,7 @@ export class GameSimulation implements IGameSimulation {
     const crossesMidnight = hours >= toMidnight - 1e-9;
     const elapsed = crossesMidnight && this.s.currentMap === 'home' ? toMidnight : hours;
     if (p.barBuffRemainingSec > 0) {
-      p.barBuffRemainingSec = Math.max(0, p.barBuffRemainingSec - elapsed * 20);
+      p.barBuffRemainingSec = Math.max(0, p.barBuffRemainingSec - elapsed * secondsPerHour);
       if (p.barBuffRemainingSec < 1e-8) {
         p.maxStamina = 100;
         p.stamina = Math.min(100, p.stamina);
@@ -2086,7 +2164,7 @@ export class GameSimulation implements IGameSimulation {
         if (this.s.caughtOffer.timeRemainingSec <= 1e-8) this.resolveCaught('surrender');
       } else if (this.s.phase === 'playing' || this.s.phase === 'looting' || this.s.phase === 'casino') {
         const wasActive = this.s.raid.active;
-        this.advanceClock(dt / 20);
+        this.advanceClock(dt / secondsPerHour);
         if (this.s.currentMap === 'casino') this.updateCasino(dt);
         if (this.s.phase === 'casino') {
           if (this.seated) this.insertHeld(input, dt);

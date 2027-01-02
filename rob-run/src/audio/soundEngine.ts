@@ -314,6 +314,8 @@ class SoundEngine implements ISoundEngine {
   private footstep = 0;
   private foot = 1;
   private lastLoot = 0;
+  /** Audio-clock moment the medal counter runs dry; the receipt prints after it, though both are announced at once. */
+  private counterDoneAt = 0;
   private scan = 0;
   private songStep = 0;
   /** Context time of the next jukebox sixteenth; 0 while the music is off. */
@@ -2228,6 +2230,8 @@ class SoundEngine implements ISoundEngine {
       case 'juggler_sand_dispense':
       case 'juggler_card_eject':
       case 'juggler_payout_tick':
+      case 'juggler_counter_pour':
+      case 'juggler_receipt_print':
         this.pachislot(g, kind, jitter);
         break;
       case 'poker_chip': {
@@ -2421,6 +2425,46 @@ class SoundEngine implements ISoundEngine {
         }
         this.medal(o, 0.93, 0.13, 0.9, 0.3);
         this.medal(o, 1.02, 0.07, 1.1, 0.24);
+        break;
+      }
+      case 'juggler_counter_pour': {
+        // A full box tipped into the steel funnel, rollers spinning up, the count ticking past and a tone when it stops
+        const o = voice(2.6, 0.95, 0.4);
+        this.counterDoneAt = g.ctx.currentTime + 2.1;
+        this.tone(o, 'triangle', 210 * jitter, 96, 0, 0.11, 0.5);
+        this.burst(o, 'bandpass', 2100, 3300, 0.8, 0, 0.55, 0.26, 0.05);
+        this.burst(o, 'bandpass', 3400, 2400, 0.9, 0.4, 1.35, 0.12, 0.2);
+        this.tone(o, 'sawtooth', 74, 138, 0.1, 0.3, 0.05);
+        this.tone(o, 'sawtooth', 138, 112, 0.38, 1.5, 0.045);
+        this.burst(o, 'bandpass', 420, 360, 2.4, 0.2, 1.7, 0.13, 0.12);
+        for (let i = 0; i < 38; i++) {
+          const at = 0.02 + Math.pow(i / 38, 1.25) * 1.72 + Math.random() * 0.02;
+          this.medal(o, at, 0.15 * (1 - i / 62), 0.78 + Math.random() * 0.46, 0.08 + Math.random() * 0.09);
+          if (i % 3 === 0) this.tone(o, 'triangle', 380 + Math.random() * 160, 210, at, 0.022, 0.1);
+        }
+        for (let i = 0; i < 11; i++) this.tone(o, 'square', 1976, 1976, 0.42 + i * 0.125, 0.032, 0.034);
+        for (const [n, at, len] of [[1568, 1.9, 0.07], [2093, 1.99, 0.2]]) {
+          this.tone(o, 'square', n, n, at, len, 0.05);
+          this.tone(o, 'sine', n, n, at, len * 1.3, 0.09);
+        }
+        break;
+      }
+      case 'juggler_receipt_print': {
+        // Thermal head zipping line by line, the feed roller clicking over, then the strip torn off against the bar
+        const wait = Math.min(2.4, Math.max(0, this.counterDoneAt - g.ctx.currentTime));
+        const o = voice(wait + 1.5, 0.95, 0.25);
+        for (let i = 0; i < 6; i++) {
+          const at = wait + i * 0.118;
+          const len = i === 5 ? 0.13 : 0.088;
+          this.tone(o, 'sawtooth', 620 + (i % 2) * 70, 690 + (i % 2) * 70, at, len, 0.085);
+          this.tone(o, 'square', 1240 + (i % 2) * 140, 1330, at, len, 0.024);
+          this.burst(o, 'bandpass', 2700, 3300, 2.2, at, len, 0.17, 0.006);
+          this.burst(o, 'bandpass', 1500, 900, 3, at + 0.094, 0.012, 0.3);
+        }
+        const tear = wait + 0.86;
+        this.burst(o, 'bandpass', 2300 * jitter, 6800, 0.8, tear, 0.17, 0.62, 0.05);
+        for (let i = 0; i < 9; i++) this.burst(o, 'highpass', 3600 + i * 260, 5200, 1.2, tear + i * 0.016, 0.009, 0.34);
+        this.burst(o, 'bandpass', 1300, 2600, 0.9, tear + 0.24, 0.12, 0.1, 0.03);
         break;
       }
       case 'juggler_replay': {

@@ -1778,6 +1778,9 @@ function buildProp(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilde
     case 'prize_exchange':
       buildPrizeExchange(lib, batch, parts, p);
       break;
+    case 'medal_counter':
+      buildMedalCounter(lib, batch, parts, p);
+      break;
     case 'settlement_machine':
       buildSettlementKiosk(lib, batch, parts, p);
       break;
@@ -2156,11 +2159,13 @@ const JUGGLER_EJECT = { x: -0.43, y: 0.975, z: 0.944 } as const;
 const JUGGLER_LAMP = { x: -0.43, y: 1.148, size: 0.142, z: 0.75 } as const;
 /** Medal slot on the ledge, right of the glass. */
 const JUGGLER_INLET = { x: 0.37, y: 1.1, z: 0.845 } as const;
-const JUGGLER_TRAY = { y: 0.165, z: 0.875, w: 0.6, d: 0.16, h: 0.1 } as const;
-const DOLUBAKO = { y: 1.797, z: 0.56, w: 0.62, h: 0.108, d: 0.34 } as const;
-const DATA_LAMP = { y: 2.066, z: 0.7, w: 0.9, h: 0.29 } as const;
-/** Player's stool, a hand's width left of centre: the view past the right shoulder keeps the whole glass. */
-export const JUGGLER_SEAT = { x: -0.24, z: 1.46, h: 0.47 } as const;
+/** Lower tray (shitazara): floor of the basin, its rim 7 cm higher and proud of the deck so the player can look down into it. */
+const JUGGLER_TRAY = { x: 0.06, y: 0.392, z: 0.848, w: 0.78, d: 0.118, h: 0.082, rim: 0.462, front: 0.94 } as const;
+/** `z` is the front foot; the box leans towards the player on a wedge. */
+const DOLUBAKO = { y: 1.797, z: 0.765, w: 0.62, h: 0.07, d: 0.3, lean: 0.14, crest: 0.066 } as const;
+const DATA_LAMP = { y: 2.075, z: 0.7, w: 0.9, h: 0.29 } as const;
+/** Player's stool, well left of centre: the view past the right shoulder keeps the glass, the bet lamps and the GOGO lamp. */
+export const JUGGLER_SEAT = { x: -0.38, z: 1.46, h: 0.47 } as const;
 
 const fromJuggler = (at: Vec3, x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 => out.set(at.x + z, y, at.z - x);
 
@@ -2500,9 +2505,10 @@ const MEDAL = { mat: null as THREE.MeshStandardMaterial | null, glint: null as T
 function medalMaterials(lib: MaterialLibrary): { mat: THREE.MeshStandardMaterial; glint: THREE.PointsMaterial; ring: THREE.MeshBasicMaterial } {
   const mat = lib.material('juggler-medals', () => {
     const m = lib.plate(0xffc640, 0.42).clone();
-    m.color.setHex(0xf0a820);
-    m.emissive.setHex(0xa86400);
-    m.emissiveIntensity = 0.5;
+    m.color.setHex(0xffbe34);
+    m.emissive.setHex(0x8a5000);
+    m.emissiveIntensity = 0.3;
+    m.vertexColors = true;
     return m;
   });
   const glint = lib.material('juggler-glint', () => new THREE.PointsMaterial({ color: 0xfff0b8, map: lib.softGlow(), size: 0.07, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
@@ -2510,40 +2516,8 @@ function medalMaterials(lib: MaterialLibrary): { mat: THREE.MeshStandardMaterial
   return Object.assign(MEDAL, { mat, glint, ring });
 }
 
-/** Medals seen edge-on and face-on through the side of a box. One texture height is a full box. */
-function medalWall(lib: MaterialLibrary): THREE.MeshStandardMaterial {
-  return lib.canvas('juggler-medal-wall', 1024, 192, (ctx, w, h) => {
-    ctx.fillStyle = '#4a2600';
-    ctx.fillRect(0, 0, w, h);
-    const rnd = createRng(77);
-    for (let y = h + 20; y > -30; y -= 15) for (let x = -20 + rnd() * 20; x < w + 30; x += 34 + rnd() * 12) {
-      ctx.save();
-      ctx.translate(x, y + rnd() * 8);
-      ctx.rotate((rnd() - 0.5) * 1.1);
-      ctx.scale(1, 0.3 + rnd() * 0.7);
-      const g = ctx.createLinearGradient(-20, -24, 18, 24);
-      g.addColorStop(0, '#ffdf50');
-      g.addColorStop(0.4, '#f2a008');
-      g.addColorStop(1, '#7a4200');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(0, 0, 26, 0, TAU);
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#6e4206';
-      ctx.stroke();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255, 214, 70, 0.8)';
-      ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, TAU);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }, 0.3);
-}
-
-function shimmerMedals(t: number): void {
-  if (MEDAL.mat) MEDAL.mat.emissiveIntensity = 0.5 + 0.2 * Math.sin(t * 2.6);
+export function shimmerMedals(t: number): void {
+  if (MEDAL.mat) MEDAL.mat.emissiveIntensity = 0.32 + 0.12 * Math.sin(t * 2.6);
   if (MEDAL.glint) {
     const beat = Math.max(0, Math.sin(t * 3.1));
     MEDAL.glint.opacity = 0.25 + 0.75 * beat * beat;
@@ -2552,30 +2526,177 @@ function shimmerMedals(t: number): void {
   if (MEDAL.ring) MEDAL.ring.opacity = 0.42 + 0.24 * Math.sin(t * 2.4);
 }
 
-/** Loose medals heaped over a rounded rectangle, unit height; scale Y for how full the vessel is. */
+/** Loose medals filling a rectangle to its corners, unit height; scale Y for how full the vessel is. */
 function medalHeap(w: number, d: number, h: number, n: number): { heap: THREE.BufferGeometry; glints: THREE.BufferGeometry } {
   const pb = new PartBuilder();
   const rnd = createRng(n);
   const points: number[] = [];
-  const dome = new THREE.SphereGeometry(1, 18, 8, 0, TAU, 0, Math.PI / 2);
-  dome.scale(w * 0.49, h * 0.86, d * 0.49);
-  pb.add(dome, 0xffffff);
-  for (let i = 0; i < n; i++) {
-    const a = i * 2.39996;
-    const r = Math.sqrt((i + 0.5) / n);
-    // Push the disc of points out towards the corners
-    const c = Math.cos(a);
-    const sn = Math.sin(a);
-    const q = Math.min(1.22, 1 / Math.max(Math.abs(c), Math.abs(sn)));
-    const x = (c * r * q * w) / 2.3;
-    const z = (sn * r * q * d) / 2.4;
-    const y = h * (1 - r * r * 0.86) + rnd() * 0.006;
-    pb.cyl(0xffffff, x, y, z, 0.0165, 0.0165, 0.0042, 12, { rx: (rnd() - 0.5) * 1.1 + sn * r * 0.35, rz: (rnd() - 0.5) * 1.1 - c * r * 0.35 });
-    if (i % 17 === 4) points.push(x, y + 0.012, z);
+  const crest = (x: number, z: number): number => {
+    const u = Math.min(1, Math.abs((2 * x) / w));
+    const v = Math.min(1, Math.abs((2 * z) / d));
+    return h * ((1 - u ** 2.8) * (1 - v ** 2.8)) ** 0.75;
+  };
+  // Shaded bed: whatever shows between the loose ones is more medals, deeper down
+  const bed = new THREE.PlaneGeometry(w, d, 24, 12).rotateX(-Math.PI / 2);
+  const at = bed.getAttribute('position');
+  for (let i = 0; i < at.count; i++) at.setY(i, crest(at.getX(i), at.getZ(i)) * 0.9 - 0.004);
+  bed.computeVertexNormals();
+  pb.add(bed, 0x4a3414);
+  const cols = Math.max(2, Math.round(Math.sqrt((n * w) / d)));
+  const rows = Math.max(2, Math.ceil(n / cols));
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const x = ((c + 0.5 + (rnd() - 0.5) * 0.9 + (r % 2 ? 0.25 : -0.25)) / cols - 0.5) * (w - 0.026);
+    const z = ((r + 0.5 + (rnd() - 0.5) * 0.9) / rows - 0.5) * (d - 0.026);
+    const y = crest(x, z) + rnd() * 0.006;
+    const tone = 0.74 + rnd() * 0.26;
+    const lean = 0.9 * (1 - 0.4 * rnd());
+    pb.cyl(new THREE.Color(tone, tone * (0.94 + rnd() * 0.06), tone * 0.92).getHex(), x, y, z, 0.0165, 0.0165, 0.0036, 12, {
+      rx: (rnd() - 0.5) * lean + (z / d) * 0.9, rz: (rnd() - 0.5) * lean - (x / w) * 0.5
+    });
+    if ((r * cols + c) % 19 === 4) points.push(x, y + 0.012, z);
+  }
+  // The flanks are steep: medals lie against them all the way down
+  for (let i = 0; i < n * 0.7; i++) {
+    const long = rnd() < w / (w + d);
+    const side = rnd() < 0.5 ? -1 : 1;
+    const along = rnd() * 2 - 1;
+    const inset = 1 - rnd() * 0.16;
+    const x = (long ? along * 0.95 : side * inset) * (w / 2 - 0.008);
+    const z = (long ? side * inset : along * 0.95) * (d / 2 - 0.008);
+    const tone = 0.7 + rnd() * 0.3;
+    pb.cyl(new THREE.Color(tone, tone * 0.97, tone * 0.92).getHex(), x, crest(x, z) + 0.003, z, 0.0165, 0.0165, 0.0036, 12, {
+      rx: long ? side * (0.5 + rnd() * 0.6) : (rnd() - 0.5) * 0.6, rz: long ? (rnd() - 0.5) * 0.6 : -side * (0.5 + rnd() * 0.6)
+    });
   }
   const glints = new THREE.BufferGeometry();
   glints.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   return { heap: pb.build(), glints };
+}
+
+/** One horizontal section of a moulded vessel: half-sizes come from `w` and `d`, `r` rounds its corners. */
+type Section = readonly [w: number, d: number, y: number, r: number];
+
+/** Skin over stacked rounded rectangles. Sections inside one group blend smoothly; groups meet in a crease. */
+function mouldedShell(pb: PartBuilder, color: number, groups: ReadonlyArray<readonly Section[]>): void {
+  const SEG = 6;
+  const ring = ([w, d, y, r]: Section): number[] => {
+    const out: number[] = [];
+    for (const [sx, sz, from] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (let i = 0; i <= SEG; i++) {
+      const a = ((from + i / SEG) * Math.PI) / 2;
+      out.push(sx * (w / 2 - r) + Math.cos(a) * r, y, sz * (d / 2 - r) + Math.sin(a) * r);
+    }
+    return out;
+  };
+  const n = (SEG + 1) * 4;
+  for (const group of groups) {
+    const pos = group.flatMap(ring);
+    const index: number[] = [];
+    if (group.length === 1) {
+      // A lone section is a floor
+      const [, , y] = group[0];
+      pos.push(0, y, 0);
+      for (let i = 0; i < n; i++) index.push(n, (i + 1) % n, i);
+    }
+    for (let g = 0; g < group.length - 1; g++) for (let i = 0; i < n; i++) {
+      const a = g * n + i;
+      const b = g * n + ((i + 1) % n);
+      index.push(a, a + n, b, b, a + n, b + n);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+    pb.add(geo, color);
+  }
+}
+
+/** Dolubako: tapered tub, rolled rim and a dished grip flaring out at either short end. `w` and `d` are taken at the mouth. */
+function dolubakoShell(w: number, h: number, d: number): THREE.BufferGeometry {
+  const pb = new PartBuilder();
+  const white = 0xffffff;
+  const lip = 0.013;
+  const r = d * 0.13;
+  mouldedShell(pb, white, [
+    [[w * 0.84, d * 0.76, 0, r * 0.7]],
+    [[w * 0.84, d * 0.76, 0, r * 0.7], [w * 0.855, d * 0.785, h * 0.05, r * 0.75], [w * 0.885, d * 0.84, h * 0.4, r * 0.8], [w * 0.925, d * 0.9, h * 0.68, r * 0.9]],
+    // Step pressed into the wall under the rim
+    [[w * 0.925, d * 0.9, h * 0.68, r * 0.9], [w * 0.945, d * 0.935, h * 0.7, r * 0.9], [w * 0.95, d * 0.94, h * 0.78, r * 0.95], [w * 0.985, d * 0.975, h * 0.88, r]],
+    [
+      [w, d, h * 0.88, r], [w + lip * 1.6, d + lip * 1.6, h * 0.89, r + lip], [w + lip * 2, d + lip * 2, h * 0.94, r + lip], [w + lip * 1.7, d + lip * 1.7, h * 0.985, r + lip],
+      [w + lip, d + lip, h, r + lip * 0.5], [w - lip * 0.4, d - lip * 0.4, h * 0.99, r], [w - lip, d - lip, h * 0.95, r]
+    ],
+    [[w - lip, d - lip, h * 0.95, r], [w * 0.91, d * 0.87, h * 0.5, r * 0.85], [w * 0.84, d * 0.76, h * 0.07, r * 0.7]],
+    [[w * 0.84, d * 0.76, h * 0.07, r * 0.7]]
+  ]);
+  // Ribs down the long sides
+  for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
+    pb.box(white, (i - 2) * w * 0.19, h * 0.36, s * d * 0.424, 0.008, h * 0.6, 0.01, { rx: s * Math.atan2(d * 0.07, h * 0.68) });
+  }
+  // Grips: a shallow dish running out to a raised edge that turns down and back under, wider at its far corners
+  const reach = Math.min(0.085, w * 0.145);
+  const section: Array<[out: number, lift: number]> = [
+    [-0.08, 0.02], [0.08, 0], [0.2, -0.1], [0.4, -0.17], [0.62, -0.16], [0.8, -0.07], [0.91, 0.03], [0.98, 0.02], [1, -0.06], [0.99, -0.3], [0.93, -0.33], [0.88, -0.2], [0.7, -0.27], [0.4, -0.31], [0.1, -0.3]
+  ];
+  const ROWS = 16;
+  for (const s of [-1, 1]) {
+    const pos: number[] = [];
+    const index: number[] = [];
+    section.forEach(([out, lift], k) => {
+      for (let i = 0; i <= ROWS; i++) {
+        const u = (i / ROWS) * 2 - 1;
+        pos.push(
+          s * (w / 2 + lip * 0.5 + out * reach * (0.84 + 0.16 * u * u)),
+          h * 0.985 + lift * reach + 0.1 * reach * Math.abs(u) ** 6 * Math.max(0, out),
+          u * (d / 2 + lip * 0.3) * (0.82 + 0.2 * Math.max(0, out) ** 1.5)
+        );
+        if (k && i) {
+          const a = k * (ROWS + 1) + i;
+          const b = a - ROWS - 1;
+          if (s > 0) index.push(b - 1, b, a - 1, b, a, a - 1);
+          else index.push(b - 1, a - 1, b, b, a - 1, a);
+        }
+      }
+    });
+    const grip = new THREE.BufferGeometry();
+    grip.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    grip.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+    grip.setIndex(index);
+    grip.computeVertexNormals();
+    pb.add(grip, white);
+  }
+  return pb.build();
+}
+
+const dolubakoGeometry = new Map<string, { shell: THREE.BufferGeometry; fill: ReturnType<typeof medalHeap> }>();
+
+/** A red medal box whose heap follows the count put into it. The shelf boxes and the one in the protagonist's arms are the same mould. */
+export class Dolubako {
+  readonly root = new THREE.Group();
+  private readonly fill = new THREE.Group();
+  private level = 0;
+
+  constructor(lib: MaterialLibrary, w: number, private readonly h: number, d: number, private readonly crest: number) {
+    const key = `${w}:${h}:${d}`;
+    let geo = dolubakoGeometry.get(key);
+    if (!geo) dolubakoGeometry.set(key, (geo = { shell: dolubakoShell(w, h, d), fill: medalHeap(w * 0.93, d * 0.9, crest, 330) }));
+    const { mat, glint } = medalMaterials(lib);
+    const shell = new THREE.Mesh(geo.shell, lib.dolubakoPlastic());
+    const heap = new THREE.Mesh(geo.fill.heap, mat);
+    for (const m of [shell, heap]) m.castShadow = m.receiveShadow = true;
+    this.fill.add(heap, new THREE.Points(geo.fill.glints, glint));
+    this.fill.visible = false;
+    this.root.add(shell, this.fill);
+  }
+
+  /** Eases towards `medals`; a first handful already covers the floor, 1,500 stand well above the rim. */
+  show(medals: number, dt: number): void {
+    this.level = damp(this.level, medals > 0 ? 0.1 + 0.9 * Math.min(1, medals / 1500) ** 0.55 : 0, 9, dt);
+    this.fill.visible = this.level > 0.03;
+    const rise = Math.min(1, this.level * 2.6);
+    this.fill.position.y = this.h * (0.3 + 0.52 * rise);
+    this.fill.scale.set(0.93 + 0.07 * rise, 0.45 + 0.55 * this.level, 0.9 + 0.1 * rise);
+  }
 }
 
 /** Everything on a pachislot that never moves, in its own frame, laid out after the house's reference machine. */
@@ -2599,7 +2720,7 @@ function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
   for (const s of [-1, 1]) batch.box(black, s * 0.4275, D.y, 0.37, 0.125, D.window * 2, 0.74);
   // Silver cheeks: tray nose, waist, deck, glass and crown in one profile
   const nose: Array<[number, number]> = [
-    [-0.35, 0.02], [0.96, 0.02], [1.0, 0.06], [1.0, 0.25], [0.9, 0.33], [0.79, 0.37], [0.78, 0.42], [0.79, 0.88], [0.91, 0.9], [0.93, 0.925],
+    [-0.35, 0.02], [0.79, 0.02], [0.8, 0.04], [0.8, 0.24], [0.915, 0.31], [0.95, 0.35], [0.958, 0.455], [0.945, 0.472], [0.8, 0.484], [0.782, 0.51], [0.79, 0.88], [0.91, 0.9], [0.93, 0.925],
     [0.93, 1.03], [0.905, 1.055], [0.81, 1.085], [0.775, 1.11], [0.775, 1.53], [0.805, 1.56], [0.805, 1.73], [0.77, 1.78], [-0.35, 1.78]
   ];
   for (const s of [-1, 1]) batch.add(silver, sideProfile(nose, s * 0.516, 0.05), 0, 0, 0);
@@ -2667,10 +2788,20 @@ function pachislotShell(lib: MaterialLibrary, batch: GeometryBatch): void {
   flat('waist', 0.965, 0.4386, 0, 0.655, 0.7655);
   for (const s of [-1, 1]) {
     batch.box(silver, 0, 0.655 + s * 0.226, 0.76, 0.985, 0.014, 0.03);
-    flat('grille', 0.26, 0.065, s * 0.33, 0.345, 0.7435);
+    flat('grille', 0.26, 0.065, s * 0.33, 0.175, 0.7435);
   }
-  batch.box(black, 0, 0.345, 0.752, 0.2, 0.05, 0.02);
-  batch.add(lib.flat(0x141417, 0.42, 0.2), sideProfile([[0.72, 0.06], [0.99, 0.06], [1.02, 0.1], [1.02, 0.255], [1.0, 0.262], [0.975, 0.25], [0.962, 0.17], [0.72, 0.16]], 0, 0.985, 0.003), 0, 0, 0);
+  batch.box(black, 0, 0.175, 0.752, 0.2, 0.05, 0.02);
+  const T = JUGGLER_TRAY;
+  const basin = lib.flat(0x101013, 0.3, 0.25);
+  batch.add(basin, sideProfile([
+    [0.73, 0.255], [0.8, 0.255], [0.905, 0.318], [T.front - 0.006, 0.352], [T.front, T.rim - 0.01], [T.front - 0.022, T.rim - 0.01], [0.905, T.y + 0.014], [0.888, T.y], [0.782, T.y - 0.004], [0.774, T.rim - 0.03], [0.73, T.rim - 0.03]
+  ], 0, 0.985, 0.003), 0, 0, 0);
+  // Rolled chrome rim, a bright bead along the nose and the payout mouth with its lamp
+  batch.cyl(silver, 0, T.rim - 0.006, T.front - 0.01, 0.012, 0.012, 0.984, 18, { rz: Math.PI / 2 });
+  batch.box(silver, 0, 0.352, T.front + 0.001, 0.96, 0.006, 0.008);
+  batch.box(chrome, 0, T.rim - 0.022, 0.776, 0.3, 0.034, 0.008);
+  batch.box(black, 0, T.rim - 0.024, 0.7815, 0.27, 0.022, 0.004);
+  batch.box(lib.emissive(0xffe2b0, 0.9), 0, T.rim - 0.003, 0.779, 0.86, 0.004, 0.008, { cast: false });
 }
 
 /** Ticket-machine style lender beside each cabinet: note slot, IC card slot, two keys and a chute. */
@@ -2721,8 +2852,9 @@ function sandUnit(lib: MaterialLibrary, batch: GeometryBatch, denom: number): vo
   }, 0.5);
   batch.add(face, new THREE.PlaneGeometry(SAND.w - 0.03, 0.76), x, 1.3, 0.7595, { keepUv: true, cast: false });
   // Nozzle swung over the tray
-  batch.box(lib.plate(), x + 0.05, 0.56, 0.86, 0.06, 0.05, 0.24, { ry: 0.5 });
-  batch.cyl(lib.plate(), x + 0.1, 0.5, 0.96, 0.026, 0.03, 0.1, 14);
+  batch.box(lib.plate(), x + 0.13, 0.59, 0.85, 0.2, 0.044, 0.05);
+  batch.box(lib.plate(), x + 0.05, 0.59, 0.79, 0.05, 0.044, 0.15);
+  batch.cyl(lib.plate(), x + 0.215, 0.545, 0.85, 0.023, 0.027, 0.09, 16);
 }
 const SAND = { x: -0.665, w: 0.205, led: { x: -0.665, y: 1.1655 } } as const;
 
@@ -2762,7 +2894,9 @@ function buildJugglerIsland(lib: MaterialLibrary, batch: GeometryBatch, parts: P
         batch.add(plate, new THREE.PlaneGeometry(0.34, 0.16), 0.895, 1.55, 0.637, { keepUv: true, cast: false });
         batch.box(lib.emissive(0xffb45a, 1.3), 0.895, 1.3, 0.634, 0.02, 0.22, 0.012, { cast: false });
         // Lamp box over the shelf
-        batch.box(black, 0, DATA_LAMP.y, 0.17, DATA_LAMP.w + 0.05, DATA_LAMP.h + 0.04, 1.03);
+        batch.box(black, 0, DATA_LAMP.y + 0.005, 0.17, DATA_LAMP.w + 0.05, DATA_LAMP.h + 0.03, 1.03);
+        // Wedge that tips the medal box towards the seat
+        batch.add(black, sideProfile([[DOLUBAKO.z - 0.29, 1.795], [DOLUBAKO.z - 0.04, 1.795], [DOLUBAKO.z - 0.04, 1.8], [DOLUBAKO.z - 0.29, 1.833]], 0, 0.46, 0.002), 0, 0, 0);
         for (const s of [-1, 1]) batch.box(gold, s * (DATA_LAMP.w / 2 + 0.014), DATA_LAMP.y, 0.69, 0.016, DATA_LAMP.h + 0.04, 0.02);
         stool(parts, JUGGLER_SEAT.x, JUGGLER_SEAT.z, 0x8a1422, JUGGLER_SEAT.h);
       });
@@ -2788,9 +2922,7 @@ interface JugglerKit {
   cap: THREE.BufferGeometry;
   ring: THREE.BufferGeometry;
   eject: THREE.BufferGeometry;
-  boxShell: THREE.BufferGeometry;
   tray: ReturnType<typeof medalHeap>;
-  box: ReturnType<typeof medalHeap>;
   halo: THREE.BufferGeometry;
 }
 let jugglerKit: JugglerKit | null = null;
@@ -2807,23 +2939,11 @@ function sharedJugglerKit(): JugglerKit {
   cap.rotateX(Math.PI / 2);
   const eject = new THREE.CylinderGeometry(0.03, 0.032, 0.028, 32);
   eject.rotateX(Math.PI / 2);
-  // Open smoked box: floor, four walls and a rolled lip
-  const { w, h, d } = DOLUBAKO;
-  const shell = new PartBuilder();
-  shell.box(0xffffff, 0, 0.005, 0, w, 0.01, d);
-  for (const s of [-1, 1]) {
-    shell.box(0xffffff, 0, h / 2, s * (d / 2 - 0.005), w, h, 0.01);
-    shell.box(0xffffff, s * (w / 2 - 0.005), h / 2, 0, 0.01, h, d);
-    shell.box(0xffffff, 0, h, s * d / 2, w + 0.03, 0.014, 0.026);
-    shell.box(0xffffff, s * w / 2, h, 0, 0.026, 0.014, d + 0.03);
-  }
   jugglerKit = {
     drum: drumGeometry(JUGGLER_REEL_STOPS, JUGGLER_DRUM.r, JUGGLER_DRUM.w, 5),
     rod, ball, cap, eject,
     ring: new THREE.TorusGeometry(0.043, 0.0068, 10, 32),
-    boxShell: shell.build(),
-    tray: medalHeap(JUGGLER_TRAY.w, JUGGLER_TRAY.d, JUGGLER_TRAY.h, 110),
-    box: medalHeap(DOLUBAKO.w - 0.04, DOLUBAKO.d - 0.04, 0.055, 190),
+    tray: medalHeap(JUGGLER_TRAY.w, JUGGLER_TRAY.d, JUGGLER_TRAY.h, 230),
     halo: new THREE.PlaneGeometry(0.62, 0.62)
   };
   return jugglerKit;
@@ -2855,14 +2975,11 @@ class JugglerRig {
   private readonly led: ReturnType<MaterialLibrary['jugglerReadout']>;
   private readonly data: ReturnType<MaterialLibrary['dataLamp']>;
   private readonly tray = new THREE.Group();
-  private readonly fill = new THREE.Group();
-  private readonly fillBed: THREE.Mesh;
-  private readonly fillTop = new THREE.Group();
+  private readonly dolubako: Dolubako;
   private readonly boxRing: THREE.Object3D;
   private readonly cardLed: THREE.Mesh;
   private readonly cardHalo: THREE.Mesh;
   private trayLevel = 0;
-  private boxLevel = 0;
   private glow = 0;
 
   constructor(private readonly lib: MaterialLibrary, spec: JugglerMachineSpec) {
@@ -2924,7 +3041,7 @@ class JugglerRig {
     this.fine.add(this.eject);
 
     // Lower tray
-    this.tray.position.set(0, JUGGLER_TRAY.y, JUGGLER_TRAY.z);
+    this.tray.position.set(JUGGLER_TRAY.x, JUGGLER_TRAY.y, JUGGLER_TRAY.z);
     add(this.tray, kit.tray.heap, medals.mat, 0, 0, 0);
     this.tray.add(new THREE.Points(kit.tray.glints, medals.glint));
     this.tray.visible = false;
@@ -2934,21 +3051,13 @@ class JugglerRig {
     this.box.name = `${spec.id}:dolubako`;
     this.box.userData = { pickKind: 'dolubako', machineId: spec.id };
     this.box.position.set(0, DOLUBAKO.y, DOLUBAKO.z);
-    const smoked = lib.material('dolubako', () => new THREE.MeshStandardMaterial({ color: 0x2f86e0, roughness: 0.55, transparent: true, opacity: 0.11, emissive: 0x0a3a80, emissiveIntensity: 0.06, side: THREE.DoubleSide }));
-    add(this.box, kit.boxShell, smoked, 0, 0, 0).renderOrder = 2;
-    const bed = new THREE.BoxGeometry(DOLUBAKO.w - 0.03, 1, DOLUBAKO.d - 0.03);
-    bed.translate(0, 0.5, 0);
-    this.fillBed = add(this.fill, bed, medalWall(lib), 0, 0.011, 0);
-    add(this.fillTop, kit.box.heap, medals.mat, 0, 0, 0);
-    this.fillTop.add(new THREE.Points(kit.box.glints, medals.glint));
-    this.fill.add(this.fillTop);
-    this.fill.visible = false;
-    this.box.add(this.fill);
+    this.box.rotation.x = DOLUBAKO.lean;
+    this.dolubako = new Dolubako(lib, DOLUBAKO.w, DOLUBAKO.h, DOLUBAKO.d, DOLUBAKO.crest);
+    this.dolubako.root.position.z = -DOLUBAKO.d / 2;
+    this.box.add(this.dolubako.root);
+    // A thread of light along its foot while there is something to take or to pour in
     const ring = new GeometryBatch();
-    for (const s of [-1, 1]) for (const y of [0.004, DOLUBAKO.h + 0.01]) {
-      ring.box(medals.ring, 0, y, s * (DOLUBAKO.d / 2 + 0.018), DOLUBAKO.w + 0.05, 0.007, 0.007, { cast: false, receive: false });
-      ring.box(medals.ring, s * (DOLUBAKO.w / 2 + 0.022), y, 0, 0.007, 0.007, DOLUBAKO.d + 0.04, { cast: false, receive: false });
-    }
+    ring.box(medals.ring, 0, 0.003, -0.018, DOLUBAKO.w * 0.9, 0.005, 0.005, { cast: false, receive: false });
     [this.boxRing] = ring.build(this.box);
     this.boxRing.visible = false;
     this.group.add(this.box);
@@ -2989,28 +3098,14 @@ class JugglerRig {
 
     // Medals ease to their new level instead of jumping
     const level = (n: number, full: number): number => (n > 0 ? 0.16 + 0.84 * Math.min(1, n / full) ** 0.62 : 0);
-    this.boxLevel = damp(this.boxLevel, level(j.dolubakoMedals, 1500), 9, dt);
-    this.fill.visible = this.boxLevel > 0.02;
-    if (this.fill.visible) {
-      const top = this.boxLevel * (DOLUBAKO.h - 0.022);
-      if (Math.abs(this.fillBed.scale.y - top) > 1e-5) {
-        // Pressed against the wall the medals keep their size; only more rows come into sight
-        const uv = this.fillBed.geometry.getAttribute('uv');
-        const pos = this.fillBed.geometry.getAttribute('position');
-        for (let i = 0; i < 24; i++) if (i < 8 || i > 15) uv.setY(i, (pos.getY(i) * top) / DOLUBAKO.h);
-        uv.needsUpdate = true;
-      }
-      this.fillBed.scale.y = top;
-      this.fillTop.position.y = 0.008 + top;
-      this.fillTop.scale.y = 0.35 + 0.65 * this.boxLevel;
-    }
+    this.dolubako.show(j.dolubakoMedals, dt);
     this.boxRing.visible = j.dolubakoMedals > 0 || j.trayMedals >= 50;
 
     this.fine.visible = this.distance < JUGGLER_NEAR;
     if (!this.fine.visible) return;
     this.trayLevel = damp(this.trayLevel, level(j.trayMedals, 400), 9, dt);
     this.tray.visible = this.trayLevel > 0.02;
-    this.tray.scale.set(0.45 + 0.55 * Math.min(1, this.trayLevel * 1.5), Math.max(0.05, this.trayLevel), 0.7 + 0.3 * this.trayLevel);
+    this.tray.scale.set(0.5 + 0.5 * Math.min(1, this.trayLevel * 1.6), Math.max(0.05, this.trayLevel), 0.94 + 0.06 * this.trayLevel);
 
     this.lever.rotation.x = JUGGLER_LEVER.rest + clamp01(j.leverPull) * JUGGLER_LEVER.swing;
     for (let i = 0; i < 3; i++) {
@@ -3019,7 +3114,8 @@ class JugglerRig {
     }
     this.ejectCap.position.z = -clamp01(j.ejectButtonPress) * 0.014;
     this.tiles.forEach((tile, i) => {
-      const lit = i < 3 ? j.betMedals >= 3 - i : j.statusLamps[JUGGLER_STATUS[i - 3][1]];
+      // 3 over 2 over 1: a two-medal bonus game leaves the top one dark
+      const lit = i < 3 ? j.betMedals >= Number(tile.label) : j.statusLamps[JUGGLER_STATUS[i - 3][1]];
       if (lit === tile.lit) return;
       tile.lit = lit;
       tile.mesh.material = this.lib.jugglerTile(tile.label, lit);
@@ -3511,6 +3607,154 @@ function buildPrizeExchange(lib: MaterialLibrary, batch: GeometryBatch, parts: P
     const sign = lib.sign('景品交換所', { width: w - 0.16, height: 0.6, background: '#2a0810', color: '#ffe9b8', glow: '#ffae3c', border: '#ffd06a', emissive: 0.6 });
     for (const s of [-1, 1]) batch.add(sign, new THREE.PlaneGeometry(w - 0.16, 0.6), 0, 2.85, -d / 2 + 0.1 + s * 0.084, { ry: s > 0 ? 0 : Math.PI, keepUv: true, cast: false });
   });
+}
+
+/** Where the counter's live parts sit, in its own frame: local +Z faces the guest. */
+const COUNTER = { x: -0.34, hopper: { y: 0.94, z: 0.31, w: 1.16, d: 0.6 }, panel: { y: 1.465, z: -0.05, w: 1.04, h: 0.455 }, slot: { x: 0.56, y: 0.735, z: 0.678 } } as const;
+
+/** Jet counter: a stainless cabinet with a tilted funnel on its deck, an emerald display behind it and a table for the empties. */
+function buildMedalCounter(lib: MaterialLibrary, batch: GeometryBatch, parts: PartBuilder, p: InteriorPropSpec): void {
+  const { x: d, y: h, z: w } = p.size;
+  fixture(batch, parts, p.pos.x, p.pos.y - h / 2, p.pos.z, -Math.PI / 2, () => {
+    const steel = lib.brushedSteel();
+    const chrome = lib.plate();
+    const dark = lib.flat(0x12161b, 0.4, 0.25);
+    const emerald = lib.emissive(0x24f29a, 1.7);
+    const { x, hopper, panel, slot } = COUNTER;
+    const bw = 1.72;
+    const back = -d / 2;
+    batch.box(dark, x, 0.05, 0, bw - 0.08, 0.1, d - 0.16);
+    // One folded sheet: kick plate, door, sloping deck, tower
+    batch.add(steel, sideProfile([[back, 0.1], [0.626, 0.1], [0.656, 0.13], [0.656, 0.82], [0.616, 0.86], [-0.074, 0.955], [-0.074, h - 0.1], [-0.12, h - 0.03], [back, h - 0.03]], x, bw, 0.014), 0, 0, 0);
+    for (const s of [-1, 1]) {
+      batch.box(chrome, x + s * (bw / 2 - 0.02), 0.48, 0.676, 0.026, 0.7, 0.012);
+      batch.box(emerald, x + s * (bw / 2 - 0.058), 0.48, 0.68, 0.012, 0.66, 0.008, { cast: false });
+    }
+    // Service door: seam, handle, vents
+    batch.box(dark, x - 0.16, 0.42, 0.6715, 0.9, 0.5, 0.004);
+    batch.box(steel, x - 0.16, 0.42, 0.674, 0.888, 0.488, 0.006);
+    batch.box(chrome, x + 0.2, 0.42, 0.69, 0.022, 0.16, 0.022);
+    for (let i = 0; i < 5; i++) batch.box(dark, x - 0.34, 0.27 + i * 0.03, 0.678, 0.38, 0.011, 0.002, { cast: false });
+
+    // Hopper: an open funnel of steel leaning towards the guest over the jet rollers
+    const funnel = new PartBuilder();
+    const { w: fw, d: fd } = hopper;
+    mouldedShell(funnel, 0xffffff, [
+      [[fw * 0.5, fd * 0.42, -0.06, 0.03], [fw * 0.52, fd * 0.45, 0, 0.035], [fw, fd, 0.19, 0.05]],
+      [[fw, fd, 0.19, 0.05], [fw + 0.022, fd + 0.022, 0.192, 0.06], [fw + 0.026, fd + 0.026, 0.204, 0.06], [fw + 0.012, fd + 0.012, 0.211, 0.055], [fw - 0.012, fd - 0.012, 0.204, 0.05]],
+      [[fw - 0.012, fd - 0.012, 0.204, 0.05], [fw * 0.5, fd * 0.42, 0.018, 0.03]]
+    ]);
+    const cone = funnel.build();
+    // The sheet around it carries no vertex colours, and merged parts must agree
+    cone.deleteAttribute('color');
+    batch.add(steel, cone, x, hopper.y, hopper.z, { rx: 0.2 });
+    batch.box(dark, x, hopper.y + 0.02, hopper.z, fw * 0.5, 0.012, fd * 0.42, { rx: 0.2 });
+    for (let i = 0; i < 7; i++) batch.cyl(chrome, x + (i - 3) * 0.082, hopper.y + 0.034, hopper.z, 0.011, 0.011, fd * 0.4, 12, { rx: Math.PI / 2 + 0.2 });
+
+    // Tower: framed display, start key, sign across the top
+    batch.box(dark, x, panel.y, -0.058, panel.w + 0.08, panel.h + 0.07, 0.02);
+    for (const s of [-1, 1]) batch.box(chrome, x, panel.y + s * (panel.h / 2 + 0.04), -0.05, panel.w + 0.09, 0.012, 0.022);
+    batch.box(chrome, x, h + 0.085, -0.34, bw, 0.22, 0.36);
+    batch.box(emerald, x, h - 0.028, -0.154, bw - 0.08, 0.012, 0.012, { cast: false });
+    const sign = lib.sign('メダル計数機', { width: bw - 0.06, height: 0.19, background: '#0b1512', color: '#e9fff5', glow: '#2dffa0', emissive: 0.34 });
+    batch.add(sign, new THREE.PlaneGeometry(bw - 0.06, 0.19), x, h + 0.085, -0.156, { keepUv: true, cast: false });
+
+    // Receipt printer in the front sheet
+    batch.box(dark, x + slot.x, slot.y, slot.z - 0.004, 0.34, 0.15, 0.014);
+    batch.box(chrome, x + slot.x, slot.y + 0.012, slot.z + 0.004, 0.26, 0.022, 0.012);
+    batch.box(lib.flat(0x000000, 0.9), x + slot.x, slot.y + 0.012, slot.z + 0.011, 0.22, 0.007, 0.002, { cast: false });
+    batch.box(emerald, x + slot.x + 0.142, slot.y + 0.012, slot.z + 0.006, 0.012, 0.012, 0.008, { cast: false });
+    cabinetLabel(lib, batch, 'レシート', x + slot.x, slot.y - 0.04, slot.z + 0.0045, 0.2, 0.036, '#7dffc4');
+
+    // Side table with a stack of empty boxes waiting to go back to the floor
+    const tx = x + bw / 2 + 0.42;
+    batch.box(steel, tx, 0.72, 0.04, 0.78, 0.035, 1.1);
+    batch.box(steel, tx, 0.2, 0.04, 0.72, 0.025, 1.0);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) batch.cyl(chrome, tx + sx * 0.35, 0.36, 0.04 + sz * 0.5, 0.017, 0.017, 0.72, 12);
+    const red = lib.dolubakoPlastic();
+    for (let i = 0; i < 3; i++) batch.add(red, dolubakoShell(0.5, 0.15, 0.3), tx, 0.74 + i * 0.052, 0.28, { ry: (i - 1) * 0.035 });
+    batch.add(red, dolubakoShell(0.5, 0.15, 0.3), tx, 0.215, 0.1, { ry: 0.05 });
+  });
+}
+
+/** What moves on the medal counter: the running count, medals draining through the funnel, a receipt curling out. */
+class MedalCounterRig {
+  readonly group = new THREE.Group();
+  private readonly panel: ReturnType<MaterialLibrary['counterPanel']>;
+  private readonly pour = new THREE.Group();
+  private readonly paper: THREE.Mesh;
+  private readonly seen = new Set<string>();
+  private started = false;
+  private total = 0;
+  /** Seconds since the last box was tipped in. */
+  private since = Infinity;
+
+  constructor(lib: MaterialLibrary) {
+    const spec = CASINO_LAYOUT.enterableBuildings.flatMap((b) => b.interiorProps).find((p) => p.kind === 'medal_counter');
+    this.group.visible = spec !== undefined;
+    this.group.position.set(spec?.pos.x ?? 0, 0, spec?.pos.z ?? 0);
+    this.group.rotation.y = -Math.PI / 2;
+    const { x, panel, hopper, slot } = COUNTER;
+    this.panel = lib.counterPanel();
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(panel.w, panel.h), this.panel.mat);
+    face.position.set(x, panel.y, panel.z + 0.007);
+    const { mat, glint } = medalMaterials(lib);
+    const heap = medalHeap(0.82, 0.42, 0.1, 210);
+    this.pour.add(new THREE.Mesh(heap.heap, mat), new THREE.Points(heap.glints, glint));
+    this.pour.position.set(x, hopper.y + 0.1, hopper.z);
+    this.pour.rotation.x = 0.2;
+    // Paper leaves the slot level and droops under its own weight
+    const strip = new THREE.PlaneGeometry(0.17, 0.2, 1, 12);
+    const pos = strip.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const k = clamp01((0.1 - pos.getY(i)) / 0.2);
+      pos.setXYZ(i, pos.getX(i), -0.16 * k ** 1.7, 0.07 * Math.sin(k * 1.9));
+    }
+    strip.computeVertexNormals();
+    this.paper = new THREE.Mesh(strip, lib.material('counter-receipt', () => {
+      const m = lib.canvas('counter-receipt', 256, 300, (ctx, w, h) => {
+        ctx.fillStyle = '#fbfaf4';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#1b1d22';
+        ctx.textAlign = 'center';
+        ctx.font = '800 30px "Hiragino Sans", sans-serif';
+        ctx.fillText('GOLDEN PALM', w / 2, 52);
+        for (let i = 0; i < 5; i++) ctx.fillRect(34, 84 + i * 24, i % 2 ? 120 : 186, 6);
+        for (let i = 0, bx = 36; bx < w - 40; i++) {
+          const bar = 2 + ((i * 7) % 5);
+          ctx.fillRect(bx, 222, bar, 48);
+          bx += bar + 3 + ((i * 3) % 4);
+        }
+      }).clone();
+      m.side = THREE.DoubleSide;
+      return m;
+    }));
+    this.paper.position.set(x + slot.x, slot.y + 0.012, slot.z + 0.012);
+    this.pour.visible = this.paper.visible = false;
+    this.group.add(face, this.pour, this.paper);
+  }
+
+  update(s: GameSnapshot, dt: number): void {
+    const receipts = s.player.jugglerReceipts ?? [];
+    const fresh = receipts.filter((r) => !this.seen.has(r.id));
+    for (const r of fresh) this.seen.add(r.id);
+    // Receipts already in the pocket when the hall loads were counted some other day
+    if (fresh.length > 0 && this.started) {
+      this.total = fresh.reduce((sum, r) => sum + r.medals, 0);
+      this.since = 0;
+    }
+    this.started = true;
+    this.since += dt;
+    const run = clamp01(this.since / 2.2);
+    const busy = run < 1;
+    this.panel.show(this.total * (1 - (1 - run) ** 1.6), !busy && this.since < 9);
+    this.pour.visible = busy;
+    this.pour.scale.set(1 - run * 0.5, Math.max(0.05, 1 - run), 1 - run * 0.5);
+    this.pour.position.y = COUNTER.hopper.y + 0.1 - run * 0.07;
+    const out = clamp01((this.since - 1.9) / 0.5);
+    this.paper.visible = out > 0 && this.since < 9;
+    this.paper.scale.set(1, Math.max(0.02, out), Math.max(0.02, out));
+  }
 }
 
 /** IC card settlement machine: a white parlour kiosk with a lit screen. Local +Z faces the guest. */
@@ -6574,6 +6818,7 @@ function createNodeVisual(lib: MaterialLibrary, layout: readonly EnterableBuildi
     case 'casino_poker':
     case 'casino_baccarat':
     case 'casino_prize_exchange':
+    case 'casino_medal_counter':
     case 'casino_settlement':
     case 'girls_bar_seat':
     case 'tuc_exchange': {
@@ -8796,6 +9041,7 @@ export class CityVisuals {
   private readonly yacht: THREE.Group;
   private readonly slots: SlotRig;
   private readonly jugglers: JugglerRig[];
+  private readonly counter: MedalCounterRig;
   private readonly poker: PokerRig;
   private readonly baccarat: BaccaratRig;
   /** Clickable groups on the gaming floor, tagged with `pickKind` and `machineId`. */
@@ -8825,11 +9071,12 @@ export class CityVisuals {
     this.slots = new SlotRig(lib);
     this.jugglers = JUGGLER_MACHINE_SPECS.map((spec) => new JugglerRig(lib, spec));
     for (const j of this.jugglers) this.pickRoots.push(j.box, j.eject);
+    this.counter = new MedalCounterRig(lib);
     this.poker = new PokerRig(lib);
     this.baccarat = new BaccaratRig(lib);
     this.blackjack = new BlackjackRig(lib);
     this.roulette = new RouletteRig(lib);
-    this.casinoGroup.add(this.slots.group, this.blackjack.group, this.roulette.group, this.poker.group, this.baccarat.group, ...this.jugglers.map((j) => j.group));
+    this.casinoGroup.add(this.counter.group, this.slots.group, this.blackjack.group, this.roulette.group, this.poker.group, this.baccarat.group, ...this.jugglers.map((j) => j.group));
 
     const rnd = createRng(1987);
     const batch = new GeometryBatch();
@@ -9047,6 +9294,7 @@ export class CityVisuals {
     for (const b of this.boards) b.update(s.player.isWantedCriminal === true);
     if (this.map === 'home') this.kit.update(s, events, t, dt);
     else if (this.map === 'casino') {
+      this.counter.update(s, dt);
       for (const e of events) if (e.type === 'casino_result' && e.delta > 0) this.party = e.jackpot ? 5 : 1.6;
       this.party = Math.max(0, this.party - dt);
     } else {

@@ -17,6 +17,7 @@ import {
   type GraphicsQuality,
   type HudCallbacks,
   type IHudController,
+  type DolubakoItem,
   type JugglerDenom,
   type KeyAction,
   type KeybindMap,
@@ -121,6 +122,16 @@ function setVar(el: HTMLElement, name: string, value: string): void {
 }
 
 const pct = (v: number, max: number): string => `${max > 0 ? (Math.max(0, Math.min(1, v / max)) * 100).toFixed(1) : '0'}%`;
+/** Image shipped next to the page, wherever the page is hosted. */
+function picture(path: string, cls: string): HTMLImageElement {
+  const img = h('img', cls);
+  img.src = new URL(`textures/${path}.png`, document.baseURI).href;
+  img.alt = '';
+  img.draggable = false;
+  img.decoding = 'async';
+  return img;
+}
+
 const money = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
 
 /** Clock time today, date and time otherwise. */
@@ -173,6 +184,8 @@ const CONTROLS: Array<[string, string]> = [
   ['[Shift]', 'ダッシュ・ブースト'],
   ['[Space]', 'ジャンプ・ハンドブレーキ'],
   ['[C]', 'しゃがむ'],
+  ['[B]', '武器ホイール'],
+  ['[N]', '銃の出し入れ'],
   ['[1]〜[4] [R]', '武器の切替・リロード'],
   ['[V]', '一人称ADS（SMG・小銃）'],
   ['[Tab]', 'インベントリ'],
@@ -199,6 +212,8 @@ const LOADING_TIPS = [
   '深夜0時には襲撃隊が来る。現金は家の金庫へ移しておこう',
   '地図に店の名前は載っていない。看板を見て街を覚えよう',
   'メダルは下皿とドル箱に残る。席を離れる前に回収しよう',
+  'ドル箱は計数機でレシートに、レシートは景品交換所で金景品に換わる',
+  '[B] の武器ホイールで素手に戻せる。街で銃を見せると通報される',
   '操作キーは設定の「キー配置」で変更できる。マウスのボタンも使える'
 ];
 
@@ -245,7 +260,7 @@ const REQUIRE_LABEL: Partial<Record<ShopItemSpec['id'], string>> = {
 /** The two sleeps offered at the bed. Keys work while the pointer is captured, clicks once it is free. */
 const BED_OPTIONS: Array<{ code: string; key: string; hour: number; label: string }> = [
   { code: 'KeyZ', key: 'Z', hour: 7, label: '朝07:00まで寝る' },
-  { code: 'KeyN', key: 'N', hour: 23.5, label: '23:30まで待つ(襲撃準備)' }
+  { code: 'KeyJ', key: 'J', hour: 23.5, label: '23:30まで待つ(襲撃準備)' }
 ];
 /** Evening hour from which the clock starts warning about the midnight raid. */
 const RAID_WARNING_HOUR = 21;
@@ -357,7 +372,7 @@ const KEY_GROUPS: Array<{ title: string; keys: Array<[KeyAction, string]> }> = [
   { title: 'ステルス・戦闘', keys: [
     ['fire', '射撃'], ['aim', '構え'], ['meleePunch', 'パンチ'], ['meleeKick', 'キック'],
     ['mask', 'マスクの着脱'], ['shout', '大声で威嚇'], ['subdue', '拘束・背後から制圧'], ['suppressor', 'サプレッサー'], ['smoke', 'スモーク'],
-    ['reload', 'リロード'], ['firstPerson', '一人称ADS']
+    ['weaponWheel', '武器ホイール'], ['holster', '銃の出し入れ'], ['reload', 'リロード'], ['firstPerson', '一人称ADS']
   ] },
   { title: '装備・UI', keys: [
     ['weapon1', 'ピストル'], ['weapon2', 'SMG'], ['weapon3', 'ショットガン'], ['weapon4', 'ライフル'], ['medkit', '救急キット'],
@@ -709,19 +724,56 @@ function dialog(el: HTMLElement, label: string): void {
 /* Inventory: gear, backpack, home vault                               */
 /* ------------------------------------------------------------------ */
 
-const WEAPONS: Array<{ id: Exclude<WeaponId, 'none'>; key: KeyAction; short: string }> = [
-  { id: 'pistol', key: 'weapon1', short: '拳銃' },
-  { id: 'smg', key: 'weapon2', short: 'SMG' },
-  { id: 'shotgun', key: 'weapon3', short: '散弾銃' },
-  { id: 'rifle', key: 'weapon4', short: '小銃' }
+const WEAPONS: Array<{ id: Exclude<WeaponId, 'none'>; key: KeyAction }> = [
+  { id: 'pistol', key: 'weapon1' },
+  { id: 'smg', key: 'weapon2' },
+  { id: 'shotgun', key: 'weapon3' },
+  { id: 'rifle', key: 'weapon4' }
 ];
 const TOOL_LABEL: Partial<Record<ToolId, string>> = { lockpick: 'ロックピック', mini_drill: 'ミニドリル', quiet_drill: '静音ドリル' };
 /** Mirrors the simulation's repair price per barricade tier. */
 const REPAIR_COST: Record<0 | 1 | 2, number> = { 0: 0, 1: 500, 2: 1500 };
 
+const DENOMS: readonly JugglerDenom[] = [20, 100, 500];
+const medalCount = (n: number): string => `${n.toLocaleString('en-US')}枚`;
+const PRIZES: ReadonlyArray<{ id: 'goldPrizesLarge' | 'goldPrizesMedium' | 'goldPrizesSmall'; label: string; size: string; value: number }> = [
+  { id: 'goldPrizesLarge', label: '大景品', size: 'is-large', value: 5000 },
+  { id: 'goldPrizesMedium', label: '中景品', size: 'is-medium', value: 1000 },
+  { id: 'goldPrizesSmall', label: '小景品', size: 'is-small', value: 500 }
+];
+
+/** A carried box: picture, denomination and count, then whatever belongs to the place showing it. */
+function dolubakoRow(b: DolubakoItem, ...tail: Child[]): HTMLElement {
+  return h('li', 'rr-box', picture('items/dolubako', 'rr-box-art'),
+    h('div', 'rr-box-main', h('strong', '', 'メダル入りドル箱'), h('span', '', `${b.denom}スロ　${medalCount(b.medals)}`)), ...tail);
+}
+
+function receiptRow(r: PlayerState['jugglerReceipts'][number]): HTMLElement {
+  return h('li', 'rr-receipt', h('i'), h('div', 'rr-box-main', h('strong', '', 'レシート'), h('span', '', `${r.denom}スロ　${medalCount(r.medals)}　Day ${r.issuedDay}`)), h('b', '', money(r.value)));
+}
+
+/** Everything brought out of the parlour. Hidden while there is none of it. */
+function syncParlor(root: HTMLElement, p: PlayerState): void {
+  const prizes = PRIZES.filter((x) => p[x.id] > 0);
+  const loose = DENOMS.filter((d) => p.medals[d] > 0);
+  show(root, p.dolubakoItems.length + p.jugglerReceipts.length + prizes.length + loose.length > 0);
+  const key = JSON.stringify([p.dolubakoItems, p.jugglerReceipts.map((r) => r.id), prizes.map((x) => p[x.id]), loose.map((d) => p.medals[d])]);
+  if (root.dataset.key === key) return;
+  root.dataset.key = key;
+  const list = h('ul', 'rr-parlor-list');
+  list.append(
+    ...p.dolubakoItems.map((b) => dolubakoRow(b, h('em', 'rr-tocounter', '換金不可・計数機へ'))),
+    ...p.jugglerReceipts.map(receiptRow),
+    ...prizes.map((x) => h('li', `rr-prize ${x.size}`, h('i'), h('span', '', `金景品（${x.label[0]}）${money(x.value)}`), h('b', '', `×${p[x.id]}`))));
+  root.replaceChildren(h('h4', '', 'カジノの持ち物'), ...(list.childElementCount > 0 ? [list] : []),
+    ...(loose.length > 0 ? [h('p', 'rr-loose', `手持ちメダル　${loose.map((d) => `${d}スロ ${medalCount(p.medals[d])}`).join('　')}`)] : []));
+}
+
 class InventoryPanel {
   readonly root = h('section', 'rr-modal rr-inventory');
   private readonly cash = h('strong');
+  private readonly rank = h('small', 'rr-inv-rank');
+  private readonly parlor = h('div', 'rr-parlor');
   private readonly body = h('div', 'rr-inv-body');
   private readonly guns = new Map<WeaponId, { btn: HTMLButtonElement; note: HTMLElement }>();
   private readonly silencer: HTMLButtonElement;
@@ -787,18 +839,21 @@ class InventoryPanel {
     );
     this.body.append(
       h('section', 'rr-inv-col', h('h3', '', '装備・ツール'), guns, this.silencer, this.medkit, this.hp.root, this.armor.root, this.tools),
-      h('section', 'rr-inv-col is-bag', h('div', 'rr-row', h('h3', '', 'バックパック（盗品）'), this.bagSum), this.bagBar, this.bagList),
+      h('section', 'rr-inv-col is-bag', h('div', 'rr-row', h('h3', '', 'バックパック（盗品）'), this.bagSum), this.bagBar, this.parlor, this.bagList),
       this.home
     );
     const close = button('', 'is-ghost', cb.onCloseInventory);
     close.append('閉じる ', keyCap('inventory'));
-    this.root.append(h('div', 'rr-sheet rr-inv-sheet', h('header', 'rr-sheet-head', h('h2', '', 'インベントリ'), h('div', 'rr-wallet', h('span', '', '所持金'), this.cash), close), this.body));
+    this.root.append(h('div', 'rr-sheet rr-inv-sheet', h('header', 'rr-sheet-head', h('h2', '', 'インベントリ'), this.rank, h('div', 'rr-wallet', h('span', '', '所持金'), this.cash), close), this.body));
   }
 
   update(s: GameSnapshot): void {
     const p = s.player;
     this.wallet = { cash: p.cash, vault: p.vaultCash };
     setText(this.cash, money(p.cash));
+    setText(this.rank, s.stats.rankTitle);
+    this.rank.title = s.stats.nextRankCash === null ? 'キャリア称号' : `キャリア称号　次は累計 ${money(s.stats.nextRankCash)}`;
+    syncParlor(this.parlor, p);
     for (const [id, { btn, note }] of this.guns) {
       const owned = p.ownedWeapons.includes(id);
       const on = p.equippedWeapon === id;
@@ -1241,25 +1296,33 @@ class CasinoBar {
 /* Medal box, exchange counters, confrontation                         */
 /* ------------------------------------------------------------------ */
 
-/** Small card beside the machine for moving medals between the lower tray, the box and the pocket. */
+/** Small card beside the machine for moving medals between the lower tray, its box and the boxes being carried. */
 class DolubakoPrompt {
   readonly root = h('section', 'rr-dolubako');
   machineId: string | null = null;
   private readonly name = h('strong');
   private readonly tray = h('small');
   private readonly box = h('small');
+  private readonly held = h('small');
   private readonly fill: HTMLButtonElement;
   private readonly take: HTMLButtonElement;
+  private readonly pour: HTMLButtonElement;
+  /** Carried box of this machine's denomination that would be poured next. */
+  private carried: string | null = null;
 
   constructor(cb: HudCallbacks) {
     dialog(this.root, 'ドル箱');
     this.root.removeAttribute('aria-modal');
     this.root.hidden = true;
     this.fill = button('下皿のメダルをドル箱に入れる', 'is-small', () => this.machineId && cb.onJugglerTransferTrayToDolubako(this.machineId));
-    this.take = button('ドル箱のメダルを回収する', 'is-small', () => this.machineId && cb.onJugglerPickupDolubako(this.machineId));
+    this.take = button('メダル入りドル箱を持つ', 'is-small', () => this.machineId && cb.onJugglerPickupDolubako(this.machineId));
+    this.pour = button('持っているドル箱を下皿に移す', 'is-small', () => this.carried && cb.onJugglerPourDolubakoToTray(this.carried));
     this.fill.append(this.tray);
     this.take.append(this.box);
-    this.root.append(this.name, this.fill, this.take, button('閉じる', 'is-small is-ghost', () => this.close()));
+    this.pour.append(this.held);
+    this.root.append(
+      h('header', '', picture('items/dolubako', 'rr-box-art'), h('div', '', this.name, h('p', '', '持ったドル箱はインベントリに入る'))),
+      this.fill, this.take, this.pour, button('閉じる', 'is-small is-ghost', () => this.close()));
   }
 
   open(machineId: string): void {
@@ -1279,86 +1342,137 @@ class DolubakoPrompt {
       if (this.machineId) this.close();
       return;
     }
-    setText(this.name, `${m.machineNumber}番台`);
-    setText(this.tray, `${m.trayMedals}枚`);
-    setText(this.box, `${m.dolubakoMedals}枚`);
+    setText(this.name, `${m.machineNumber}番台のドル箱`);
+    setText(this.tray, medalCount(m.trayMedals));
+    setText(this.box, medalCount(m.dolubakoMedals));
     enable(this.fill, m.trayMedals > 0);
     enable(this.take, m.dolubakoMedals > 0);
+    // Only the seat gives access to the tray, and only its own denomination fits
+    const match = s.phase === 'casino' && s.casino.activeJugglerId === m.id ? s.player.dolubakoItems.filter((b) => b.denom === m.denom) : [];
+    this.carried = match[0]?.id ?? null;
+    show(this.pour, match.length > 0);
+    if (match.length > 0) setText(this.held, `${medalCount(match[0].medals)}${match.length > 1 ? `（${match.length}箱）` : ''}`);
     show(this.root, true);
   }
 }
 
-const DENOMS: readonly JugglerDenom[] = [20, 100, 500];
-const PRIZE_LARGE = 1000;
-const PRIZE_SMALL = 200;
 type ExchangeMode = NonNullable<GameSnapshot['exchangeMode']>;
+type PrizeCounts = [large: number, medium: number, small: number];
 
-/** One sheet for the three windows medals pass through on their way to cash. */
+/** What a sum buys, biggest first. Mirrors the simulation: every denomination is cashed in on its own, its remainder handed back in medals. */
+function prizesFor(sums: readonly number[]): PrizeCounts {
+  const out: PrizeCounts = [0, 0, 0];
+  for (const sum of sums) {
+    let rest = sum;
+    PRIZES.forEach((x, i) => {
+      out[i] += Math.floor(rest / x.value);
+      rest %= x.value;
+    });
+  }
+  return out;
+}
+
+/** One sheet for the windows medals pass through on their way to cash: counter, prizes, TUC, and the card machine. */
 class ExchangePanel {
   readonly root = h('section', 'rr-modal rr-counter');
   private readonly title = h('h2');
   private readonly cash = h('strong');
-  private readonly pages: Record<ExchangeMode, HTMLElement> = { casino_prize: h('div', 'rr-counter-page'), tuc_cash: h('div', 'rr-counter-page'), ic_settlement: h('div', 'rr-counter-page') };
-  private readonly medals = new Map<JugglerDenom, { count: HTMLElement; value: HTMLElement; btn: HTMLButtonElement }>();
-  private readonly allBtn: HTMLButtonElement;
-  private readonly held: Array<{ large: HTMLElement; small: HTMLElement }> = [];
+  private readonly pages: Record<ExchangeMode, HTMLElement> = {
+    casino_medal_counter: h('div', 'rr-counter-page'), casino_prize: h('div', 'rr-counter-page'), tuc_cash: h('div', 'rr-counter-page'), ic_settlement: h('div', 'rr-counter-page')
+  };
+  private readonly boxes = h('ul', 'rr-box-list');
+  private readonly countAll: HTMLButtonElement;
+  private readonly issued = h('p', 'rr-issued');
+  private readonly receipts = h('ul', 'rr-box-list is-receipts');
+  private readonly receiptSum = h('strong');
+  private readonly gain: HTMLElement[] = [];
+  private readonly swapBtn: HTMLButtonElement;
+  private readonly warn = h('p', 'rr-box-note');
+  private readonly loose = h('div', 'rr-loose-row');
+  private readonly looseText = h('span');
+  private readonly looseBtn: HTMLButtonElement;
+  private readonly held: HTMLElement[][] = [];
   private readonly prizeValue = h('strong');
   private readonly sellBtn: HTMLButtonElement;
   private readonly card = h('strong');
   private readonly settleBtn: HTMLButtonElement;
 
-  constructor(cb: HudCallbacks) {
+  constructor(private readonly cb: HudCallbacks) {
     dialog(this.root, '交換窓口');
-    const { casino_prize: prize, tuc_cash: tuc, ic_settlement: ic } = this.pages;
-    const list = h('div', 'rr-medal-list');
-    for (const d of DENOMS) {
-      const count = h('b');
-      const value = h('span', 'rr-medal-value');
-      const btn = button('交換', 'is-small', () => cb.onExchangeMedalsForPrizes(d));
-      this.medals.set(d, { count, value, btn });
-      list.append(h('div', `rr-medal is-d${d}`, h('i'), h('span', '', `${d}スロ`), count, value, btn));
-    }
-    this.allBtn = button('すべて交換', 'is-gold', () => cb.onExchangeMedalsForPrizes());
-    prize.append(list, this.shelf('手持ちの金景品'), this.allBtn);
+    const { casino_medal_counter: counter, casino_prize: prize, tuc_cash: tuc, ic_settlement: ic } = this.pages;
+    this.countAll = button('すべて投入してレシート発行', 'is-gold', () => cb.onCountDolubakoToReceipt());
+    counter.append(this.boxes, this.issued, this.countAll);
+
+    this.swapBtn = button('レシートを金景品に交換', 'is-gold', cb.onExchangeReceiptsForPrizes);
+    this.looseBtn = button('メダルを交換', 'is-small', () => cb.onExchangeMedalsForPrizes());
+    this.loose.append(this.looseText, this.looseBtn);
+    prize.append(
+      this.receipts,
+      h('div', 'rr-sum', h('span', '', 'レシート合計'), this.receiptSum),
+      this.shelf('受け取る金景品', this.gain),
+      this.swapBtn, this.loose, this.warn);
+
+    const shown: HTMLElement[] = [];
+    this.held.push(shown);
     this.sellBtn = button('現金に換える', 'is-gold', cb.onExchangePrizesForCash);
-    tuc.append(this.shelf('買い取る金景品'), h('div', 'rr-sum', h('span', '', '買取額'), this.prizeValue), this.sellBtn);
+    tuc.append(this.shelf('買い取る金景品', shown), h('div', 'rr-sum', h('span', '', '買取額'), this.prizeValue), this.sellBtn);
     this.settleBtn = button('残高を精算する', 'is-gold', cb.onSettleIcCard);
     ic.append(h('div', 'rr-ic-card', h('span', '', 'IC CARD'), this.card, h('small', '', 'カード残高')), this.settleBtn);
     this.root.append(h('div', 'rr-sheet',
       h('header', 'rr-sheet-head', this.title, h('div', 'rr-wallet', h('span', '', '所持金'), this.cash)),
-      prize, tuc, ic,
+      ...Object.values(this.pages),
       h('footer', '', button('閉じる', 'is-ghost', cb.onCloseExchange))));
   }
 
-  private shelf(label: string): HTMLElement {
-    const held = { large: h('b'), small: h('b') };
-    this.held.push(held);
-    return h('div', 'rr-shelf', h('span', 'rr-shelf-label', label),
-      h('div', 'rr-prize is-large', h('i'), h('span', '', `大 ${money(PRIZE_LARGE)}`), held.large),
-      h('div', 'rr-prize is-small', h('i'), h('span', '', `小 ${money(PRIZE_SMALL)}`), held.small));
+  private shelf(label: string, out: HTMLElement[]): HTMLElement {
+    return h('div', 'rr-shelf', h('span', 'rr-shelf-label', label), ...PRIZES.map((x) => {
+      const count = h('b');
+      out.push(count);
+      return h('div', `rr-prize ${x.size}`, h('i'), h('span', '', x.label, h('small', '', money(x.value))), count);
+    }));
+  }
+
+  private list(root: HTMLElement, key: string, rows: () => HTMLElement[], empty: string): void {
+    if (root.dataset.key === key) return;
+    root.dataset.key = key;
+    const made = rows();
+    root.replaceChildren(...(made.length > 0 ? made : [h('li', 'rr-empty', empty)]));
   }
 
   update(s: GameSnapshot): void {
     const mode = s.exchangeMode;
     if (!mode) return;
     const p = s.player;
-    setText(this.title, { casino_prize: '景品交換所', tuc_cash: 'TUC 質屋', ic_settlement: '精算機' }[mode]);
+    setText(this.title, { casino_medal_counter: 'メダル計数機', casino_prize: '景品交換所', tuc_cash: 'TUC 質屋', ic_settlement: '精算機' }[mode]);
     setText(this.cash, money(p.cash));
     for (const [id, page] of Object.entries(this.pages)) show(page, id === mode);
-    let total = 0;
-    for (const [d, row] of this.medals) {
-      const worth = p.medals[d] * d;
-      total += worth;
-      setText(row.count, `${p.medals[d].toLocaleString('en-US')}枚`);
-      setText(row.value, money(worth));
-      enable(row.btn, worth >= PRIZE_SMALL);
+
+    const boxes = p.dolubakoItems;
+    const receiptSum = p.jugglerReceipts.reduce((sum, r) => sum + r.value, 0);
+    if (mode === 'casino_medal_counter') {
+      this.list(this.boxes, boxes.map((b) => `${b.id}:${b.medals}`).join(), () => boxes.map((b) =>
+        dolubakoRow(b, h('b', '', money(b.medals * b.denom)), button('この箱を投入', 'is-small', () => this.cb.onCountDolubakoToReceipt(b.id)))),
+      'ドル箱を持っていない。ジャグラーの台上から持ってこよう');
+      enable(this.countAll, boxes.length > 0);
+      const n = p.jugglerReceipts.length;
+      show(this.issued, n > 0);
+      if (n > 0) setText(this.issued, `手持ちのレシート ${n}枚　合計 ${money(receiptSum)}　景品交換所で金景品に交換できる`);
+    } else if (mode === 'casino_prize') {
+      this.list(this.receipts, p.jugglerReceipts.map((r) => r.id).join(), () => p.jugglerReceipts.map(receiptRow), 'レシートがない。メダル計数機で発行しよう');
+      setText(this.receiptSum, money(receiptSum));
+      const gain = prizesFor(DENOMS.map((d) => p.jugglerReceipts.reduce((sum, r) => sum + (r.denom === d ? r.value : 0), 0)));
+      gain.forEach((n, i) => setText(this.gain[i], `+${n}`));
+      enable(this.swapBtn, gain.some((n) => n > 0));
+      const loose = DENOMS.reduce((sum, d) => sum + p.medals[d] * d, 0);
+      show(this.loose, loose > 0);
+      if (loose > 0) setText(this.looseText, `手持ちメダル　${DENOMS.filter((d) => p.medals[d] > 0).map((d) => `${d}スロ ${medalCount(p.medals[d])}`).join('　')}`);
+      enable(this.looseBtn, loose >= PRIZES[2].value);
+      setText(this.warn, boxes.length > 0 ? `ドル箱 ${boxes.length}箱は直接交換できない。先にメダル計数機でレシートにしよう` : 'ドル箱のままでは交換できない。金景品は街のTUCで現金になる');
+      toggle(this.warn, 'is-hot', boxes.length > 0);
     }
-    enable(this.allBtn, total >= PRIZE_SMALL);
-    for (const { large, small } of this.held) {
-      setText(large, `×${p.goldPrizesLarge}`);
-      setText(small, `×${p.goldPrizesSmall}`);
-    }
-    const worth = p.goldPrizesLarge * PRIZE_LARGE + p.goldPrizesSmall * PRIZE_SMALL;
+
+    for (const counts of this.held) PRIZES.forEach((x, i) => setText(counts[i], `×${p[x.id]}`));
+    const worth = PRIZES.reduce((sum, x) => sum + p[x.id] * x.value, 0);
     setText(this.prizeValue, money(worth));
     enable(this.sellBtn, worth > 0);
     setText(this.card, money(p.icCardBalance));
@@ -1766,11 +1880,201 @@ interface ShopCard {
   hint: HTMLElement;
 }
 
-/** One key-bound stealth action in the bottom tray. */
-interface StealthSlot {
+/* ------------------------------------------------------------------ */
+/* Weapon wheel                                                        */
+/* ------------------------------------------------------------------ */
+
+interface WeaponSheet {
+  id: WeaponId;
+  /** Screen angle in degrees, clockwise from the right. */
+  angle: number;
+  art: string;
+  category: string;
+  /** Damage per trigger pull, shots per second, metres, rounds. Mirrors the simulation. */
+  damage: number;
+  rate: number;
+  range: number;
+  mag: number;
+  reserve: number;
+}
+const WHEEL: readonly WeaponSheet[] = [
+  { id: 'none', angle: -90, art: 'unarmed', category: '銃をしまう', damage: 20, rate: 2.6, range: 2, mag: 0, reserve: 0 },
+  { id: 'pistol', angle: -18, art: 'pistol', category: 'サイドアーム', damage: 52, rate: 3.6, range: 90, mag: 12, reserve: 60 },
+  { id: 'smg', angle: 54, art: 'smg', category: 'サブマシンガン', damage: 26, rate: 11.1, range: 90, mag: 28, reserve: 168 },
+  { id: 'shotgun', angle: 126, art: 'shotgun', category: '両手武器', damage: 140, rate: 1.3, range: 36, mag: 8, reserve: 40 },
+  { id: 'rifle', angle: 198, art: 'rifle', category: '両手武器', damage: 42, rate: 8.3, range: 180, mag: 30, reserve: 150 }
+];
+/** Full bar of each figure. Square-root scaled, or the shotgun and the rifle would flatten everyone else. */
+const STATS: ReadonlyArray<{ key: 'damage' | 'rate' | 'range' | 'mag'; label: string; full: number; read: (v: number) => string }> = [
+  { key: 'damage', label: 'ダメージ', full: 140, read: (v) => String(v) },
+  { key: 'rate', label: '連射', full: 11.1, read: (v) => `${v.toFixed(1)}/秒` },
+  { key: 'range', label: '射程', full: 180, read: (v) => `${v}m` },
+  { key: 'mag', label: '装弾数', full: 30, read: (v) => (v > 0 ? `${v}発` : '–') }
+];
+/** Pointer travel that reaches the rim, and the slack around the hub before a direction counts. */
+const WHEEL_TRAVEL = 120;
+const WHEEL_SLACK = 22;
+const LOCK = 'M5 7V5a3 3 0 0 1 6 0v2h1v7H4V7Zm1.500 0h3V5a1.500 1.500 0 0 0-3 0Z';
+
+/** Five glass tiles round a hub. Steered by relative pointer travel, so it works while the cursor is captured. */
+class WeaponWheel {
+  readonly root = h('section', 'rr-wheel');
+  private readonly tiles = new Map<WeaponId, { root: HTMLButtonElement; mag: HTMLElement; reserve: HTMLElement; locked: boolean }>();
+  private readonly needle = h('i', 'rr-wheel-needle');
+  private readonly name = h('strong');
+  private readonly kind = h('span');
+  private readonly cardName = h('strong');
+  private readonly cardKind = h('span');
+  private readonly bars: Array<{ value: HTMLElement; bar: HTMLElement }> = [];
+  /** Rounds per gun as last seen in hand: a snapshot only describes the one being carried. */
+  private readonly ammo = new Map<WeaponId, { mag: number; reserve: number }>();
+  private owned: readonly WeaponId[] = [];
+  private equipped: WeaponId = 'none';
+  private picked: WeaponId = 'none';
+  private x = 0;
+  private y = 0;
+
+  constructor(private readonly cb: HudCallbacks) {
+    dialog(this.root, '武器ホイール');
+    this.root.hidden = true;
+    const ring = h('div', 'rr-wheel-ring', h('i', 'rr-wheel-line'), this.needle, h('div', 'rr-wheel-hub', this.name, this.kind));
+    for (const w of WHEEL) {
+      const mag = h('b');
+      const reserve = h('span');
+      const lock = svg('0 0 16 16', LOCK);
+      const root = h('button', `rr-wheel-tile is-${w.id}`, picture(`weapons/${w.art}`, 'rr-wheel-art'), h('div', 'rr-wheel-ammo', lock, mag, reserve));
+      root.type = 'button';
+      const a = (w.angle * Math.PI) / 180;
+      root.style.setProperty('--x', Math.cos(a).toFixed(4));
+      root.style.setProperty('--y', Math.sin(a).toFixed(4));
+      root.setAttribute('aria-label', WEAPON_LABEL[w.id]);
+      root.addEventListener('pointerenter', () => this.pick(w.id));
+      root.addEventListener('click', () => {
+        root.blur();
+        if (!this.has(w.id)) return;
+        this.pick(w.id);
+        this.confirm();
+      });
+      this.tiles.set(w.id, { root, mag, reserve, locked: false });
+      ring.append(root);
+    }
+    const card = h('aside', 'rr-wheel-card', h('header', '', this.cardName, this.cardKind));
+    for (const st of STATS) {
+      const value = h('b');
+      const bar = h('div', 'rr-bar', h('i'));
+      this.bars.push({ value, bar });
+      card.append(h('div', 'rr-wheel-stat', h('span', '', st.label), value, bar));
+    }
+    this.root.append(ring, card);
+  }
+
+  get isOpen(): boolean {
+    return !this.root.hidden;
+  }
+
+  private has(id: WeaponId): boolean {
+    return id === 'none' || this.owned.includes(id);
+  }
+
+  setOpen(open: boolean): void {
+    if (open === this.isOpen) return;
+    if (open) {
+      this.x = this.y = 0;
+      this.picked = this.equipped;
+      this.paint();
+    }
+    show(this.root, open);
+  }
+
+  move(dx: number, dy: number): void {
+    if (!this.isOpen || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.x += dx;
+    this.y += dy;
+    const len = Math.hypot(this.x, this.y);
+    if (len > WHEEL_TRAVEL) {
+      this.x *= WHEEL_TRAVEL / len;
+      this.y *= WHEEL_TRAVEL / len;
+    }
+    if (len < WHEEL_SLACK) return this.paint();
+    const at = (Math.atan2(this.y, this.x) * 180) / Math.PI;
+    let best: WeaponId = this.picked;
+    let gap = Infinity;
+    for (const w of WHEEL) {
+      if (!this.has(w.id)) continue;
+      const d = Math.abs(((((w.angle - at) % 360) + 540) % 360) - 180);
+      if (d < gap) {
+        gap = d;
+        best = w.id;
+      }
+    }
+    this.picked = best;
+    this.paint();
+  }
+
+  confirm(): void {
+    if (!this.isOpen) return;
+    this.setOpen(false);
+    this.cb.onEquipWeapon(this.picked);
+  }
+
+  private pick(id: WeaponId): void {
+    if (!this.has(id)) return;
+    this.picked = id;
+    this.paint();
+  }
+
+  track(s: GameSnapshot): void {
+    if (s.phase === 'title') this.ammo.clear();
+    const { weaponState: w, ownedWeapons, equippedWeapon } = s.player;
+    if (w.id !== 'none') this.ammo.set(w.id, { mag: w.magAmmo, reserve: w.reserveAmmo });
+    this.owned = ownedWeapons;
+    this.equipped = equippedWeapon;
+    if (this.isOpen) this.paint();
+  }
+
+  private paint(): void {
+    toggle(this.needle, 'is-on', Math.hypot(this.x, this.y) >= WHEEL_SLACK);
+    setVar(this.needle, '--a', `${((Math.atan2(this.y, this.x) * 180) / Math.PI).toFixed(1)}deg`);
+    for (const w of WHEEL) {
+      const tile = this.tiles.get(w.id);
+      if (!tile) continue;
+      const has = this.has(w.id);
+      toggle(tile.root, 'is-locked', !has);
+      toggle(tile.root, 'is-picked', has && w.id === this.picked);
+      toggle(tile.root, 'is-equipped', w.id === this.equipped);
+      tile.root.setAttribute('aria-disabled', String(!has));
+      const ammo = this.ammo.get(w.id) ?? w;
+      setText(tile.mag, !has ? '未所持' : w.id === 'none' ? '素手' : String(ammo.mag));
+      setText(tile.reserve, has && w.id !== 'none' ? String(ammo.reserve) : '');
+    }
+    const sheet = WHEEL.find((w) => w.id === this.picked) ?? WHEEL[0];
+    for (const el of [this.name, this.cardName]) setText(el, WEAPON_LABEL[sheet.id]);
+    for (const el of [this.kind, this.cardKind]) setText(el, sheet.category);
+    STATS.forEach((st, i) => {
+      setText(this.bars[i].value, st.read(sheet[st.key]));
+      setVar(this.bars[i].bar, '--v', pct(Math.sqrt(sheet[st.key]), Math.sqrt(st.full)));
+    });
+  }
+}
+
+/** One line of the key legend: what it does and how many are left. */
+interface Hint {
   root: HTMLElement;
   value: HTMLElement;
 }
+/** On-foot actions. Those marked `street` need room to draw or shout, so the casino floor leaves them out. */
+const HINTS = [
+  { key: 'weaponWheel', label: '武器ホイール', street: true },
+  { key: 'holster', label: '銃出し入れ', street: true },
+  { key: 'suppressor', label: 'サプレッサー', street: true },
+  { key: 'shout', label: '威嚇', street: true },
+  { key: 'subdue', label: '拘束', street: true },
+  { key: 'smoke', label: 'スモーク', street: true },
+  { key: 'medkit', label: '救急', street: false },
+  { key: 'mask', label: 'マスク', street: false },
+  { key: 'inventory', label: 'インベントリ', street: false }
+] as const satisfies ReadonlyArray<{ key: KeyAction; label: string; street: boolean }>;
+type HintKey = (typeof HINTS)[number]['key'];
 
 const MAX_TOASTS = 5;
 const RING = 2 * Math.PI * 25;
@@ -1797,26 +2101,18 @@ class HudController implements IHudController {
 
   /* gameplay */
   private readonly game = h('div', 'rr-game');
-  private readonly badge = h('div', 'rr-badge');
-  private readonly badgeText = h('strong');
-  private readonly badgeSub = h('span');
   private readonly stars: HTMLElement[] = [];
   private readonly wanted = h('div', 'rr-wanted');
   private readonly heat = h('div', 'rr-heat');
   private readonly heatText = h('span');
   private readonly heatBar = h('div', 'rr-bar', h('i'));
-  private readonly mapBadge = h('div', 'rr-map');
-  private readonly rank = h('div', 'rr-rank');
+  private readonly masthead = h('div', 'rr-masthead');
   private readonly clock = h('div', 'rr-clock');
   private readonly clockText = h('strong');
   private readonly clockWarn = h('span');
-  private readonly cash = h('strong');
-  private readonly vault = h('strong');
-  private readonly vaultRow = h('div', 'rr-row is-vault', h('span', '', '金庫'), this.vault);
-  private readonly bag = h('div', 'rr-bag');
-  private readonly bagWeight = h('span');
-  private readonly bagValue = h('b');
-  private readonly bagBar = h('div', 'rr-bar', h('i'));
+  private readonly cash = h('strong', 'rr-cash');
+  private readonly bag = h('div', 'rr-load');
+  private readonly bagWeight = h('b');
   private readonly raid = h('div', 'rr-raid');
   private readonly raidTitle = h('strong');
   private readonly raidTime = h('span', 'rr-raid-time');
@@ -1855,18 +2151,15 @@ class HudController implements IHudController {
   private paidFor = 0;
   private readonly vehiclePrompt = h('div', 'rr-vehicle-prompt');
   private readonly subdue = h('div', 'rr-subdue');
-  private readonly stealth = h('div', 'rr-stealth');
-  private readonly stealthSlots: Record<'shout' | 'tie' | 'silencer' | 'smoke' | 'medkit', StealthSlot>;
-  private readonly hp = meter('HP', 'is-hp');
-  private readonly armor = meter('アーマー', 'is-armor');
-  private readonly stamina = meter('スタミナ', 'is-stamina');
-  private readonly weapon = h('div', 'rr-weapon');
-  private readonly weaponName = h('span', 'rr-weapon-name');
+  private readonly legend = h('dl', 'rr-legend rr-hints');
+  private readonly hints = new Map<HintKey, Hint>();
+  private readonly stamina = h('div', 'rr-bar rr-stamina', h('i'));
+  private readonly ammo = h('div', 'rr-ammo');
   private readonly ammoMag = h('strong');
   private readonly ammoReserve = h('span');
-  private readonly weaponHint = h('p', 'rr-weapon-hint');
+  private readonly ammoArt = new Map<WeaponId, HTMLImageElement>();
   private readonly reloadBar = h('div', 'rr-bar rr-reload', h('i'));
-  private readonly slots: Array<{ id: WeaponId; el: HTMLElement }> = [];
+  private readonly wheel: WeaponWheel;
   private readonly speedo = h('div', 'rr-speedo');
   private readonly speed = h('strong');
   private readonly speedBar = h('div', 'rr-bar', h('i'));
@@ -1951,13 +2244,7 @@ class HudController implements IHudController {
     this.velvet = new GirlsBarPanel(cb);
     this.board = new WantedBoardPanel(cb);
     this.pausePanel = new SettingsPanel(cb);
-    const slot = (key: KeyAction, label: string): StealthSlot => {
-      const value = h('b');
-      const root = h('div', 'rr-stealth-slot', keyCap(key), h('span', '', label), value);
-      this.stealth.append(root);
-      return { root, value };
-    };
-    this.stealthSlots = { shout: slot('shout', '威嚇'), tie: slot('subdue', '結束バンド'), silencer: slot('suppressor', 'サプレッサー'), smoke: slot('smoke', 'スモーク'), medkit: slot('medkit', '救急キット') };
+    this.wheel = new WeaponWheel(cb);
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 56 56');
@@ -1986,7 +2273,7 @@ class HudController implements IHudController {
     this.toasts.setAttribute('role', 'status');
     this.toasts.setAttribute('aria-live', 'polite');
     this.root.lang = 'ja';
-    this.root.append(this.vignetteEl, this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.dolubako.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over, this.velvet.dawn, this.toasts);
+    this.root.append(this.vignetteEl, this.game, this.wheel.root, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.dolubako.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over, this.velvet.dawn, this.toasts);
     for (const el of [this.game, this.titleScreen, this.search.root, this.inventory.root, this.casino.root, this.counter.root, this.confront.root, this.velvet.root, this.board.root, this.shop, this.caught, this.pause, this.over]) el.hidden = true;
     for (const [el, label] of [[this.shop, '闇市場'], [this.caught, '警察に包囲された'], [this.pause, 'ポーズメニュー'], [this.over, 'ゲームオーバー']] as const) dialog(el, label);
     window.addEventListener('keydown', this.onPanelKey, true);
@@ -2002,6 +2289,25 @@ class HudController implements IHudController {
 
   openDolubakoPrompt(machineId: string): void {
     this.dolubako.open(machineId);
+  }
+
+  /** Opens on the weapon in hand. Only live play has room for it. */
+  setWeaponWheelOpen(open: boolean): void {
+    this.wheel.setOpen(open && this.phase === 'playing');
+    toggle(this.game, 'is-behind', this.wheel.isOpen);
+  }
+
+  /** Relative pointer travel in pixels, screen axes. */
+  moveWeaponWheel(dx: number, dy: number): void {
+    this.wheel.move(dx, dy);
+  }
+
+  confirmWeaponWheel(): void {
+    this.wheel.confirm();
+  }
+
+  isWeaponWheelOpen(): boolean {
+    return this.wheel.isOpen;
   }
 
   /* ----------------------------- loading ------------------------------ */
@@ -2071,6 +2377,9 @@ class HudController implements IHudController {
 
   private muteButton(cls: string): HTMLButtonElement {
     const b = button('', `rr-mute ${cls}`, this.cb.onToggleMute);
+    // Speaker, then its waves or the cross that replaces them
+    b.append(svg('0 0 24 24', 'M4 9.200h3.600L12.600 5v14l-5-4.200H4Z', 'M15.600 9.200a4 4 0 0 1 0 5.600M18 6.600a7.600 7.600 0 0 1 0 10.800', 'm16 9.600 4.800 4.800m0-4.800L16 14.400'));
+    b.setAttribute('aria-label', 'サウンド');
     this.muteBtns.push(b);
     return b;
   }
@@ -2121,16 +2430,13 @@ class HudController implements IHudController {
       this.stars.push(s);
       this.wanted.append(s);
     }
-    this.badge.append(h('span', 'rr-badge-dot'), h('div', '', this.badgeText, this.badgeSub));
     this.heat.append(this.heatText, this.heatBar);
-    const topLeft = h('div', 'rr-corner is-tl', h('div', 'rr-place', this.mapBadge, this.rank), h('div', 'rr-panel rr-status', this.badge, this.wanted), this.heat);
+    const topLeft = h('div', 'rr-corner is-tl', this.masthead, this.wanted, this.heat);
 
-    this.clock.append(this.clockText, this.clockWarn);
-    const bagPill = h('div', 'rr-pill');
-    setKeyed(bagPill, '[Tab] インベントリ');
-    this.bag.append(h('div', 'rr-row', h('span', '', 'バッグ'), this.bagValue, this.bagWeight), this.bagBar, bagPill);
-    const purse = h('div', 'rr-panel rr-purse', h('div', 'rr-row is-cash', h('span', '', '所持金'), this.cash), this.vaultRow, this.bag);
-    const topRight = h('div', 'rr-corner is-tr', this.clock, purse);
+    this.clock.append(this.clockWarn, this.clockText);
+    this.bag.append(svg('0 0 24 24', 'M8.500 7V5.500A3.500 3.500 0 0 1 12 2a3.500 3.500 0 0 1 3.500 3.500V7H18l1.500 14h-15L6 7Zm1.800 0h3.400V5.500a1.700 1.700 0 0 0-3.400 0Z'), this.bagWeight);
+    this.bag.title = 'バッグ容量';
+    const topRight = h('div', 'rr-corner is-tr', this.clock, this.cash, this.bag);
 
     const cell = (label: string, value: HTMLElement, bar: HTMLElement | null = null): HTMLElement => h('div', '', h('span', '', label), value, bar);
     this.raid.setAttribute('role', 'status');
@@ -2141,20 +2447,25 @@ class HudController implements IHudController {
       this.bed.append(b);
     }
 
-    const bottomLeft = h('div', 'rr-corner is-bl', this.mapRing, this.muteButton('is-compact'));
+    const bottomLeft = h('div', 'rr-corner is-bl', this.buff, h('div', 'rr-dial', this.mapRing, this.muteButton('is-icon')), this.stamina);
+    this.stamina.setAttribute('role', 'meter');
+    this.stamina.setAttribute('aria-label', 'スタミナ');
 
-    for (const { id, key, short } of WEAPONS) {
-      const el = h('span', 'rr-slot', keyCap(key), short);
-      this.slots.push({ id, el });
+    for (const w of WHEEL) {
+      if (w.id === 'none') continue;
+      const img = picture(`weapons/${w.art}`, 'rr-ammo-art');
+      this.ammoArt.set(w.id, img);
+      this.ammo.append(img);
     }
-    this.weapon.append(
-      h('div', 'rr-slots', ...this.slots.map((s) => s.el)),
-      h('div', 'rr-ammo', this.weaponName, h('div', '', this.ammoMag, this.ammoReserve)),
-      this.reloadBar,
-      this.weaponHint
-    );
+    this.ammo.append(h('div', 'rr-ammo-count', this.ammoMag, this.ammoReserve, this.reloadBar));
+    for (const { key, label } of HINTS) {
+      const value = h('b');
+      const root = h('div', '', h('dt', '', keyCap(key)), h('dd', '', label, value));
+      this.hints.set(key, { root, value });
+      this.legend.append(root);
+    }
     this.speedo.append(h('div', 'rr-speed-row', this.speed, h('span', '', 'km/h'), h('div', 'rr-speed-tags', this.boost, this.turbo)), this.speedBar);
-    const bottomRight = h('div', 'rr-corner is-br', this.speedo, h('div', 'rr-panel rr-vitals', this.weapon, this.hp.root, this.armor.root, this.stamina.root, this.buff));
+    const bottomRight = h('div', 'rr-corner is-br', this.speedo, this.ammo, this.legend);
 
     this.clerk.append(this.clerkText, this.clerkBar);
     const notes = h('div', 'rr-notes');
@@ -2168,7 +2479,7 @@ class HudController implements IHudController {
       h('div', 'rr-exchange-sum', this.exchangeCount, this.exchangeGoal, this.exchangeRest),
       notes
     );
-    const centre = h('div', 'rr-centre', this.exchange, this.prompt, this.bed, this.vehiclePrompt, this.stealth);
+    const centre = h('div', 'rr-centre', this.exchange, this.prompt, this.bed, this.vehiclePrompt);
     this.game.append(this.crosshair, h('div', 'rr-focus', this.subdue, this.clerk), centre, this.raid, topLeft, topRight, bottomLeft, bottomRight);
   }
 
@@ -2336,6 +2647,7 @@ class HudController implements IHudController {
     const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     this.velvet.track(s);
+    this.wheel.track(s);
     if (s.phase !== this.phase) this.enterPhase(s.phase, s.shopMode);
     this.handleEvents(events);
     for (const e of events) if (e.type === 'casino_result') this.casino.announce(e, s);
@@ -2343,8 +2655,8 @@ class HudController implements IHudController {
     if (adoptBinds(s.settings.keybinds)) repaintKeys(this.root);
 
     for (const b of this.muteBtns) {
-      setText(b, isMuted ? 'サウンド：オフ' : 'サウンド：オン');
-      if (b.getAttribute('aria-pressed') !== String(isMuted)) b.setAttribute('aria-pressed', String(isMuted));
+      const on = String(!isMuted);
+      if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on);
     }
 
     this.vignette *= Math.exp(-2.6 * dt);
@@ -2365,7 +2677,7 @@ class HudController implements IHudController {
     }
     this.updateStatus(p);
     this.updatePlace(s);
-    this.updateStealth(s);
+    this.updateHints(s);
     this.updateMoney(s);
     this.updateClock(s);
     this.updateCentre(s, dt);
@@ -2409,6 +2721,7 @@ class HudController implements IHudController {
     show(this.caught, phase === 'caught');
     show(this.pause, phase === 'paused');
     show(this.over, phase === 'gameover');
+    if (phase !== 'playing') this.setWeaponWheelOpen(false);
     const live = phase === 'playing' || phase === 'looting';
     toggle(this.game, 'is-dimmed', !live);
     toggle(this.toasts, 'is-low', !live && phase !== 'title' && phase !== 'casino' && !lounge);
@@ -2422,11 +2735,8 @@ class HudController implements IHudController {
   }
 
   private updateStatus(p: PlayerState): void {
-    const hot = p.isMasked || p.isCriminal;
-    toggle(this.badge, 'is-criminal', hot);
-    setText(this.badgeText, hot ? '犯罪者' : '民間人');
-    setKeyed(this.badgeSub, p.isMasked ? 'MASKED [M]' : p.isCriminal ? 'UNMASKED [M]' : 'CIVILIAN [M]');
-    toggle(this.wanted, 'is-active', p.wantedLevel > 0);
+    // A clean record needs no stars; they only appear once earned
+    show(this.wanted, p.wantedLevel > 0);
     this.stars.forEach((el, i) => toggle(el, 'is-on', i < p.wantedLevel));
     this.wanted.setAttribute('aria-label', `手配度 ${p.wantedLevel}`);
     show(this.heat, p.wantedLevel > 0);
@@ -2439,56 +2749,50 @@ class HudController implements IHudController {
 
   private updatePlace(s: GameSnapshot): void {
     const map: MapId = s.currentMap;
-    setText(this.mapBadge, { home: 'おうち / SAFEHOUSE', city: 'PALM BAY', casino: 'GOLDEN PALM' }[map]);
-    toggle(this.mapBadge, 'is-home', map === 'home');
-    toggle(this.mapBadge, 'is-casino', map === 'casino');
-    setText(this.rank, s.stats.rankTitle);
-    this.rank.title = s.stats.nextRankCash === null ? 'キャリア称号' : `キャリア称号　次は累計 ${money(s.stats.nextRankCash)}`;
+    setText(this.masthead, { home: 'SAFEHOUSE', city: 'PALM BAY', casino: 'GOLDEN PALM' }[map]);
   }
 
-  private updateStealth(s: GameSnapshot): void {
+  /** The legend follows the situation: nothing to draw behind a wheel, no guns on the casino floor. */
+  private updateHints(s: GameSnapshot): void {
     const p = s.player;
     const live = s.phase === 'playing' && !p.inVehicleId;
-    const fight = s.currentMap === 'home' && s.raid.active;
-    show(this.stealth, live && (s.currentMap === 'city' || fight));
     show(this.subdue, live && Boolean(p.subduePrompt));
     if (p.subduePrompt) setKeyed(this.subdue, p.subduePrompt);
-    const { shout, tie, silencer, smoke, medkit } = this.stealthSlots;
-    show(shout.root, !fight);
-    show(tie.root, !fight);
-    toggle(medkit.root, 'is-off', p.medkitCount <= 0);
-    toggle(medkit.root, 'is-hot', p.medkitCount > 0 && p.hp < p.maxHp * 0.5);
-    setText(medkit.value, `×${p.medkitCount}`);
-    const ready = p.shoutCooldown <= 0;
-    toggle(shout.root, 'is-off', !ready);
-    setText(shout.value, ready ? 'OK' : (Math.ceil(p.shoutCooldown * 10) / 10).toFixed(1));
-    toggle(tie.root, 'is-off', p.zipTieCount <= 0);
-    toggle(tie.root, 'is-hot', Boolean(p.subduePrompt));
-    setText(tie.value, `×${p.zipTieCount}`);
-    show(silencer.root, p.ownedTools.includes('suppressor'));
-    toggle(silencer.root, 'is-on', p.suppressorAttached);
-    setText(silencer.value, p.suppressorAttached ? 'ON' : 'OFF');
-    toggle(smoke.root, 'is-off', p.smokeCount <= 0);
-    setText(smoke.value, `×${p.smokeCount}`);
+    const cooling = p.shoutCooldown > 0;
+    const suppressor = p.ownedTools.includes('suppressor');
+    const state: Record<HintKey, { value?: string; on?: boolean; off?: boolean }> = {
+      weaponWheel: {},
+      holster: { on: p.equippedWeapon !== 'none', off: p.ownedWeapons.length === 0 },
+      suppressor: { on: suppressor && p.suppressorAttached, off: !suppressor },
+      shout: { value: cooling ? `${Math.ceil(p.shoutCooldown)}秒` : '', off: cooling },
+      subdue: { value: `×${p.zipTieCount}`, off: p.zipTieCount <= 0 },
+      smoke: { value: `×${p.smokeCount}`, off: p.smokeCount <= 0 },
+      medkit: { value: `×${p.medkitCount}`, off: p.medkitCount <= 0 },
+      mask: { on: p.isMasked },
+      inventory: {}
+    };
+    for (const { key, street } of HINTS) {
+      const hint = this.hints.get(key);
+      if (!hint) continue;
+      const { value = '', on = false, off = false } = state[key];
+      show(hint.root, !(p.inVehicleId && key !== 'inventory' && key !== 'medkit') && !(street && s.currentMap === 'casino'));
+      setText(hint.value, value);
+      toggle(hint.root, 'is-on', on);
+      toggle(hint.root, 'is-off', off);
+    }
   }
 
   private updateMoney(s: GameSnapshot): void {
     const p = s.player;
     setText(this.cash, money(p.cash));
-    toggle(this.cash, 'is-long', p.cash >= 1_000_000);
-    show(this.vaultRow, p.hasHomeSafe);
-    setText(this.vault, money(p.vaultCash));
-    const load = p.maxLootWeight > 0 ? p.lootWeight / p.maxLootWeight : 0;
-    setText(this.bagWeight, `${Math.round(p.lootWeight)} / ${p.maxLootWeight} kg`);
-    setText(this.bagValue, load >= 0.98 ? '満杯！' : load >= 0.7 ? '重い！' : p.lootValue > 0 ? money(p.lootValue) : '');
-    setVar(this.bagBar, '--v', pct(p.lootWeight, p.maxLootWeight));
-    toggle(this.bag, 'is-heavy', load >= 0.7);
+    setText(this.bagWeight, `${Math.round(p.lootWeight)} / ${p.maxLootWeight}`);
+    toggle(this.bag, 'is-heavy', p.maxLootWeight > 0 && p.lootWeight / p.maxLootWeight >= 0.7);
   }
 
   /** Clock badge, warning from nine in the evening, and the banner while the raid is on. */
   private updateClock(s: GameSnapshot): void {
     const { time, raid } = s;
-    setText(this.clockText, `Day ${time.dayCount} · ${time.formatted}`);
+    setText(this.clockText, `Day ${time.dayCount} ${time.formatted}`);
     const late = !raid.active && time.hour >= RAID_WARNING_HOUR;
     toggle(this.clock, 'is-late', late);
     toggle(this.clock, 'is-raid', raid.active || (late && time.hoursUntilRaid <= 1));
@@ -2622,16 +2926,17 @@ class HudController implements IHudController {
 
   private updateVitals(s: GameSnapshot): void {
     const p = s.player;
-    for (const [m, v, max] of [[this.hp, p.hp, p.maxHp], [this.armor, p.armor, p.maxArmor], [this.stamina, p.stamina, p.maxStamina]] as const) {
-      setText(m.value, String(Math.max(0, Math.ceil(v))));
-      setVar(m.bar, '--v', pct(v, max));
-      toggle(m.root, 'is-low', max > 0 && v / max < 0.3);
-    }
+    const wind = p.maxStamina > 0 ? p.stamina / p.maxStamina : 0;
+    setVar(this.stamina, '--v', pct(p.stamina, p.maxStamina));
+    toggle(this.stamina, 'is-low', wind < 0.3);
+    const share = String(Math.round(wind * 100));
+    if (this.stamina.getAttribute('aria-valuenow') !== share) this.stamina.setAttribute('aria-valuenow', share);
     show(this.buff, p.barBuffRemainingSec > 0);
     if (p.barBuffRemainingSec > 0) setText(this.buff, `バー効果　スタミナ +25%　${Math.floor(p.barBuffRemainingSec / 60)}:${String(Math.floor(p.barBuffRemainingSec % 60)).padStart(2, '0')}`);
     const car = p.inVehicleId ? s.vehicles.find((v) => v.id === p.inVehicleId) : undefined;
     show(this.speedo, Boolean(car));
-    show(this.weapon, !car && s.currentMap !== 'casino');
+    const armed = p.equippedWeapon !== 'none';
+    show(this.ammo, armed && !car && s.currentMap !== 'casino');
     if (car) {
       const kmh = Math.abs(car.speed) * 3.6;
       setText(this.speed, String(Math.round(kmh)));
@@ -2640,19 +2945,15 @@ class HudController implements IHudController {
       show(this.turbo, car.hasTurbo);
       return;
     }
+    if (!armed) return;
     const w = p.weaponState;
-    const armed = p.equippedWeapon !== 'none';
-    for (const slot of this.slots) {
-      toggle(slot.el, 'is-active', p.equippedWeapon === slot.id);
-      toggle(slot.el, 'is-locked', !p.ownedWeapons.includes(slot.id));
-    }
-    setText(this.weaponName, WEAPON_LABEL[p.equippedWeapon]);
-    setText(this.ammoMag, armed ? String(w.magAmmo) : '–');
-    setText(this.ammoReserve, armed ? ` / ${w.reserveAmmo}` : '');
-    toggle(this.weapon, 'is-dry', armed && w.magAmmo === 0);
-    toggle(this.weapon, 'is-low', armed && w.magAmmo > 0 && w.magAmmo <= w.magSize * 0.25);
-    setVar(this.reloadBar, '--v', w.reloading ? pct(w.reloadProgress, 1) : pct(w.magAmmo, w.magSize));
-    setKeyed(this.weaponHint, w.reloading ? 'リロード中…' : p.equippedWeapon === 'smg' || p.equippedWeapon === 'rifle' ? '[R] リロード　[V] 一人称ADS' : '[R] リロード');
+    for (const [id, img] of this.ammoArt) show(img, id === p.equippedWeapon);
+    setText(this.ammoMag, String(w.magAmmo));
+    setText(this.ammoReserve, ` / ${w.reserveAmmo}`);
+    toggle(this.ammo, 'is-dry', w.magAmmo === 0);
+    toggle(this.ammo, 'is-low', w.magAmmo > 0 && w.magAmmo <= w.magSize * 0.25);
+    toggle(this.reloadBar, 'is-on', w.reloading);
+    if (w.reloading) setVar(this.reloadBar, '--v', pct(w.reloadProgress, 1));
   }
 
   private updateShop(s: GameSnapshot): void {

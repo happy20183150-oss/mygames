@@ -57,8 +57,8 @@ export const GAMES = [
     status: 'updating',
     statusNote: '継続アップデート予定 — 新要素・調整を随時反映中',
     description:
-      '3Dオープンシティ「Palm Bay」でコンビニから中央銀行、ジャグラー・ポーカー・バカラ完備のカジノ＆ガールズバーまで駆け巡る強盗アクション（旧ROB RUN刷新版）。侵入・カーチェイス・おうち防衛で拠点と装備を強化！',
-    controls: ['WASD', 'Mouse', 'E', 'Shift'],
+      '3Dオープンシティ「Palm Bay」でコンビニから中央銀行、9台ジャグラー（単チェリー濃厚/複チェリー5%・ボーナス2枚BET・ドル箱＆計数機・三点方式）・ポーカー・バカラ完備のカジノ＆ガールズバーまで駆け巡る強盗アクション。円型武器ホイール・銃出し入れ・ミニマルHUD・拡張ガレージ・指名手配掲示板・ヘリ＆戦車対応！',
+    controls: ['WASD', 'Mouse', 'E', 'B', 'N'],
     device: 'PC向き（WASD＋マウス）',
     storageKey: 'rob-run.looty-bay.v4',
     accent: '#ff7a45',

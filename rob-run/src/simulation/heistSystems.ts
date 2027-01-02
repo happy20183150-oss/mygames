@@ -396,10 +396,12 @@ export class HeistSystems {
       case 'casino_roulette':
         enterCasinoStation(this.s, spec.type.slice(7) as CasinoGameKind);
         return;
+      case 'casino_medal_counter':
       case 'casino_prize_exchange':
       case 'tuc_exchange':
       case 'casino_settlement':
         this.s.exchangeMode = spec.type === 'casino_settlement' ? 'ic_settlement' :
+          spec.type === 'casino_medal_counter' ? 'casino_medal_counter' :
           spec.type === 'casino_prize_exchange' ? 'casino_prize' : 'tuc_cash';
         this.s.phase = spec.type === 'casino_settlement' ? 'settlement' : 'exchange';
         return;
@@ -703,6 +705,11 @@ export function readSave(): SaveData | null {
       s.nodes = CASINO_LAYOUT.heistNodes.map(makeNode);
       s.npcs = CASINO_LAYOUT.npcSpawns.map(makeNpc);
     }
+    if (s.currentMap === 'casino' && !s.nodes.some(n => n.id === 'casino_medal_counter')) {
+      s.nodes.push(makeNode(nodeSpecs.get('casino_medal_counter')!));
+      const prize = s.nodes.find(n => n.id === 'casino_prize_exchange');
+      if (prize) prize.label = nodeSpecs.get(prize.id)!.label;
+    }
     if (legacy && s.currentMap === 'city' && !s.nodes.some(n => n.id === 'tuc_exchange'))
       s.nodes.push(makeNode(nodeSpecs.get('tuc_exchange')!));
     s.npcs = s.npcs.filter(n => s.currentMap !== 'casino' || n.role !== 'police').map((n,i) => {
@@ -715,7 +722,8 @@ export function readSave(): SaveData | null {
       return { ...base, ...n };
     });
     Object.assign(p, { medals: { 20: p.medals?.[20] ?? 0, 100: p.medals?.[100] ?? 0, 500: p.medals?.[500] ?? 0 },
-      goldPrizesLarge: p.goldPrizesLarge ?? 0, goldPrizesSmall: p.goldPrizesSmall ?? 0,
+      dolubakoItems: p.dolubakoItems ?? [], jugglerReceipts: p.jugglerReceipts ?? [],
+      goldPrizesLarge: p.goldPrizesLarge ?? 0, goldPrizesMedium: p.goldPrizesMedium ?? 0, goldPrizesSmall: p.goldPrizesSmall ?? 0,
       icCardBalance: p.icCardBalance ?? 0, persuasionDebuffUntilDay: p.persuasionDebuffUntilDay ?? 0,
       meleeAnim: p.meleeAnim ?? 'none', meleeAnimTimer: p.meleeAnimTimer ?? 0,
       activeBrawlNpcId: p.activeBrawlNpcId ?? null, activeBrawlOrigin: p.activeBrawlOrigin ?? 'none',
@@ -724,8 +732,16 @@ export function readSave(): SaveData | null {
     s.exchangeMode = s.activeConfrontation = null;
     const validItem = (item: LootItem) => typeof item.id === 'string' && Object.hasOwn(revealSeconds, item.rarity) &&
       Number.isFinite(item.value) && item.value > 0 && Number.isFinite(item.weight) && item.weight > 0;
-    if (p.ownedWeapons.some(id => !Object.hasOwn(weapons, id)) ||
-        !p.ownedWeapons.includes(p.equippedWeapon) ||
+    const validMedals = (item: PlayerState['dolubakoItems'][number]) =>
+      typeof item.id === 'string' && item.id.length > 0 && [20,100,500].includes(item.denom) &&
+      Number.isSafeInteger(item.medals) && item.medals > 0 && Number.isSafeInteger(item.medals * item.denom);
+    if (!Array.isArray(p.dolubakoItems) || !p.dolubakoItems.every(validMedals) ||
+        !Array.isArray(p.jugglerReceipts) || !p.jugglerReceipts.every(r => validMedals(r) &&
+          r.value === r.medals * r.denom && Number.isSafeInteger(r.issuedDay) && r.issuedDay > 0) ||
+        ![p.goldPrizesLarge, p.goldPrizesMedium, p.goldPrizesSmall, ...Object.values(p.medals)]
+          .every(n => Number.isSafeInteger(n) && n >= 0) ||
+        p.ownedWeapons.some(id => !Object.hasOwn(weapons, id)) ||
+        (p.equippedWeapon !== 'none' && !p.ownedWeapons.includes(p.equippedWeapon)) ||
         p.ownedBusinesses.some(id => !SHOP_CATALOG.some(item => item.category === 'business' && item.id === id)) ||
         (p.inVehicleId && !s.vehicles.some(v => ['getaway','motorcycle','civilian'].includes(v.kind) && v.id === p.inVehicleId && v.driver === 'player')) ||
         s.smokeClouds.some(cloud => !cloud.pos || !Number.isFinite(cloud.remainingSec)) ||
@@ -741,7 +757,6 @@ export function readSave(): SaveData | null {
             slot.item.nodeId !== id || !Number.isFinite(slot.revealProgress))) ||
         !(['pistol','smg','shotgun','rifle'] as const).every(id => weapons[id]?.id === id &&
           Number.isFinite(weapons[id].magAmmo) && Number.isFinite(weapons[id].reserveAmmo)) ||
-        p.equippedWeapon === 'none' || !Object.hasOwn(weapons, p.equippedWeapon) ||
         s.brokenGlassIds.some(id => !layout.enterableBuildings.some(b => b.walls.some(w => w.isGlass && w.glassId === id))) ||
         (s.currentMap !== 'casino' && !s.vehicles.some(v => v.kind === 'getaway')) ||
         s.vehicles.some(v => !v.pos || !v.tuning) ||

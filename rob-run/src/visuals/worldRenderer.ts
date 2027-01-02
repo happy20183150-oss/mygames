@@ -1014,6 +1014,21 @@ class WorldRenderer implements IWorldRenderer {
     this.sync(snapshot, events, dt);
     if (this.post) this.post.render(this.clock);
     else this.renderer.render(this.scene, this.camera);
+    this.renderOverlay();
+  }
+
+  /** Lettering that belongs to the interface but lives in the world: exact colours, on top of the finished frame. */
+  private renderOverlay(): void {
+    const { overlay } = this.entities;
+    if (!overlay.children.some((o) => o.visible)) return;
+    const { renderer } = this;
+    const { autoClear, toneMapping } = renderer;
+    renderer.autoClear = false;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setRenderTarget(null);
+    renderer.render(overlay, this.camera);
+    renderer.autoClear = autoClear;
+    renderer.toneMapping = toneMapping;
   }
 
   /** Brings every layer in line with a snapshot without drawing it. */

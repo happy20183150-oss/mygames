@@ -22,7 +22,7 @@ import type {
   WeaponId
 } from '../types/contracts';
 import {
-  CARD_TABLES, CASINO_SPOTS, JUGGLER_SEAT, jugglerEjectButton, jugglerInlet, jugglerLeverKnob, jugglerStopButton, rouletteChipSpot, slotLeverKnob, visualGroundY
+  CARD_TABLES, CASINO_SPOTS, Dolubako, JUGGLER_SEAT, jugglerEjectButton, jugglerInlet, jugglerLeverKnob, jugglerStopButton, rouletteChipSpot, shimmerMedals, slotLeverKnob, visualGroundY
 } from './cityBuilder';
 import {
   HEAD, MaterialLibrary, PartBuilder, SUPPRESSOR_LENGTH, buildPistol, buildRifle, buildShotgun, buildSmg, buildSuppressor, clamp01, damp, eyeSlotRim,
@@ -3521,7 +3521,8 @@ class PachislotHands {
     const ejecting = m.ejectButtonPress > 0.02;
     const root = rig.root.position;
     root.x += (at.x + JUGGLER_SEAT.z - root.x) * k;
-    root.z += (at.z - JUGGLER_SEAT.x - root.z) * k;
+    // The slot is on the far side: the whole body slides over with the arm
+    root.z += (at.z - JUGGLER_SEAT.x - 0.15 * clamp01((this.reachOver - 0.85) / 0.15) - root.z) * k;
     this.reachOver = damp(this.reachOver, this.insert > 0.1 ? 1 : pressed >= 0 ? 0.35 + pressed * 0.25 : next >= 0 ? 0.35 : 0, 14, dt);
     rig.sit(JUGGLER_SEAT.h + 0.1, k, 0.17);
     rig.hips.rotation.set(-(0.4 + pull * 0.05) * k, 0, -0.1 * this.reachOver * k);
@@ -3549,8 +3550,13 @@ class PachislotHands {
   }
 }
 
+/** Medal box in the arms: mouth size, and where its floor sits in front of the pelvis. */
+const CARRY = { w: 0.54, h: 0.16, d: 0.31, y: 0.12, z: -0.37, stack: 0.09 } as const;
+
 class PlayerView {
   readonly rig: HumanRig;
+  private readonly carried = new THREE.Group();
+  private readonly boxes: Dolubako[];
   private readonly hair: THREE.Mesh[];
   private readonly mask: THREE.Mesh[];
   private readonly bag: THREE.Group;
@@ -3612,6 +3618,44 @@ class PlayerView {
     this.suppressor = new THREE.Mesh(kit.suppressor(), gunMat);
     this.suppressor.castShadow = true;
     this.rig.hand.add(this.suppressor, this.muzzle);
+
+    // The fullest two boxes show, one nested in the other; more would hide the man behind them
+    this.boxes = [0, 1].map((i) => {
+      const box = new Dolubako(kit.lib, CARRY.w, CARRY.h, CARRY.d, 0.07);
+      box.root.position.y = i * CARRY.stack;
+      this.carried.add(box.root);
+      return box;
+    });
+    this.carried.visible = false;
+    this.rig.hips.add(this.carried);
+  }
+
+  /** Both arms under the grips; with a gun drawn or fists flying the box rides on the left hip instead. */
+  private carry(p: PlayerState, swing: number, t: number, dt: number): void {
+    const medals = p.dolubakoItems.map((b) => b.medals).sort((a, b) => b - a);
+    this.carried.visible = medals.length > 0;
+    if (!this.carried.visible) return;
+    if (activeMap !== 'casino') shimmerMedals(t);
+    // The fuller one on top, where its medals can be seen
+    const order = medals.length > 1 ? [medals[1], medals[0]] : medals;
+    this.boxes.forEach((box, i) => {
+      box.root.visible = i < order.length;
+      if (box.root.visible) box.show(order[i], dt);
+    });
+    const busy = (p.equippedWeapon !== 'none' && activeMap !== 'casino') || p.meleeAnim !== 'none' || p.activeBrawlNpcId !== null;
+    const lean = this.rig.hips.rotation.x;
+    if (busy) {
+      this.carried.position.set(-0.36, 0.06, -0.03);
+      this.carried.rotation.set(-lean, Math.PI / 2, 0);
+      if (p.meleeAnim === 'none') this.rig.reach('L', this.carried.localToWorld(this.spot.set(0, 0.03, -CARRY.d * 0.42)), dt, 26);
+      return;
+    }
+    this.carried.position.set(0, CARRY.y + Math.abs(swing) * 0.012, CARRY.z);
+    // Level whatever the torso does, or the heap would be all over the floor
+    this.carried.rotation.set(-lean + 0.05, 0, swing * 0.02);
+    this.rig.hips.updateWorldMatrix(true, false);
+    this.carried.updateWorldMatrix(false, false);
+    for (const [side, s] of [['L', -1], ['R', 1]] as const) this.rig.reach(side, this.carried.localToWorld(this.spot.set(s * (CARRY.w / 2 + 0.035), CARRY.h * 0.62, 0.035)), dt, 30);
   }
 
   kick(): void {
@@ -3733,7 +3777,11 @@ class PlayerView {
       this.rig.relaxArms(swing, dt, Math.sin(t * 1.6) * 0.015);
     }
     if (!casino?.activeJugglerId) this.rig.legL.rotation.z = this.rig.legR.rotation.z = 0;
-    if (!casino) this.fight(p, t, dt);
+    if (casino) this.carried.visible = false;
+    else {
+      this.carry(p, swing, t, dt);
+      this.fight(p, t, dt);
+    }
     if (!casino) {
       this.act = 'idle';
       this.stepIn = 0;
@@ -4572,9 +4620,51 @@ class CameraView {
 /* ------------------------------------------------------------------ */
 
 const SIREN_LIGHTS = 2;
+/** Height of the overhead tag above the feet or the road, by what is under it. */
+const TAG_Y = { foot: 2.22, crouch: 1.9, getaway: 2.15, police: 2.3, civilian: 2.15, motorcycle: 2.15, tank: 3.5 } as const;
+/** Phases in which the protagonist is a guest at a table, a cutscene or not in play at all. */
+const TAG_HIDDEN: ReadonlySet<GameSnapshot['phase']> = new Set(['title', 'casino', 'girls_bar', 'wanted_board', 'gameover']);
+
+/** "YOU" floating over the protagonist: white for a civilian, red for a criminal. Keeps one size on screen. */
+class PlayerTag {
+  readonly sprite: THREE.Sprite;
+  private readonly faces: Record<'civilian' | 'criminal', THREE.CanvasTexture>;
+  private readonly material: THREE.SpriteMaterial;
+
+  constructor(lib: MaterialLibrary) {
+    this.faces = { civilian: lib.nameTag('YOU', '#ffffff'), criminal: lib.nameTag('YOU', '#ff3b4e') };
+    this.material = new THREE.SpriteMaterial({ map: this.faces.civilian, transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false });
+    this.sprite = new THREE.Sprite(this.material);
+    this.sprite.visible = false;
+  }
+
+  update(s: GameSnapshot, body: THREE.Object3D, t: number): void {
+    const p = s.player;
+    const car = p.inVehicleId ? s.vehicles.find((v) => v.id === p.inVehicleId) : undefined;
+    this.sprite.visible = !TAG_HIDDEN.has(s.phase) && !s.camera.isFirstPerson && !s.casino.activeJugglerId && (car !== undefined || body.visible);
+    if (!this.sprite.visible) return;
+    const face = this.faces[p.isCriminal ? 'criminal' : 'civilian'];
+    if (this.material.map !== face) this.material.map = face;
+    const bob = s.settings.reduceMotion ? 0 : Math.sin(t * 2.1) * 0.012;
+    if (car) this.sprite.position.set(car.pos.x, car.pos.y + TAG_Y[car.kind] + bob, car.pos.z);
+    else this.sprite.position.set(body.position.x, body.position.y + (p.isCrouching ? TAG_Y.crouch : TAG_Y.foot) + bob, body.position.z);
+    const { pos, fov } = s.camera;
+    const far = Math.hypot(pos.x - this.sprite.position.x, pos.y - this.sprite.position.y, pos.z - this.sprite.position.z);
+    // Share of the view height, so it reads the same from the spring arm, over the shoulder and behind a speeding car
+    const height = 2 * far * Math.tan((fov * Math.PI) / 360) * 0.053;
+    this.sprite.scale.set(height * 2.4, height, 1);
+  }
+
+  dispose(): void {
+    this.material.dispose();
+  }
+}
 
 export class EntityLayer {
   readonly root = new THREE.Group();
+  /** Drawn over the finished picture, untouched by bloom, grading and tone mapping. */
+  readonly overlay = new THREE.Scene();
+  private readonly tag: PlayerTag;
   /** World position of the player's muzzle this frame (used as the tracer origin). */
   readonly muzzle = new THREE.Vector3();
   private readonly kit: EntityKit;
@@ -4594,6 +4684,8 @@ export class EntityLayer {
     this.player = new PlayerView(this.kit);
     this.viewModel = new ViewModel(this.kit);
     this.root.add(this.player.rig.root);
+    this.tag = new PlayerTag(lib);
+    this.overlay.add(this.tag.sprite);
     camera.add(this.viewModel.root);
     for (let i = 0; i < SIREN_LIGHTS; i++) {
       const l = new THREE.PointLight(0xff2030, 0, 20, 1.6);
@@ -4621,6 +4713,7 @@ export class EntityLayer {
     // A collapsed spring arm would put the lens inside the character's head
     const headDist = Math.hypot(s.camera.pos.x - p.pos.x, s.camera.pos.y - (p.pos.y + 1.5), s.camera.pos.z - p.pos.z);
     this.player.update(p, s.phase === 'casino' || (s.currentMap === 'casino' && s.casino.activeJugglerId) ? s.casino : null, !firstPerson && !p.inVehicleId && (s.phase === 'title' || s.phase === 'casino' || headDist > 0.72), t, dt);
+    this.tag.update(s, this.player.rig.root, t);
     this.viewModel.update(p, firstPerson, dt, s.settings.reduceMotion);
     if (firstPerson) this.viewModel.muzzleWorld(this.muzzle);
     else this.player.muzzleWorld(this.muzzle);
@@ -4686,6 +4779,8 @@ export class EntityLayer {
   dispose(): void {
     this.camera.remove(this.viewModel.root);
     this.viewModel.dispose();
+    this.tag.dispose();
+    this.overlay.clear();
     for (const v of this.vehicles.values()) v.dispose();
     this.heli?.dispose();
     this.heli = null;

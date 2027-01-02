@@ -319,8 +319,9 @@ const CASINO_BUILDINGS: EnterableBuildingSpec[] = [
       { kind: 'bj_table', pos: { x: 0, y: 0.5, z: -11.0 }, size: { x: 4.8, y: 1.0, z: 2.4 }, color: 0x156b43, solid: true },
       { kind: 'poker_table', pos: { x: -6.5, y: 0.5, z: 2.0 }, size: { x: 4.8, y: 1.0, z: 2.6 }, color: 0x125a3d, solid: true },
       { kind: 'baccarat_table', pos: { x: 6.5, y: 0.5, z: 2.0 }, size: { x: 4.8, y: 1.0, z: 2.6 }, color: 0x1d3f6b, solid: true },
-      // East wall: Roulette, Prize Exchange Counter & IC Settlement Machine
+      // East wall: Roulette, Medal Counter, Prize Exchange Counter & IC Settlement Machine
       { kind: 'roulette_table', pos: { x: 19.5, y: 0.5, z: -8.0 }, size: { x: 3.2, y: 1.0, z: 6.2 }, color: 0x115e3b, solid: true },
+      { kind: 'medal_counter', pos: { x: 24.5, y: 0.9, z: -1.5 }, size: { x: 1.6, y: 1.8, z: 2.6 }, color: 0x2a3444, solid: true },
       { kind: 'prize_exchange', pos: { x: 24.5, y: 0.65, z: 4.0 }, size: { x: 2.0, y: 1.3, z: 5.2 }, color: 0x5c3c1e, solid: true },
       { kind: 'settlement_machine', pos: { x: 25.0, y: 1.05, z: 11.5 }, size: { x: 1.3, y: 2.1, z: 1.8 }, color: 0x263345, solid: true },
       { kind: 'bar_counter', pos: { x: 4.0, y: 0.58, z: -17.6 }, size: { x: 12.0, y: 1.16, z: 1.4 }, color: 0x4b2c20, solid: true },
@@ -420,12 +421,26 @@ const CASINO_NODES: HeistNodeSpec[] = [
     alarmRisk: 0
   },
   {
+    id: 'casino_medal_counter',
+    type: 'casino_medal_counter',
+    buildingId: 'casino_hall',
+    pos: { x: 22.4, y: 1.0, z: -1.5 },
+    radius: 3.2,
+    label: 'メダル計数機 (ドル箱 → レシート)',
+    itemName: 'メダル計数機',
+    value: 0,
+    weight: 0,
+    durationSec: 0,
+    requiresMask: false,
+    alarmRisk: 0
+  },
+  {
     id: 'casino_prize_exchange',
     type: 'casino_prize_exchange',
     buildingId: 'casino_hall',
     pos: { x: 22.4, y: 1.0, z: 4.0 },
     radius: 3.2,
-    label: '景品交換所 (メダル → 金景品)',
+    label: '景品交換所 (レシート → 金景品)',
     itemName: '景品交換所',
     value: 0,
     weight: 0,

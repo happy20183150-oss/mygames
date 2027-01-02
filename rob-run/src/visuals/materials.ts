@@ -2462,7 +2462,7 @@ const PACHISLOT_DRAW: Record<PachislotArt, { w: number; h: number; draw: DrawFn 
 const SEGMENTS: Record<string, number> = { '0': 0x3f, '1': 0x06, '2': 0x5b, '3': 0x4f, '4': 0x66, '5': 0x6d, '6': 0x7d, '7': 0x07, '8': 0x7f, '9': 0x6f, '-': 0x40, ' ': 0 };
 
 /** One LED figure after another from `x`, `dh` tall; unlit strokes stay faintly visible. */
-function sevenSegments(ctx: CanvasRenderingContext2D, text: string, left: number, top: number, dh: number): void {
+function sevenSegments(ctx: CanvasRenderingContext2D, text: string, left: number, top: number, dh: number, lit = '#ff3322', dark = '#260606'): void {
   const dw = dh * 0.52;
   const t = dh * 0.15;
   const half = dh / 2;
@@ -2486,10 +2486,43 @@ function sevenSegments(ctx: CanvasRenderingContext2D, text: string, left: number
       [x, top + half, half, false], [x, top, half, false], [x, top + half, dw, true]
     ];
     strokes.forEach((stroke, k) => {
-      ctx.fillStyle = (on >> k) & 1 ? '#ff3322' : '#260606';
+      ctx.fillStyle = (on >> k) & 1 ? lit : dark;
       bar(...stroke);
     });
   });
+}
+
+/** Face of the medal counter: an emerald count over the two steps it walks a guest through. */
+function drawCounterPanel(ctx: CanvasRenderingContext2D, w: number, h: number, count: string, printing: boolean): void {
+  ctx.fillStyle = '#020a07';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#0f5f40';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(10, 10, w - 20, h - 20);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = '800 40px "Hiragino Sans", "Yu Gothic", sans-serif';
+  ctx.fillStyle = '#57f0ac';
+  ctx.fillText('計数', 44, 62);
+  ctx.textAlign = 'right';
+  ctx.fillText('枚', w - 44, 62);
+  const dh = h * 0.43;
+  const pitch = dh * 0.52 * 1.42;
+  ctx.save();
+  ctx.shadowColor = '#19ff96';
+  ctx.shadowBlur = 16;
+  sevenSegments(ctx, count, w / 2 - (pitch * count.length - dh * 0.52 * 0.42) / 2, h * 0.25, dh, '#2dffa0', '#06251a');
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.font = '800 34px "Hiragino Sans", "Yu Gothic", sans-serif';
+  for (const [label, x, on] of [['メダル投入', w * 0.27, !printing], ['レシート発行', w * 0.73, printing]] as const) {
+    ctx.fillStyle = on ? '#18c97e' : '#08291d';
+    ctx.beginPath();
+    ctx.roundRect(x - w * 0.2, h * 0.79, w * 0.4, h * 0.135, 12);
+    ctx.fill();
+    ctx.fillStyle = on ? '#02130c' : '#3f9a74';
+    ctx.fillText(label, x, h * 0.79 + h * 0.07);
+  }
 }
 
 /** Five-pointed star as a path, so no glyph on the cabinet depends on a font. */
@@ -4203,6 +4236,91 @@ export class MaterialLibrary {
     return this.material(`gogo-lamp:${id}`, () =>
       new THREE.MeshStandardMaterial({ map: this.pachislotArt('gogo-lamp-off'), emissiveMap: this.pachislotArt('gogo-lamp-on'), emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3 })
     );
+  }
+
+  /** Injection-moulded red plastic of a parlour's medal box, polished by a thousand hands. */
+  dolubakoPlastic(): THREE.MeshPhysicalMaterial {
+    return this.material('dolubako-plastic', () => new THREE.MeshPhysicalMaterial({
+      color: 0xd92020, emissive: 0x5a0404, emissiveIntensity: 0.45, roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.1,
+      envMap: this.environment, envMapIntensity: 0.85, side: THREE.DoubleSide
+    }));
+  }
+
+  /** Stainless sheet with a horizontal grain. */
+  brushedSteel(): THREE.MeshStandardMaterial {
+    return this.material('brushed-steel', () => {
+      const map = this.texture('brushed-steel', () => {
+        const tex = makeCanvasTexture(512, 512, 31, (ctx, w, h, rnd) => {
+          ctx.fillStyle = '#c6ccd2';
+          ctx.fillRect(0, 0, w, h);
+          for (let i = 0; i < 2600; i++) {
+            ctx.fillStyle = `rgba(${rnd() > 0.5 ? '255,255,255' : '84,92,102'},${0.02 + rnd() * 0.05})`;
+            const len = 60 + rnd() * 300;
+            const x = rnd() * w;
+            const y = rnd() * h;
+            ctx.fillRect(x, y, len, 1);
+            ctx.fillRect(x - w, y, len, 1);
+          }
+        });
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      });
+      return new THREE.MeshStandardMaterial({ map, color: 0xe6ebef, roughness: 0.3, metalness: 0.74, envMap: this.environment, envMapIntensity: 0.75, side: THREE.DoubleSide });
+    });
+  }
+
+  /** Display of the medal counter; `show` repaints only when something on it changes. */
+  counterPanel(): { mat: THREE.MeshStandardMaterial; show: (count: number, printing: boolean) => void } {
+    let last = '';
+    const mat = this.canvas('medal-counter', 1024, 448, (ctx, w, h) => drawCounterPanel(ctx, w, h, '     0', false), 1.15);
+    mat.roughness = 0.25;
+    return {
+      mat,
+      show: (count, printing) => {
+        const text = String(Math.max(0, Math.floor(count))).slice(-6).padStart(6, ' ');
+        const now = `${text}|${printing}`;
+        if (now === last) return;
+        last = now;
+        const tex = mat.map as THREE.CanvasTexture;
+        const canvas = tex.image as HTMLCanvasElement;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        drawCounterPanel(ctx, canvas.width, canvas.height, text, printing);
+        tex.needsUpdate = true;
+      }
+    };
+  }
+
+  /** Word over the protagonist's head: bold, letter-spaced, rimmed in near-black so it holds on sky and neon alike. */
+  nameTag(text: string, color: string): THREE.CanvasTexture {
+    return this.texture(`name-tag:${text}:${color}`, () => {
+      const tex = makeCanvasTexture(768, 320, 1, (ctx, w, h) => {
+        ctx.font = '800 190px "Helvetica Neue", Arial, "Hiragino Sans", sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        const gap = 20;
+        const widths = [...text].map((c) => ctx.measureText(c).width);
+        const left = (w - widths.reduce((a, b) => a + b, 0) - gap * (text.length - 1)) / 2;
+        const each = (fn: (c: string, x: number) => void): void => {
+          let x = left;
+          [...text].forEach((c, i) => {
+            fn(c, x);
+            x += widths[i] + gap;
+          });
+        };
+        ctx.strokeStyle = 'rgba(8, 10, 16, 0.28)';
+        ctx.lineWidth = 34;
+        each((c, x) => ctx.strokeText(c, x, h / 2 + 3));
+        ctx.strokeStyle = '#0a0c12';
+        ctx.lineWidth = 20;
+        each((c, x) => ctx.strokeText(c, x, h / 2));
+        ctx.fillStyle = color;
+        each((c, x) => ctx.fillText(c, x, h / 2));
+      });
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      return tex;
+    }) as THREE.CanvasTexture;
   }
 
   /** Crimson urushi under a hard clear coat. */

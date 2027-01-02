@@ -16,8 +16,8 @@ export const cityCeilings = ceilings(CITY_LAYOUT);
 function casinoView(s: GameSnapshot) {
   const c = s.casino, m = c.jugglerMachines.find(j => j.id === c.activeJugglerId);
   if (m) return {
-    pos: { x: m.pos.x + 2.05, y: 1.56, z: m.pos.z - 0.56 },
-    lookAt: { x: m.pos.x + 0.05, y: 1.52, z: m.pos.z + 0.02 }, fov: 54
+    pos: { x: m.pos.x + 2.52, y: 1.46, z: m.pos.z - 0.64 },
+    lookAt: { x: m.pos.x + 0.20, y: 1.24, z: m.pos.z + 0.02 }, fov: 58
   };
   const { playerPos, playerYaw, focus } = CASINO_STATIONS[c.activeGame];
   const slots = c.activeGame === 'slots', wheel = c.activeGame === 'roulette';

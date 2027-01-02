@@ -83,6 +83,7 @@ export type InteriorPropKind =
   | 'baccarat_table'
   | 'prize_exchange'
   | 'settlement_machine'
+  | 'medal_counter'
   | 'bar_counter'
   | 'bar_booth'
   | 'neon_stage'
@@ -243,6 +244,7 @@ export type HeistNodeType =
   | 'casino_poker'
   | 'casino_baccarat'
   | 'casino_prize_exchange'
+  | 'casino_medal_counter'
   | 'casino_settlement'
   | 'tuc_exchange'
   | 'girls_bar_seat'
@@ -727,6 +729,20 @@ export interface JugglerMachineSpec {
   seatYaw: number;
 }
 
+export interface DolubakoItem {
+  id: string;
+  denom: JugglerDenom;
+  medals: number;
+}
+
+export interface JugglerReceipt {
+  id: string;
+  denom: JugglerDenom;
+  medals: number;
+  value: number;
+  issuedDay: number;
+}
+
 export interface JugglerDataLampState {
   totalGames: number;
   currentGames: number;
@@ -772,7 +788,7 @@ export interface JugglerMachineState {
   dolubakoMedals: number;
   /** $0 or $1,000..$10,000 loaded on this machine's sand unit IC card. */
   icCardBalance: number;
-  betMedals: 0 | 1 | 3;
+  betMedals: 0 | 1 | 2 | 3;
   isReplayBet: boolean;
   /** 4.1s regulation countdown before reels start spinning. */
   waitRemainingSec: number;
@@ -1037,7 +1053,7 @@ export type KeyAction =
   | 'interact' | 'vehicle' | 'mask'
   | 'fire' | 'aim' | 'meleePunch' | 'meleeKick'
   | 'shout' | 'subdue' | 'suppressor' | 'smoke' | 'medkit'
-  | 'reload' | 'firstPerson' | 'inventory'
+  | 'reload' | 'firstPerson' | 'inventory' | 'weaponWheel' | 'holster'
   | 'weapon1' | 'weapon2' | 'weapon3' | 'weapon4'
   | 'mute'
   | 'casinoLeave'
@@ -1070,6 +1086,8 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   reload: 'KeyR',
   firstPerson: 'KeyV',
   inventory: 'Tab',
+  weaponWheel: 'KeyB',
+  holster: 'KeyN',
   weapon1: 'Digit1',
   weapon2: 'Digit2',
   weapon3: 'Digit3',
@@ -1197,9 +1215,15 @@ export interface PlayerState {
   cash: number;
   /** Pocket Juggler medals grouped by denomination (20 / 100 / 500). */
   medals: Record<JugglerDenom, number>;
-  /** $1,000 large gold special prizes obtained at Casino Prize Exchange. */
+  /** Carried red Dolubako trays heaped with medals (NOT cashable directly — pour into Medal Counter!). */
+  dolubakoItems: DolubakoItem[];
+  /** Thermal paper receipts printed by the Medal Counter (exchange at Prize Exchange for gold prizes). */
+  jugglerReceipts: JugglerReceipt[];
+  /** $5,000 large gold special prizes obtained at Casino Prize Exchange. */
   goldPrizesLarge: number;
-  /** $200 small gold special prizes obtained at Casino Prize Exchange. */
+  /** $1,000 medium gold special prizes obtained at Casino Prize Exchange. */
+  goldPrizesMedium: number;
+  /** $500 small gold special prizes obtained at Casino Prize Exchange. */
   goldPrizesSmall: number;
   /** Ejected IC card cash waiting to be refunded at the Settlement Machine. */
   icCardBalance: number;
@@ -1520,6 +1544,8 @@ export type GameEvent =
         | 'juggler_sand_dispense'
         | 'juggler_card_eject'
         | 'juggler_payout_tick'
+        | 'juggler_counter_pour'
+        | 'juggler_receipt_print'
         | 'poker_chip'
         | 'baccarat_deal';
       pos: Vec3;
@@ -1564,7 +1590,7 @@ export interface GameSnapshot {
   inventoryHomeAccess: boolean;
   casino: CasinoState;
   activeConfrontation: ActiveConfrontation | null;
-  exchangeMode: 'casino_prize' | 'tuc_cash' | 'ic_settlement' | null;
+  exchangeMode: 'casino_medal_counter' | 'casino_prize' | 'tuc_cash' | 'ic_settlement' | null;
   helicopter: HelicopterState | null;
   girlsBar: GirlsBarState;
   wantedBoard: WantedBoardState | null;
@@ -1619,6 +1645,7 @@ export interface HudCallbacks {
   onOpenInventory: () => void;
   onCloseInventory: () => void;
   onEquipWeapon: (id: WeaponId) => void;
+  onToggleHolster: () => void;
   onToggleSuppressor: () => void;
   onUseMedkit: () => void;
   onDropLootItem: (itemId: string) => void;
@@ -1637,12 +1664,13 @@ export interface HudCallbacks {
   onJugglerDispenseMedals: () => void;
   onJugglerEjectCard: () => void;
   onJugglerInsertMedalStep: () => void;
-  onJugglerBet: (medals: 1 | 3) => void;
+  onJugglerBet: (medals: 1 | 2 | 3) => void;
   onJugglerLever: () => void;
   onJugglerStop: (reelIndex: 0 | 1 | 2) => void;
   onJugglerEjectCredits: () => void;
   onJugglerTransferTrayToDolubako: (machineId: string) => void;
   onJugglerPickupDolubako: (machineId: string) => void;
+  onJugglerPourDolubakoToTray: (dolubakoId: string) => void;
   onJugglerCollectTray: (machineId: string) => void;
   onPlayRoulette: (bet: number, betType: RouletteBetType) => void;
   onBjStart: (bet: number) => void;
@@ -1655,6 +1683,8 @@ export interface HudCallbacks {
   onPokerFold: () => void;
   onBaccaratPlay: (bet: number, side: BaccaratBetSide) => void;
   onCloseExchange: () => void;
+  onCountDolubakoToReceipt: (dolubakoId?: string) => void;
+  onExchangeReceiptsForPrizes: () => void;
   onExchangeMedalsForPrizes: (denom?: JugglerDenom) => void;
   onExchangePrizesForCash: () => void;
   onSettleIcCard: () => void;
@@ -1693,6 +1723,7 @@ export interface IGameSimulation {
   openInventory(): void;
   closeInventory(): void;
   equipWeapon(id: WeaponId): void;
+  toggleHolster(): void;
   toggleSuppressor(): void;
   useMedkit(): void;
   dropLootItem(itemId: string): void;
@@ -1711,12 +1742,13 @@ export interface IGameSimulation {
   jugglerDispenseMedals(): void;
   jugglerEjectCard(): void;
   jugglerInsertMedalStep(): void;
-  jugglerBet(medals: 1 | 3): void;
+  jugglerBet(medals: 1 | 2 | 3): void;
   jugglerLever(): void;
   jugglerStop(reelIndex: 0 | 1 | 2): void;
   jugglerEjectCredits(): void;
   jugglerTransferTrayToDolubako(machineId: string): void;
   jugglerPickupDolubako(machineId: string): void;
+  jugglerPourDolubakoToTray(dolubakoId: string): void;
   jugglerCollectTray(machineId: string): void;
   playRoulette(bet: number, betType: RouletteBetType): void;
   bjStart(bet: number): void;
@@ -1729,6 +1761,8 @@ export interface IGameSimulation {
   pokerFold(): void;
   baccaratPlay(bet: number, side: BaccaratBetSide): void;
   closeExchange(): void;
+  countDolubakoToReceipt(dolubakoId?: string): void;
+  exchangeReceiptsForPrizes(): void;
   exchangeMedalsForPrizes(denom?: JugglerDenom): void;
   exchangePrizesForCash(): void;
   settleIcCard(): void;
@@ -1768,6 +1802,10 @@ export interface IHudController {
   update(snapshot: GameSnapshot, events: GameEvent[], isMuted: boolean): void;
   setLoading?(state: LoadingOverlayState): void;
   openDolubakoPrompt?(machineId: string): void;
+  setWeaponWheelOpen?(open: boolean): void;
+  moveWeaponWheel?(dx: number, dy: number): void;
+  confirmWeaponWheel?(): void;
+  isWeaponWheelOpen?(): boolean;
   isCapturingKeybind?(): boolean;
   dispose(): void;
 }
